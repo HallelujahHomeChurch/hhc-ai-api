@@ -9,7 +9,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type localIAM func(*http.Request) (*http.Response, error)
@@ -110,6 +113,9 @@ func TestAccountAccess(t *testing.T) {
 				return
 			}
 			session := done.Result().Cookies()[0]
+			if visit(cb, session).Code != 403 || visit("/api", session).Code != 204 || exchanges != 1 {
+				t.Fatal("old callback consumed an authenticated session")
+			}
 			if visit("/api", session).Code != 204 {
 				t.Fatal("not admitted")
 			}
@@ -230,5 +236,37 @@ func TestLocalProvisioningAndProviderSettingsAreClosed(t *testing.T) {
 		if blockedManagement("POST", p) {
 			t.Error(p)
 		}
+	}
+}
+
+func TestCallbackChallengeConsumedOnce(t *testing.T) {
+	var attempts atomic.Int32
+	g := accessGate{sessions: map[string]accessSession{}, client: &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
+		attempts.Add(1)
+		return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})}}
+	init := httptest.NewRecorder()
+	if !g.store(init, accessSession{state: "abc", verifier: opaque(), expiry: time.Now().Add(time.Minute)}) {
+		t.Fatal("cannot initialize")
+	}
+	c := init.Result().Cookies()[0]
+	replay := func(suffix string) {
+		req := httptest.NewRequest("GET", loginPath+"?code=fixture&state=abc"+suffix, nil)
+		req.AddCookie(c)
+		if g.callback(httptest.NewRecorder(), req) {
+			t.Error("unexpected grant")
+		}
+	}
+	replay("&error=%ZZ")
+	if attempts.Load() != 0 {
+		t.Fatal("malformed callback consumed login challenge")
+	}
+	var workers sync.WaitGroup
+	for range 12 {
+		workers.Go(func() { replay("") })
+	}
+	workers.Wait()
+	if attempts.Load() != 1 {
+		t.Fatal("wrong exchange count", attempts.Load())
 	}
 }

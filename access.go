@@ -119,9 +119,14 @@ func (g *accessGate) profile(ctx context.Context, access string) (string, string
 	return user, role
 }
 func (g *accessGate) callback(w http.ResponseWriter, r *http.Request) bool {
-	v := g.session(r, true)
-	q := r.URL.Query()
-	if v.verifier == "" || v.state == "" || len(q["state"]) != 1 || len(q["code"]) != 1 || q.Get("state") != v.state || q.Get("code") == "" || q.Has("error") {
+	v := g.session(r, false)
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || v.verifier == "" || v.state == "" || len(q["state"]) != 1 || len(q["code"]) != 1 || q.Get("state") != v.state || q.Get("code") == "" || q.Has("error") {
+		return false
+	}
+	// Consume only the matching login challenge. A replay after sign-in
+	// carries the active session cookie and must not sign the user out.
+	if g.session(r, true).state != v.state {
 		return false
 	}
 	form := url.Values{"client_id": {"hhc-webui"}, "client_secret": {g.secret}, "code_verifier": {v.verifier}, "code": {q.Get("code")}, "grant_type": {"authorization_code"}, "redirect_uri": {g.origin + loginPath}}
