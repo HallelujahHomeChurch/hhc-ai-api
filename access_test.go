@@ -27,6 +27,7 @@ func TestAccountAccess(t *testing.T) {
 	} {
 		t.Run(tc.permission, func(t *testing.T) {
 			active := true
+			stale := false
 			challenge := ""
 			exchanges := 0
 			g := &accessGate{origin: "https://" + host, secret: opaque(), initial: tc.bootstrap, sessions: map[string]accessSession{}}
@@ -44,7 +45,16 @@ func TestAccountAccess(t *testing.T) {
 					if r.Method != "POST" || r.Header.Get("Authorization") != "" || r.Header.Get(trustedRole) != tc.role || !tc.allowed {
 						t.Fatal("invalid trusted login")
 					}
-					data = fmt.Sprintf(`{"role":%q,"email":%q}`, tc.role, r.Header.Get(trustedUser))
+					data = fmt.Sprintf(`{"role":%q,"email":%q,"token":"local"}`, tc.role, r.Header.Get(trustedUser))
+				case webuiLocal + "/api/v1/auths/":
+					if r.Header.Get("Authorization") != "Bearer local" {
+						t.Fatal("missing local session")
+					}
+					role := tc.role
+					if stale {
+						role = "admin"
+					}
+					data = fmt.Sprintf(`{"role":%q,"email":%q}`, role, r.Header.Get(trustedUser))
 				case accountBase + "/me":
 					if r.Header.Get("Authorization") != "Bearer synthetic" {
 						t.Fatal("access")
@@ -98,11 +108,19 @@ func TestAccountAccess(t *testing.T) {
 			if visit("/api", session).Code != 204 {
 				t.Fatal("not admitted")
 			}
-			active = false
+			if visit("/openai/config", session).Code != 403 {
+				t.Fatal("local configuration exposed")
+			}
+			if tc.role == "user" {
+				stale = true
+			} else {
+				active = false
+			}
 			if visit("/api", session).Code != 403 {
 				t.Fatal("deactivation")
 			}
 			active = true
+			stale = false
 			if visit("/api", session).Code != 403 {
 				t.Fatal("revoked session revived")
 			}
@@ -112,9 +130,9 @@ func TestAccountAccess(t *testing.T) {
 
 func TestWebUIRejectsStaleAdministrator(t *testing.T) {
 	g := accessGate{client: &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"role":"admin","email":"fixture@staff.invalid"}`))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"role":"admin","email":"fixture@staff.invalid","token":"stale"}`))}, nil
 	})}}
-	if g.syncRole(t.Context(), "fixture@staff.invalid", "user") {
+	if g.syncRole(t.Context(), "fixture@staff.invalid", "user") != "" {
 		t.Fatal("stale administrator accepted")
 	}
 }
@@ -130,5 +148,31 @@ func TestWebUIOriginAndCSRF(t *testing.T) {
 		if w.Code != 403 {
 			t.Error(w.Code)
 		}
+	}
+}
+
+func TestBridgeOnlyInjectsServerCredentialOnPrivateRoutes(t *testing.T) {
+	token := opaque()
+	calls := 0
+	h := chatBridge("https://hhc-ai-api.internal.test.region.azurecontainerapps.io", token, localIAM(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Cookie") != "" || r.URL.Path != uiBase+"/models" {
+			t.Fatal("wrong bridge destination")
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"X-Test": {token}}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	}))
+	for _, path := range []string{"/models", "/models?override=true", "/config", "/chat/completions", "/../models"} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Host = "127.0.0.1:8082"
+		req.Header.Set("Authorization", "Bearer local-only")
+		req.Header.Set("Cookie", "token=fixture")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if (w.Code == 200) != (path == "/models") || strings.Contains(fmt.Sprint(w.Header(), w.Body.String()), token) {
+			t.Fatal("unsafe bridge")
+		}
+	}
+	if calls != 1 {
+		t.Fatal(calls)
 	}
 }

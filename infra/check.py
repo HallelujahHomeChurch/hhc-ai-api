@@ -46,9 +46,10 @@ for slot in app["configuration"]["secrets"]:
     else:
         assert "value" not in slot and "parameters('versions')" in slot["keyVaultUrl"]
 env={c["name"]:{v["name"]:v for v in c["env"]} for c in app["template"]["containers"]}
-for name,expected in {"account":{"oidc"},"chat":{"database","session","chat"},"tailnet":{"tailnet"}}.items():
+for name,expected in {"account":{"oidc","chat"},"chat":{"database","session"},"tailnet":{"tailnet"}}.items():
     assert {v["secretRef"] for v in env[name].values() if "secretRef" in v}==expected
-assert "/priv/v1/webui" in env["chat"]["OPENAI_API_BASE_URLS"]["value"]
+assert env["chat"]["OPENAI_API_BASE_URLS"]["value"]=="http://127.0.0.1:8082"
+assert env["chat"]["OPENAI_API_KEYS"]["value"]=="local-only"
 for k in ("ENABLE_LOGIN_FORM","ENABLE_SIGNUP","ENABLE_INITIAL_ADMIN_SIGNUP","ENABLE_API_KEYS","ENABLE_OLLAMA_API","ENABLE_PLUGINS","ENABLE_PERSISTENT_CONFIG","ENABLE_WEBSOCKET_SUPPORT"):
     assert env["chat"][k]["value"]=="false"
 assert env["chat"]["WEBUI_AUTH_TRUSTED_ROLE_HEADER"]["value"]=="X-Staff-Role"

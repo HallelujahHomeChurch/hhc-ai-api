@@ -89,6 +89,8 @@ resource webui 'Microsoft.App/containerApps@2025-07-01' = {
           args: ['webui-auth']
           resources: { cpu: json('0.25'), memory: '0.5Gi' }
           env: [
+            { name: 'AI_WEBUI_TOKEN', secretRef: 'chat' }
+            { name: 'HHC_AI_URL', value: 'https://${ai.properties.configuration.ingress.fqdn}' }
             { name: 'ACCOUNT_CLIENT_SECRET', secretRef: 'oidc' }
             { name: 'WEBUI_ADMISSION', value: admission }
             { name: 'WEBUI_URL', value: origin }
@@ -102,8 +104,8 @@ resource webui 'Microsoft.App/containerApps@2025-07-01' = {
             { name: 'WEBUI_URL', value: origin }
             { name: 'WEBUI_SECRET_KEY', secretRef: 'session' }
             { name: 'DATABASE_URL', secretRef: 'database' }
-            { name: 'OPENAI_API_KEYS', secretRef: 'chat' }
-            { name: 'OPENAI_API_BASE_URLS', value: 'https://${ai.properties.configuration.ingress.fqdn}/priv/v1/webui' }
+            { name: 'OPENAI_API_KEYS', value: 'local-only' }
+            { name: 'OPENAI_API_BASE_URLS', value: 'http://127.0.0.1:8082' }
             { name: 'WEBUI_AUTH', value: 'true' }
             { name: 'ENABLE_SIGNUP', value: 'false' }
             { name: 'ENABLE_INITIAL_ADMIN_SIGNUP', value: 'false' }

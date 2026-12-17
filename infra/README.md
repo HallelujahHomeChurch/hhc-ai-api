@@ -8,7 +8,7 @@
 4. WebUI App 不設 Azure ingress。使用現有組織尾網，另配只給指定同工 TCP 443 的裝置標籤和最小權限、短效的節點註冊。禁止 Funnel。Tailscale Serve 只代理至本機 8081，WebUI 在本機 8080。檢查 DNS 名稱精確為 hhc-webui.<tailnet>.ts.net。單副本無永久節點狀態，換版須排空並釋放舊節點名稱，再核對新名稱及憑證。未確認前維持關閉。
 5. 由 HHC Account 管理者另行核准並建立 confidential 用戶端 hhc-webui，token_delivery 選 browser_cookie，只允許 openid profile，唯一回呼為上述 HTTPS 網址的 /hhc/callback。oidc 參照存放該用戶端祕密。入口驗證一次性 state 及 PKCE S256，僅在記憶體保留短效 access token，忽略 refresh cookie。瀏覽器只取得隨機 Secure、HttpOnly 工作階段識別，最多 15 分鐘，重新啟動後重新登入。
 6. 先在後台指派指定管理員 ai:webui:admin。預設 bootstrap 只接受此明確權限。完成首位管理員驗證，才切換 staff 並按需指派 ai:webui:use。一般帳號、萬用碼及其他助理權限一律不自動取得存取權。除靜態打包資源，每次請求都重查 /me。停權、撤權、角色變更及查詢失敗立即拒絕。禁止自訂身分標頭與跨站寫入。使用 Account UUID 衍生的合成地址，避免將真實信箱送進聊天系統。
-7. Open WebUI 這個版本在 trusted header 登入前仍會檢查 ENABLE_PASSWORD_AUTH，因此保留此開關，關閉本機表單及註冊。使用可信入口覆寫身分及角色，禁止繞過入口。停用 WebSocket 升級，驗收短輪詢、登入、登出、角色降級、撤權、私人聊天及無公網暴露。OPENAI_API_KEYS 僅包含 WebUI 專用服務憑證，不能作為供應商金鑰。
+7. Open WebUI 這個版本在 trusted header 登入前仍會檢查 ENABLE_PASSWORD_AUTH，因此保留此開關，關閉本機表單及註冊。使用可信入口覆寫身分及角色，禁止繞過入口。停用 WebSocket 升級，驗收短輪詢、登入、登出、角色降級、撤權、私人聊天及無公網暴露。入口以伺服端工作階段逐次比對本機角色，禁止變更本機使用者與上游連線。OPENAI_API_KEYS 僅放無效的佔位字串。只有入口容器的回環代理 8082 持有用途憑證，僅限模型列表及文字對話。
 8. 不符合驗收時先停用 WebUI 尾網及 Account 用戶端，撤銷工作階段並保留資料庫。其他消費端各自回復前一組已核准的設定。所有舊副本和工作排空且新路徑驗收後，再撤除 LINE 和 CMS 的舊授權。
 
 參考 [Open WebUI 信任標頭](https://docs.openwebui.com/features/authentication-access/auth/sso/)、[OpenAI 相容介面](https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-openai-compatible/)、[Tailscale 容器設定](https://tailscale.com/docs/features/containers/docker/docker-params) 及 [Azure Container Apps 網路](https://learn.microsoft.com/azure/container-apps/ingress-overview)。

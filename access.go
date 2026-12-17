@@ -30,8 +30,8 @@ const trustedRole = "X-Staff-Role"
 var uiOrigin = regexp.MustCompile(`^https://hhc-webui\.[a-z0-9-]+\.ts\.net$`)
 
 type accessSession struct {
-	expiry                              time.Time
-	state, verifier, access, user, role string
+	expiry                                          time.Time
+	state, verifier, access, user, role, localToken string
 }
 type accessGate struct {
 	origin, secret string
@@ -141,18 +141,31 @@ func (g *accessGate) callback(w http.ResponseWriter, r *http.Request) bool {
 	}
 	// Synchronize trusted role even when an older browser WebUI token still
 	// exists. A failed downgrade must not revive the previous admin session.
-	if !g.syncRole(r.Context(), user, role) {
+	localToken := g.syncRole(r.Context(), user, role)
+	if localToken == "" {
 		return false
 	}
-	return g.store(w, accessSession{access: grant.Access, user: user, role: role, expiry: time.Now().Add(time.Duration(min(900, grant.TTL)) * time.Second)})
+	return g.store(w, accessSession{access: grant.Access, localToken: localToken, user: user, role: role, expiry: time.Now().Add(time.Duration(min(900, grant.TTL)) * time.Second)})
 }
-func (g *accessGate) syncRole(ctx context.Context, user, role string) bool {
+func (g *accessGate) syncRole(ctx context.Context, user, role string) string {
 	req, _ := http.NewRequestWithContext(ctx, "POST", webuiLocal+"/api/v1/auths/signin", strings.NewReader(`{"email":"","password":""}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(trustedUser, user)
 	req.Header.Set(trustedRole, role)
-	var signed struct{ Email, Role string }
-	return g.read(req, &signed) && signed.Email == user && signed.Role == role
+	var signed struct{ Email, Role, Token string }
+	if !g.read(req, &signed) || signed.Email != user || signed.Role != role {
+		return ""
+	}
+	return signed.Token
+}
+
+func (g *accessGate) currentRole(ctx context.Context, v accessSession) bool {
+	req, _ := http.NewRequestWithContext(ctx, "GET", webuiLocal+"/api/v1/auths/", nil)
+	req.Header.Set("Authorization", "Bearer "+v.localToken)
+	req.Header.Set(trustedUser, v.user)
+	req.Header.Set(trustedRole, v.role)
+	var local struct{ Email, Role string }
+	return v.localToken != "" && g.read(req, &local) && local.Email == v.user && local.Role == v.role
 }
 
 func denyUI(w http.ResponseWriter) { http.Error(w, "Access denied", 403) }
@@ -197,7 +210,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// re-read live permissions, with no stale cache on an outage or role change.
 	if r.Method != "GET" || !strings.HasPrefix(r.URL.Path, "/_app/immutable/") {
 		user, role := g.profile(r.Context(), v.access)
-		if role == "" || role != v.role || user != v.user {
+		if role == "" || role != v.role || user != v.user || !g.currentRole(r.Context(), v) {
 			g.session(r, true)
 			denyUI(w)
 			return
@@ -206,7 +219,8 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/auths/signout" {
 		g.session(r, true)
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/v1/auths/signup") || (v.role != "admin" && strings.HasPrefix(r.URL.Path, "/api/v1/users/") && strings.HasSuffix(r.URL.Path, "/update/role")) {
+	if strings.HasPrefix(r.URL.Path, "/openai/") || strings.HasPrefix(r.URL.Path, "/api/v1/auths/signup") ||
+		(strings.HasPrefix(r.URL.Path, "/api/v1/users") && r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/v1/users/user/settings/update") {
 		denyUI(w)
 		return
 	}
@@ -226,6 +240,10 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func webuiAccess() error {
 	origin, secret := os.Getenv("WEBUI_URL"), os.Getenv("ACCOUNT_CLIENT_SECRET")
 	phase := os.Getenv("WEBUI_ADMISSION")
+	ai, token := os.Getenv("HHC_AI_URL"), os.Getenv("AI_WEBUI_TOKEN")
+	if !chatOrigin.MatchString(ai) || !validToken.MatchString(token) {
+		return ErrUnavailable
+	}
 	if !uiOrigin.MatchString(origin) || len(secret) < 32 || (phase != "bootstrap" && phase != "staff") {
 		return ErrUnavailable
 	}
@@ -242,5 +260,9 @@ func webuiAccess() error {
 	}}
 	g := &accessGate{origin: origin, secret: secret, initial: phase == "bootstrap", client: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, backend: proxy, sessions: map[string]accessSession{}}
 	server := http.Server{Addr: "127.0.0.1:8081", Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
-	return server.ListenAndServe()
+	bridge := http.Server{Addr: "127.0.0.1:8082", Handler: chatBridge(ai, token, tr), ReadHeaderTimeout: server.ReadHeaderTimeout, ReadTimeout: server.ReadTimeout, WriteTimeout: server.WriteTimeout, IdleTimeout: server.IdleTimeout, ErrorLog: server.ErrorLog}
+	stopped := make(chan error, 2)
+	go func() { stopped <- bridge.ListenAndServe() }()
+	go func() { stopped <- server.ListenAndServe() }()
+	return <-stopped
 }
