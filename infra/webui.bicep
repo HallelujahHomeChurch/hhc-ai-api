@@ -112,6 +112,8 @@ resource webui 'Microsoft.App/containerApps@2025-07-01' = {
             { name: 'ENABLE_LOGIN_FORM', value: 'false' }
             { name: 'ENABLE_PASSWORD_AUTH', value: 'true' }
             { name: 'ENABLE_API_KEYS', value: 'false' }
+            { name: 'ENABLE_TETHER', value: 'false' }
+            { name: 'USER_PERMISSIONS_FEATURES_TETHER', value: 'false' }
             { name: 'ENABLE_DIRECT_CONNECTIONS', value: 'false' }
             { name: 'ENABLE_OPENAI_API_PASSTHROUGH', value: 'false' }
             { name: 'ENABLE_OLLAMA_API', value: 'false' }

@@ -50,7 +50,7 @@ for name,expected in {"account":{"oidc","chat"},"chat":{"database","session"},"t
     assert {v["secretRef"] for v in env[name].values() if "secretRef" in v}==expected
 assert env["chat"]["OPENAI_API_BASE_URLS"]["value"]=="http://127.0.0.1:8082"
 assert env["chat"]["OPENAI_API_KEYS"]["value"]=="local-only"
-for k in ("ENABLE_LOGIN_FORM","ENABLE_SIGNUP","ENABLE_INITIAL_ADMIN_SIGNUP","ENABLE_API_KEYS","ENABLE_OLLAMA_API","ENABLE_PLUGINS","ENABLE_PERSISTENT_CONFIG","ENABLE_WEBSOCKET_SUPPORT"):
+for k in ("ENABLE_TETHER","USER_PERMISSIONS_FEATURES_TETHER","ENABLE_DIRECT_CONNECTIONS","ENABLE_LOGIN_FORM","ENABLE_SIGNUP","ENABLE_INITIAL_ADMIN_SIGNUP","ENABLE_API_KEYS","ENABLE_OLLAMA_API","ENABLE_PLUGINS","ENABLE_PERSISTENT_CONFIG","ENABLE_WEBSOCKET_SUPPORT"):
     assert env["chat"][k]["value"]=="false"
 assert env["chat"]["WEBUI_AUTH_TRUSTED_ROLE_HEADER"]["value"]=="X-Staff-Role"
 assert env["chat"]["WEBUI_AUTH_TRUSTED_EMAIL_HEADER"]["value"]=="X-Staff-Email"

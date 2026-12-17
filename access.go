@@ -168,6 +168,20 @@ func (g *accessGate) currentRole(ctx context.Context, v accessSession) bool {
 	return v.localToken != "" && g.read(req, &local) && local.Email == v.user && local.Role == v.role
 }
 
+// Account owns all provisioning and connection settings. Permit only
+// trusted sign-in, sign-out and the session read under the local auth router.
+func blockedManagement(method, path string) bool {
+	if strings.HasPrefix(path, "/api/v1/auths") {
+		return !(method == "GET" && path == "/api/v1/auths/" || method == "POST" && (path == "/api/v1/auths/signin" || path == "/api/v1/auths/signout"))
+	}
+	for _, prefix := range []string{"/openai", "/ollama", "/tether", "/api/v1/tether", "/api/v1/configs", "/api/v1/functions", "/api/v1/tools", "/api/v1/pipelines"} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	return strings.HasPrefix(path, "/api/v1/users") && method != "GET" && method != "HEAD" && path != "/api/v1/users/user/settings/update"
+}
+
 func denyUI(w http.ResponseWriter) { http.Error(w, "Access denied", 403) }
 func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -219,8 +233,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/auths/signout" {
 		g.session(r, true)
 	}
-	if strings.HasPrefix(r.URL.Path, "/openai/") || strings.HasPrefix(r.URL.Path, "/api/v1/auths/signup") ||
-		(strings.HasPrefix(r.URL.Path, "/api/v1/users") && r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/v1/users/user/settings/update") {
+	if blockedManagement(r.Method, r.URL.Path) {
 		denyUI(w)
 		return
 	}

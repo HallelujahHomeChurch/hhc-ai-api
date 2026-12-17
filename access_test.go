@@ -176,3 +176,16 @@ func TestBridgeOnlyInjectsServerCredentialOnPrivateRoutes(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestLocalProvisioningAndProviderSettingsAreClosed(t *testing.T) {
+	for _, p := range []string{"/api/v1/auths/add", "/api/v1/auths/signup", "/api/v1/auths/admin/config", "/api/v1/users/x/update/role", "/api/v1/auths/update/password", "/api/v1/tether", "/openai/config/update", "/api/v1/configs/import"} {
+		if !blockedManagement("POST", p) {
+			t.Error(p)
+		}
+	}
+	for _, p := range []string{"/api/v1/auths/signin", "/api/v1/auths/signout", "/api/chat/completions"} {
+		if blockedManagement("POST", p) {
+			t.Error(p)
+		}
+	}
+}
