@@ -38,7 +38,7 @@ func TestSyntheticSharedAI(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, n, os.Getenv("FIXTURE_ADDR"))
 	}}
 	env := map[string]string{"HHC_AI_URL": "https://hhc-ai-api.internal"}
-	for _, id := range []string{"CMS", "PDF", "ASSISTANT"} {
+	for _, id := range []string{"CMS", "PDF", "ASSISTANT", "EVAL"} {
 		env["HHC_AI_"+id+"_TOKEN"] = strings.Repeat(id, 12)
 	}
 	get := func(k string) string { return env[k] }
@@ -82,5 +82,14 @@ func TestSyntheticSharedAI(t *testing.T) {
 	result, usage, e := extractor.RecognizePage(ctx, page)
 	if e != nil || result.Page != 1 {
 		t.Fatal("image", e, usage, result.Page)
+	}
+
+	env["HHC_AI_EVAL_MODEL"] = "gpt-6.1-terra-2026-10-26"
+	evaluator, e := pdf.NewPrivateEvaluator(get)
+	if e != nil {
+		t.Fatal("eval", e)
+	}
+	if pageResult, _, err := evaluator.RecognizePage(ctx, page); err != nil || pageResult.Page != 1 {
+		t.Fatal("eval response", err)
 	}
 }

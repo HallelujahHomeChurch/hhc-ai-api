@@ -28,7 +28,17 @@ func TestConsumers(t *testing.T) {
 	}
 	for work, rt := range s.routes {
 		rt.send = func(ctx context.Context, p string, b []byte) (Result, error) {
-			text := map[string]string{"translation": `{"title":"test"}`, "summary": `{"summary":"test"}`, "classification": `{"classifications":[{"id":"block","kind":"teaching"}]}`, "assistant": `{"key":"news.drafts"}`, "recognition": `{"page":1,"blocks":[{"mode":"native","role":"cover_verse","group":"verse","text":"","sourceIds":["p1-t1","p1-t2"],"box":{"x":0,"y":0,"width":0,"height":0}}],"unassignedIds":[]}`, "line": "OK"}[work]
+			if work == "embedding" {
+				if p == "openai" {
+					return Result{Status: 429, Body: []byte(`{"error":{"code":"insufficient_quota"}}`)}, nil
+				}
+				return vectorReply(), nil
+			}
+			key := work
+			if work == "evaluation" {
+				key = "recognition"
+			}
+			text := map[string]string{"translation": `{"title":"test"}`, "summary": `{"summary":"test"}`, "classification": `{"classifications":[{"id":"block","kind":"teaching"}]}`, "assistant": `{"key":"news.drafts"}`, "recognition": `{"page":1,"blocks":[{"mode":"native","role":"cover_verse","group":"verse","text":"","sourceIds":["p1-t1","p1-t2"],"box":{"x":0,"y":0,"width":0,"height":0}}],"unassignedIds":[]}`, "line": "OK"}[key]
 			var item any = map[string]any{"type": "message", "role": "assistant", "status": "completed", "id": "msg_1", "content": []any{map[string]any{"type": "output_text", "annotations": []any{}, "text": text}}}
 			if work == "line" && !bytes.Contains(b, []byte("function_call_output")) {
 				if p == "openai" {
@@ -72,7 +82,7 @@ func TestConsumers(t *testing.T) {
 		}
 	}
 	totals, e := db.report(t.Context())
-	if e != nil || len(totals) != 8 {
+	if e != nil || len(totals) != 11 {
 		t.Fatal(e, totals)
 	}
 	for _, r := range totals {

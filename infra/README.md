@@ -1,0 +1,14 @@
+# 私有服務部署契約
+
+這裡只建置範本與驗證。禁止從開發分支部署。使用同一個受控 Container Apps 環境與私有資料庫網路。共用平台管理資源群組、資料庫、受控身分、網路、DNS 和逐筆祕密授權。發行流程審核不可變映像摘要、固定版本識別、模型、費率、成本上限與回復計畫。不得把實際祕密或參數檔加入版本控制。
+
+1. 先準備獨立資料庫及 TLS 連線。main.bicep 預設只建立手動遷移工作，遷移身分只讀自己的資料庫連線。完成遷移及權限檢查後才允許 activate。推論 App 無外部入口，僅允許同環境 HTTPS。參數 routes 對應 README 的 AI_ROUTES_JSON。各工作分別設定路由和預算前，不接受該項請求。
+2. 推論 App 直接使用 LINE 原有兩筆主金鑰與代理的固定版本參照。伺服端與每個消費者的用途憑證版本須一致。核對受控身分有權拉取映像、讀指定版本並呼叫核准的 Azure 帳戶，拒絕無關祕密。私有端點與 DNS 另外驗收。正式切換前以負面測試檢查跨用途及公網存取。
+3. webui.bicep 是獨立選配。只用已掃描、經授權鏡像到私有 ACR 的 Open WebUI v0.14.1、Tailscale 與相同提交的身分代理，逐一核准 SHA-256。保留 Open WebUI 品牌。WebUI 使用另一個資料庫和限定該資料庫的登入。停用檔案、外掛、Web 搜尋、自動標題、保存偏好設定與外部模型。預設要求同工使用暫時聊天。管理員仍能存取產品管理面，資料庫須有獨立保存與刪除政策。
+4. WebUI App 不設 Azure ingress。使用現有組織尾網，另配只給指定同工 TCP 443 的裝置標籤和最小權限、短效的節點註冊。禁止 Funnel。Tailscale Serve 只代理至本機 8081，WebUI 在本機 8080。檢查 DNS 名稱精確為 hhc-webui.<tailnet>.ts.net。單副本無永久節點狀態，換版須排空並釋放舊節點名稱，再核對新名稱及憑證。未確認前維持關閉。
+5. 由 HHC Account 管理者另行核准並建立 confidential 用戶端 hhc-webui，token_delivery 選 browser_cookie，只允許 openid profile，唯一回呼為上述 HTTPS 網址的 /hhc/callback。oidc 參照存放該用戶端祕密。入口驗證一次性 state 及 PKCE S256，僅在記憶體保留短效 access token，忽略 refresh cookie。瀏覽器只取得隨機 Secure、HttpOnly 工作階段識別，最多 15 分鐘，重新啟動後重新登入。
+6. 先在後台指派指定管理員 ai:webui:admin。預設 bootstrap 只接受此明確權限。完成首位管理員驗證，才切換 staff 並按需指派 ai:webui:use。一般帳號、萬用碼及其他助理權限一律不自動取得存取權。除靜態打包資源，每次請求都重查 /me。停權、撤權、角色變更及查詢失敗立即拒絕。禁止自訂身分標頭與跨站寫入。使用 Account UUID 衍生的合成地址，避免將真實信箱送進聊天系統。
+7. Open WebUI 這個版本在 trusted header 登入前仍會檢查 ENABLE_PASSWORD_AUTH，因此保留此開關，關閉本機表單及註冊。使用可信入口覆寫身分及角色，禁止繞過入口。停用 WebSocket 升級，驗收短輪詢、登入、登出、角色降級、撤權、私人聊天及無公網暴露。OPENAI_API_KEYS 僅包含 WebUI 專用服務憑證，不能作為供應商金鑰。
+8. 不符合驗收時先停用 WebUI 尾網及 Account 用戶端，撤銷工作階段並保留資料庫。其他消費端各自回復前一組已核准的設定。所有舊副本和工作排空且新路徑驗收後，再撤除 LINE 和 CMS 的舊授權。
+
+參考 [Open WebUI 信任標頭](https://docs.openwebui.com/features/authentication-access/auth/sso/)、[OpenAI 相容介面](https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-openai-compatible/)、[Tailscale 容器設定](https://tailscale.com/docs/features/containers/docker/docker-params) 及 [Azure Container Apps 網路](https://learn.microsoft.com/azure/container-apps/ingress-overview)。

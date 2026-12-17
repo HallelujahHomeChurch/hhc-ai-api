@@ -90,7 +90,7 @@ func inputAllowed(input any, work string) bool {
 				images++
 				u, _ := block["image_url"].(string)
 				const prefix = "data:image/png;base64,"
-				if work != "recognition" || images > 1 || !strings.HasPrefix(u, prefix) || block["file_id"] != nil {
+				if (work != "recognition" && work != "evaluation") || images > 1 || !strings.HasPrefix(u, prefix) || block["file_id"] != nil {
 					return false
 				}
 				cfg, err := png.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(u[len(prefix):])))
@@ -106,7 +106,16 @@ func inputAllowed(input any, work string) bool {
 }
 func validate(raw []byte, work string, maxOutput int64) (map[string]any, int64) {
 	var m map[string]any
-	if !unique(json.NewDecoder(bytes.NewReader(raw)), 0) || json.Unmarshal(raw, &m) != nil || m["store"] != false || !inputAllowed(m["input"], work) {
+	if !unique(json.NewDecoder(bytes.NewReader(raw)), 0) || json.Unmarshal(raw, &m) != nil {
+		return nil, 0
+	}
+	if work == "embedding" {
+		if validVectorRequest(m) {
+			return m, 0
+		}
+		return nil, 0
+	}
+	if m["store"] != false || !inputAllowed(m["input"], work) {
 		return nil, 0
 	}
 	for k, v := range m {

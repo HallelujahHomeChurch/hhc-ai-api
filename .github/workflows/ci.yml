@@ -28,6 +28,13 @@ jobs:
           docker run --rm --network=none -v "$PWD:/repo:ro"
           ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git /repo --log-opts HEAD --redact=100 --exit-code 1 --no-banner
+      - name: Check private deployment templates offline
+        run: |
+          az bicep install --version v0.45.6
+          for template in main webui; do
+            "$HOME/.azure/bin/bicep" build "infra/$template.bicep" --outfile "$RUNNER_TEMP/$template.json"
+          done
+          python3 infra/check.py "$RUNNER_TEMP/main.json" "$RUNNER_TEMP/webui.json"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod

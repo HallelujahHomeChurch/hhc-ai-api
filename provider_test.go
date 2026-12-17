@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	azpolicy "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"io"
 	"net"
 	"net/http"
@@ -11,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -26,17 +30,21 @@ func TestSinglePrimaryAndIsolatedAzure(t *testing.T) {
 			t.Error("forwarded internal header or wrong verb")
 		}
 		switch r.URL.Path {
-		case "/v1/responses":
+		case "/v1/responses", "/v1/embeddings":
 			primary.Add(1)
 			if r.Host != "api.openai.com" || r.Header.Get("Authorization") != "Bearer synthetic" || r.Header.Get("api-key")+r.Header.Get("x-policy-id") != "" {
 				t.Error("primary auth")
 			}
 			w.WriteHeader(429)
 			io.WriteString(w, `{"error":{"code":"insufficient_quota"}}`)
-		case "/openai/v1/responses":
+		case "/openai/v1/responses", "/openai/v1/embeddings":
 			secondary.Add(1)
-			if r.Host != "fixture.openai.azure.com" || r.Header.Get("Authorization") != "" || r.Header.Get("api-key") != "secondary" || r.Header.Get("x-policy-id") != "synthetic" {
+			if r.Host != "fixture.openai.azure.com" || r.Header.Get("Authorization") != "Bearer fixture-entra" || r.Header.Get("api-key") != "" || (r.Header.Get("x-policy-id") == "synthetic") != strings.HasSuffix(r.URL.Path, "responses") {
 				t.Error("Azure auth")
+			}
+			if strings.HasSuffix(r.URL.Path, "embeddings") {
+				w.Write(vectorReply().Body)
+				return
 			}
 			io.WriteString(w, strings.ReplaceAll(reply, "fixture", "gpt-6.1-terra-2026-10-26"))
 		default:
@@ -82,17 +90,22 @@ func TestSinglePrimaryAndIsolatedAzure(t *testing.T) {
 	}}
 	env := configFixture()
 	env["AI_OPENAI_PROXY_URL"] = proxy.URL
-	s, err := configure(func(k string) string { return env[k] }, testDB(t))
+	cred := &fixtureIdentity{}
+	s, err := configureWithCredential(func(k string) string { return env[k] }, testDB(t), cred)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for work, caller := range owner {
+		if work == "webui" {
+			continue
+		}
 		id := uuid.NewString()
 		send := func(resume bool) *httptest.ResponseRecorder {
-			r := httptest.NewRequest("POST", "/priv/v1/"+work+"/responses", strings.NewReader(body))
+			r := httptest.NewRequest("POST", fixturePath(work), strings.NewReader(fixtureBody(work)))
 			r.Header.Set("Authorization", "Bearer "+env["AI_"+caller+"_TOKEN"])
 			r.Header.Set("X-AI-Expected-OpenAI", s.routes[work].OpenAI.Model)
 			r.Header.Set("X-AI-Expected-Azure", s.routes[work].Azure.Model)
+			fixtureHeaders(r, s.routes[work], work)
 			r.Header.Set("X-Request-ID", id)
 			r.Header.Set("Content-Type", "application/json")
 			if resume {
@@ -103,19 +116,19 @@ func TestSinglePrimaryAndIsolatedAzure(t *testing.T) {
 			return w
 		}
 		w := send(false)
-		if work == "line" && w.Code == 409 && w.Header().Get("X-AI-Continue") == "azure" {
+		if (work == "line" || work == "embedding") && w.Code == 409 && w.Header().Get("X-AI-Continue") == "azure" {
 			w = send(true)
 		}
 		if w.Code != 200 || w.Header().Get("X-AI-Provider") != "azure" {
 			t.Fatal(work, w.Code)
 		}
 	}
-	if primary.Load() != 6 || secondary.Load() != 6 || tunnels.Load() != 6 {
+	if cred.calls.Load() != 8 || primary.Load() != 8 || secondary.Load() != 8 || tunnels.Load() != 8 {
 		t.Fatal(primary.Load(), secondary.Load(), tunnels.Load())
 	}
 }
 func TestProxyRequiredAndNoDirectBypass(t *testing.T) {
-	c := Azure("https://fixture.openai.azure.com", "deployment", "azure", "policy", nil)
+	c := Azure("https://fixture.openai.azure.com", "deployment", &fixtureIdentity{}, "policy")
 	for _, v := range []string{"", "file:///", "https://user@proxy", "http://proxy/x", "https://proxy?q=1", "https://proxy/#x"} {
 		if _, err := c.WithPrimary(v, "direct", "direct-model"); err == nil {
 			t.Fatal("accepted invalid proxy")
@@ -141,5 +154,50 @@ func TestProxyRequiredAndNoDirectBypass(t *testing.T) {
 	cancel()
 	if _, err = primary.send(ctx, "openai", []byte(body)); err != context.Canceled {
 		t.Fatal("cancellation lost")
+	}
+}
+
+type fixtureIdentity struct {
+	calls atomic.Int32
+	deny  bool
+}
+
+func (c *fixtureIdentity) GetToken(ctx context.Context, opts azpolicy.TokenRequestOptions) (azcore.AccessToken, error) {
+	c.calls.Add(1)
+	if c.deny || len(opts.Scopes) != 1 || opts.Scopes[0] != "https://cognitiveservices.azure.com/.default" {
+		return azcore.AccessToken{}, errors.New("synthetic identity failure")
+	}
+	return azcore.AccessToken{Token: "fixture-entra", ExpiresOn: time.Now().Add(time.Hour)}, nil
+}
+
+func TestManagedIdentityOnly(t *testing.T) {
+	for k, v := range map[string]string{
+		"AZURE_CLIENT_ID": "not-a-uuid", "AI_AZURE_API_KEY": "unexpected", "AI_AZURE_ENDPOINT": "https://fixture.openai.azure.com.example.org",
+	} {
+		env := configFixture()
+		env[k] = v
+		if _, e := configure(func(n string) string { return env[n] }, &fakeLedger{}); e == nil {
+			t.Fatal("unsafe configuration accepted", k)
+		}
+	}
+	cred := &fixtureIdentity{deny: true}
+	env := configFixture()
+	f := &fakeLedger{}
+	s, e := configureWithCredential(func(k string) string { return env[k] }, f, cred)
+	if e != nil || cred.calls.Load() != 0 {
+		t.Fatal("eager token acquisition")
+	}
+	rt := s.routes["translation"]
+	send := rt.send
+	rt.send = func(ctx context.Context, p string, b []byte) (Result, error) {
+		if p == "openai" {
+			return Result{Status: 429, Body: []byte(`{"error":{"code":"credit_balance_exhausted"}}`)}, nil
+		}
+		return send(ctx, p, b)
+	}
+	s.routes["translation"] = rt
+	w := invoke(s, "translation", env["AI_CMS_TOKEN"], body)
+	if w.Code != 502 || strings.Contains(w.Body.String(), "identity failure") || cred.calls.Load() != 1 || strings.Join(f.states, ",") != "exhausted,rejected" {
+		t.Fatal(w.Code, cred.calls.Load(), f.states)
 	}
 }

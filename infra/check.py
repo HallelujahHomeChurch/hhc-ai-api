@@ -1,0 +1,56 @@
+"""Offline checks for both Bicep outputs. Inputs contain no parameter values."""
+import json
+import sys
+from pathlib import Path
+
+def read(filename):
+    return json.loads(Path(filename).read_text())
+
+main, ui = map(read, sys.argv[1:])
+for template in (main,ui):
+    assert template["definitions"]["pin"]["minLength"] == template["definitions"]["pin"]["maxLength"] == 32
+    assert template["definitions"]["sha"]["minLength"] == template["definitions"]["sha"]["maxLength"] == 64
+    assert "outputs" not in template or not template["outputs"]
+    for resource in template["resources"].values():
+        if resource.get("existing"):
+            continue
+        assert resource["identity"]["type"] == "UserAssigned"
+        assert len(resource["identity"]["userAssignedIdentities"]) == 1
+        for container in resource["properties"]["template"]["containers"]:
+            assert "@sha256:" in (template["variables"]["image"] if container["image"] == "[variables('image')]" else container["image"])
+
+assert main["parameters"]["activate"]["defaultValue"] is False
+api=main["resources"]["api"]
+assert "activate" in api["condition"]
+assert api["properties"]["configuration"]["ingress"] == dict(external=False,allowInsecure=False,targetPort=8080,transport="http")
+assert api["properties"]["template"]["scale"]["maxReplicas"] == 2
+assert "AI_AZURE_API_KEY" not in str(main)
+bindings={b["env"]:b["uri"] for b in main["variables"]["bindings"]}
+assert set(bindings)=={"AI_DATABASE_URL","AI_OPENAI_API_KEY","AI_OPENAI_PROXY_URL"}|{"AI_"+k+"_TOKEN" for k in ["WEBUI","LINE","CMS","PDF","ASSISTANT","EVAL","EMBEDDING"]}
+assert "hhc-line-harness-openai-key/" in bindings["AI_OPENAI_API_KEY"]
+assert "hhc-line-harness-openai-proxy/" in bindings["AI_OPENAI_PROXY_URL"]
+assert all("parameters('versions')" in b for b in bindings.values())
+job=main["resources"]["migrate"]["properties"]
+assert job["configuration"]["triggerType"]=="Manual"
+assert len(job["configuration"]["secrets"])==1 and "migrate-database-url/" in job["configuration"]["secrets"][0]["keyVaultUrl"]
+assert job["template"]["containers"][0]["args"]==["migrate"]
+
+app=ui["resources"]["webui"]["properties"]
+assert "ingress" not in app["configuration"] and app["template"]["scale"]==dict(minReplicas=1,maxReplicas=1)
+assert "AllowFunnel" not in str(ui) and "127.0.0.1:8081" in str(ui)
+assert "hhc-line-harness-openai" not in str(ui) and "AI_AZURE" not in str(ui)
+assert ui["parameters"]["admission"]["defaultValue"]=="bootstrap"
+for slot in app["configuration"]["secrets"]:
+    if slot["name"]=="routing":
+        assert slot["value"]=="[string(variables('serve'))]"
+    else:
+        assert "value" not in slot and "parameters('versions')" in slot["keyVaultUrl"]
+env={c["name"]:{v["name"]:v for v in c["env"]} for c in app["template"]["containers"]}
+for name,expected in {"account":{"oidc"},"chat":{"database","session","chat"},"tailnet":{"tailnet"}}.items():
+    assert {v["secretRef"] for v in env[name].values() if "secretRef" in v}==expected
+assert "/priv/v1/webui" in env["chat"]["OPENAI_API_BASE_URLS"]["value"]
+for k in ("ENABLE_LOGIN_FORM","ENABLE_SIGNUP","ENABLE_INITIAL_ADMIN_SIGNUP","ENABLE_API_KEYS","ENABLE_OLLAMA_API","ENABLE_PLUGINS","ENABLE_PERSISTENT_CONFIG","ENABLE_WEBSOCKET_SUPPORT"):
+    assert env["chat"][k]["value"]=="false"
+assert env["chat"]["WEBUI_AUTH_TRUSTED_ROLE_HEADER"]["value"]=="X-Staff-Role"
+assert env["chat"]["WEBUI_AUTH_TRUSTED_EMAIL_HEADER"]["value"]=="X-Staff-Email"
+print("Private inference, migration, login and UI boundaries verified")

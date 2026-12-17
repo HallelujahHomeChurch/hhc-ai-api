@@ -13,6 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	azpolicy "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
 	"github.com/openai/openai-go/v4/responses"
 )
@@ -46,29 +49,31 @@ func responseService(base string, client *http.Client, options ...option.Request
 	return &s
 }
 
-func Azure(endpoint, deployment, key, policy string, client *http.Client) *Client {
-	u, err := url.Parse(endpoint)
-	if err != nil || !validOrigin(u) || !modelName.MatchString(deployment) || strings.TrimSpace(key) == "" || strings.ContainsAny(key+policy, "\r\n") {
+var errIdentity = errors.New("managed identity unavailable")
+var azureOrigin = regexp.MustCompile(`^https://[a-z0-9][a-z0-9-]{0,62}\.openai\.azure\.com/?$`)
+
+func Azure(endpoint, deployment string, cred azcore.TokenCredential, policy string) *Client {
+	if cred == nil || !azureOrigin.MatchString(endpoint) || !modelName.MatchString(deployment) || !modelName.MatchString(policy) {
 		return nil
 	}
-	local := net.ParseIP(u.Hostname()).IsLoopback()
-	azure := strings.HasSuffix(u.Hostname(), ".openai.azure.com") ||
-		strings.HasSuffix(u.Hostname(), ".services.ai.azure.com") ||
-		strings.HasSuffix(u.Hostname(), ".cognitiveservices.azure.com")
-	if !local && (!azure || u.Port() != "") {
-		return nil
-	}
-	if u.Scheme != "https" && !(local && u.Scheme == "http" && client != nil) {
-		return nil
-	}
-	if client == nil {
-		client = http.DefaultClient
-	}
-	opts := []option.RequestOption{option.WithHeader("api-key", key)}
-	if policy != "" {
-		opts = append(opts, option.WithHeader("x-policy-id", policy))
-	}
-	return &Client{azure: responseService(strings.TrimRight(endpoint, "/")+"/openai/v1/", client, opts...)}
+	base := strings.TrimSuffix(endpoint, "/") + "/openai/v1/"
+	// Keep the v1 Responses endpoint unchanged. Resolve a short-lived Entra
+	// credential only for this exact request, never for an OpenAI proxy call.
+	auth := option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		if r.Method != "POST" || (r.URL.String() != base+"responses" && r.URL.String() != base+"embeddings") {
+			return nil, errIdentity
+		}
+		token, err := cred.GetToken(r.Context(), azpolicy.TokenRequestOptions{Scopes: []string{"https://cognitiveservices.azure.com/.default"}})
+		if err != nil || token.Token == "" || !token.ExpiresOn.After(time.Now()) {
+			return nil, errIdentity
+		}
+		if r.URL.String() == base+"embeddings" {
+			r.Header.Del("x-policy-id")
+		}
+		r.Header.Set("Authorization", "Bearer "+token.Token)
+		return next(r)
+	})
+	return &Client{azure: responseService(base, http.DefaultClient, auth, option.WithHeader("x-policy-id", policy))}
 }
 
 // WithPrimary requires a forward proxy. Never bypass it or send Azure headers
@@ -114,10 +119,17 @@ func (c *Client) send(ctx context.Context, provider string, body []byte) (Result
 	if provider == "azure" {
 		svc = c.azure
 	}
-	return call(ctx, svc, body, 4<<20)
+	return callAPI(ctx, svc, body, 4<<20, false)
+}
+func (c *Client) embed(ctx context.Context, provider string, body []byte) (Result, error) {
+	svc := c.primary
+	if provider == "azure" {
+		svc = c.azure
+	}
+	return callAPI(ctx, svc, body, 1<<20, true)
 }
 
-func call(ctx context.Context, svc *responses.ResponseService, body []byte, max int64) (Result, error) {
+func callAPI(ctx context.Context, svc *responses.ResponseService, body []byte, max int64, embedding bool) (Result, error) {
 	result := Result{}
 	if ctx.Err() != nil {
 		return result, ctx.Err()
@@ -138,12 +150,22 @@ func call(ctx context.Context, svc *responses.ResponseService, body []byte, max 
 		return res, nil
 	})
 	var raw *http.Response
-	_, err := svc.New(ctx, responses.ResponseNewParams{}, option.WithRequestBody("application/json", body), option.WithResponseBodyInto(&raw), limit)
+	opts := []option.RequestOption{option.WithRequestBody("application/json", body), option.WithResponseBodyInto(&raw), limit}
+	var err error
+	if embedding {
+		api := openai.NewEmbeddingService(svc.Options...)
+		_, err = api.New(ctx, openai.EmbeddingNewParams{}, opts...)
+	} else {
+		_, err = svc.New(ctx, responses.ResponseNewParams{}, opts...)
+	}
 	if raw != nil && raw.Body != nil {
 		raw.Body.Close()
 	}
 	if ctx.Err() != nil {
 		return result, ctx.Err()
+	}
+	if errors.Is(err, errIdentity) {
+		return result, errIdentity
 	}
 	if result.Status == 0 || err != nil && result.Status < 400 {
 		return result, ErrUnavailable

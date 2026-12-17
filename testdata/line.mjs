@@ -23,3 +23,15 @@ assert.equal(r.finalOutput,'OK')
 assert.equal(count,2)
 assert.equal(guards,1)
 await p.close()
+import {loadEmbeddingConfig,createEmbeddingProvider} from './src/providers/embeddings.ts'
+const model='text-embedding-3-small'
+const ec=loadEmbeddingConfig({HHC_AI_URL:'https://hhc-ai-api.internal',HHC_AI_EMBEDDING_TOKEN:'EMBEDDING'.repeat(12),EMBEDDING_ENABLED:'true',EMBEDDING_PROVIDER:'openai',EMBEDDING_MODEL:model,EMBEDDING_RESPONSE_MODEL:model,EMBEDDING_VERSION:'shared-text-embedding-3-small-v1',EMBEDDING_DIMENSIONS:'1536',EMBEDDING_INPUT_MICROS_PER_MILLION:'20000'})
+const index=createEmbeddingProvider(ec,(url,init)=>{
+ assert.equal(url,'https://hhc-ai-api.internal/priv/v1/embedding/embeddings')
+ return fetch('https://'+process.env.FIXTURE_ADDR+'/priv/v1/embedding/embeddings',init)
+})
+const vector=await index.embed(['fixture'],AbortSignal.timeout(5000),{id:randomUUID(),beforeAzure:async()=>{guards++}})
+assert.equal(vector.provider,'azure')
+assert.equal(vector.vectors[0].length,1536)
+assert.equal(guards,2)
+await index.close()

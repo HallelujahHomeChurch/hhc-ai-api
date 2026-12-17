@@ -70,10 +70,18 @@ func TestMultiReplica(t *testing.T) {
 	}
 }
 func configFixture() map[string]string {
-	env := map[string]string{"AI_OPENAI_MONTHLY_MICROS": "100000000", "AI_AZURE_MONTHLY_MICROS": "50000000", "AI_AZURE_POLICY": "synthetic", "AI_AZURE_ENDPOINT": "https://fixture.openai.azure.com", "AI_OPENAI_PROXY_URL": "http://proxy.invalid", "AI_OPENAI_API_KEY": "synthetic", "AI_AZURE_API_KEY": "secondary"}
+	env := map[string]string{"AI_OPENAI_MONTHLY_MICROS": "100000000", "AI_AZURE_MONTHLY_MICROS": "50000000", "AI_AZURE_POLICY": "synthetic", "AI_AZURE_ENDPOINT": "https://fixture.openai.azure.com", "AI_OPENAI_PROXY_URL": "http://proxy.invalid", "AI_OPENAI_API_KEY": "synthetic", "AZURE_CLIENT_ID": "11111111-2222-4333-8444-555555555555"}
 	plans := map[string]policy{}
 	for work, name := range owner {
+		if work == "webui" {
+			continue
+		}
 		env["AI_"+name+"_TOKEN"] = strings.Repeat(name, 12)
+		if work == "embedding" {
+			price := tariff{Model: "text-embedding-3-small", InputMicrosPerMillion: 20000}
+			plans[work] = policy{price, price, 0}
+			continue
+		}
 		plans[work] = policy{tariff{"gpt-6.1-terra-2026-10-26", 1000000, 1000000, nil, 0, 0}, tariff{"secondary", 1000000, 1000000, nil, 0, 0}, outputs[work]}
 	}
 	b, _ := json.Marshal(plans)
@@ -89,6 +97,9 @@ func TestPoolHTTP(t *testing.T) {
 	}
 	for work, rt := range s.routes {
 		rt.send = func(ctx context.Context, p string, data []byte) (Result, error) {
+			if work == "embedding" {
+				return vectorReply(), nil
+			}
 			if work == "recognition" && p == "openai" {
 				return Result{Status: 429, Body: []byte(`{"error":{"code":"credit_balance_exhausted"}}`)}, nil
 			}
@@ -99,9 +110,13 @@ func TestPoolHTTP(t *testing.T) {
 	ts := httptest.NewTLSServer(s)
 	defer ts.Close()
 	for work, name := range owner {
-		r, _ := http.NewRequest("POST", ts.URL+"/priv/v1/"+work+"/responses", strings.NewReader(body))
+		if work == "webui" {
+			continue
+		}
+		r, _ := http.NewRequest("POST", ts.URL+fixturePath(work), strings.NewReader(fixtureBody(work)))
 		r.Header.Set("X-AI-Expected-OpenAI", "gpt-6.1-terra-2026-10-26")
 		r.Header.Set("X-AI-Expected-Azure", "secondary")
+		fixtureHeaders(r, s.routes[work], work)
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Authorization", "Bearer "+env["AI_"+name+"_TOKEN"])
 		r.Header.Set("X-Request-ID", uuid.NewString())
@@ -116,10 +131,10 @@ func TestPoolHTTP(t *testing.T) {
 		}
 	}
 	rows, e := db.report(t.Context())
-	if e != nil || len(rows) != 7 {
+	if e != nil || len(rows) != 9 {
 		t.Fatal(e, len(rows))
 	}
-	for provider, want := range map[string]int{"openai": 275, "azure": 55} {
+	for provider, want := range map[string]int{"openai": 331, "azure": 55} {
 		var charged, reserved int
 		if err := db.QueryRow("select charged,reserved from ai_budget where provider=$1", provider).Scan(&charged, &reserved); err != nil || charged != want || reserved != 0 {
 			t.Fatal(provider, charged, reserved, err)
@@ -127,7 +142,7 @@ func TestPoolHTTP(t *testing.T) {
 	}
 }
 func TestIsolation(t *testing.T) {
-	for _, k := range []string{"AI_LINE_TOKEN", "AI_OPENAI_PROXY_URL", "AI_AZURE_POLICY", "AI_OPENAI_API_KEY", "AI_ROUTES_JSON", "AI_AZURE_MONTHLY_MICROS"} {
+	for _, k := range []string{"AZURE_CLIENT_ID", "AI_LINE_TOKEN", "AI_OPENAI_PROXY_URL", "AI_AZURE_POLICY", "AI_OPENAI_API_KEY", "AI_ROUTES_JSON", "AI_AZURE_MONTHLY_MICROS"} {
 		env := configFixture()
 		delete(env, k)
 		if _, err := configure(func(k string) string { return env[k] }, &fakeLedger{}); err == nil {

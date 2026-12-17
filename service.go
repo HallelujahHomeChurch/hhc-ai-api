@@ -79,8 +79,24 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-AI-Outcome", "unbilled")
 	work := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/priv/v1/"), "/responses")
+	suffix := "/responses"
+	if r.URL.Path == "/priv/v1/embedding/embeddings" {
+		work = "embedding"
+		suffix = "/embeddings"
+	} else if work == "embedding" {
+		reject(w, 404)
+		return
+	}
+	models := r.Method == "GET" && r.URL.EscapedPath() == uiBase+"/models"
+	chat := r.Method == "POST" && r.URL.EscapedPath() == uiBase+"/chat/completions"
+	if models || chat {
+		work = "webui"
+	} else if work == "webui" {
+		reject(w, 404)
+		return
+	}
 	rt, ok := s.routes[work]
-	if !ok || r.Method != "POST" || r.URL.EscapedPath() != "/priv/v1/"+work+"/responses" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	if !ok || (!models && !chat && (r.Method != "POST" || r.URL.EscapedPath() != "/priv/v1/"+work+suffix)) || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		reject(w, 404)
 		return
 	}
@@ -88,12 +104,23 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 403)
 		return
 	}
-	if work == "line" && (r.Header.Get("X-AI-Expected-OpenAI") != rt.OpenAI.Model || r.Header.Get("X-AI-Expected-Azure") != rt.Azure.Model) {
+	if models {
+		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": []any{map[string]any{"id": alias, "object": "model", "created": 0, "owned_by": "hhc"}}})
+		return
+	}
+	if chat {
+		r.Header.Set("X-Request-ID", uuid.NewString())
+	}
+	twoPhase := work == "line" || work == "embedding"
+	matches := func(k, v string) bool { return len(r.Header.Values(k)) == 1 && r.Header.Get(k) == v }
+	if (twoPhase && (!matches("X-AI-Expected-OpenAI", rt.OpenAI.Model) || !matches("X-AI-Expected-Azure", rt.Azure.Model))) ||
+		(work == "evaluation" && !matches("X-AI-Expected-Revision", rt.OpenAI.Model)) ||
+		(work == "embedding" && !matches("X-AI-Embedding-Version", indexVersion)) {
 		reject(w, 400)
 		return
 	}
 	continuation := len(r.Header.Values("X-AI-Continue")) > 0
-	if continuation && (work != "line" || len(r.Header.Values("X-AI-Continue")) != 1 || r.Header.Get("X-AI-Continue") != "azure") {
+	if continuation && (!twoPhase || len(r.Header.Values("X-AI-Continue")) != 1 || r.Header.Get("X-AI-Continue") != "azure") {
 		reject(w, 400)
 		return
 	}
@@ -117,7 +144,9 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "assistant":
 		max = 32 << 10
 		timeout = 6 * time.Second
-	case "recognition":
+	case "embedding":
+		max = 64 << 10
+	case "recognition", "evaluation":
 		max = 24 << 20
 		timeout = 90 * time.Second
 	}
@@ -128,13 +157,17 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 413)
 		return
 	}
+	stream := false
+	if chat {
+		raw, stream = chatRequest(raw, rt.MaxOutput)
+	}
 	m, out := validate(raw, work, rt.MaxOutput)
 	if m == nil {
 		reject(w, 400)
 		return
 	}
 	var binding []byte
-	if work == "line" {
+	if twoPhase {
 		mac := hmac.New(sha256.New, []byte(rt.token))
 		mac.Write([]byte(id))
 		mac.Write(raw)
@@ -183,7 +216,15 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			Model string
 		}
-		if callErr == nil && exhausted(result) {
+		if work == "embedding" && callErr == nil && result.Status == 200 {
+			if tokens, ok := vectorUsage(result.Body, len(m["input"].([]any))); ok && tokens <= 100_000_000 {
+				in = tokens
+				cost = price.reserve(in, 0)
+				state = "settled"
+			}
+		} else if callErr == errIdentity {
+			state = "rejected"
+		} else if callErr == nil && exhausted(result) {
 			state = "exhausted"
 		} else if callErr == nil && result.Status == 200 && json.Unmarshal(result.Body, &envelope) == nil && envelope.Usage.Input != nil && envelope.Usage.Output != nil {
 			in, used = *envelope.Usage.Input, *envelope.Usage.Output
@@ -210,7 +251,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-AI-Outcome", "unbilled")
 		}
 		if state == "exhausted" && provider == "openai" {
-			if work == "line" {
+			if twoPhase {
 				w.Header().Set("X-AI-Continue", "azure")
 				reject(w, 409)
 				return
@@ -221,8 +262,12 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reject(w, 502)
 			return
 		}
-		if work == "recognition" && envelope.Model != rt.OpenAI.Model {
+		if (work == "recognition" || work == "evaluation") && envelope.Model != rt.OpenAI.Model {
 			reject(w, 502)
+			return
+		}
+		if chat {
+			writeChat(w, result.Body, id, stream, in, used)
 			return
 		}
 		w.Header().Set("X-AI-Provider", provider)

@@ -1,0 +1,97 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+	"unicode/utf8"
+)
+
+const uiBase = "/priv/v1/webui"
+const alias = "hhc-chat"
+
+// Only translate plain chat. Never pass through tools, routing options,
+// metadata, or the arbitrary URLs accepted by broader compatible APIs.
+func chatRequest(raw []byte, limit int64) ([]byte, bool) {
+	var v struct {
+		Model    string `json:"model"`
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+		Stream  bool `json:"stream"`
+		Options *struct {
+			Usage bool `json:"include_usage"`
+		} `json:"stream_options"`
+		Max           int64 `json:"max_tokens"`
+		MaxCompletion int64 `json:"max_completion_tokens"`
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if !utf8.Valid(raw) || !json.Valid(raw) || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) || d.Decode(&v) != nil || v.Model != alias || len(v.Messages) < 1 || len(v.Messages) > 64 || v.Max < 0 || v.MaxCompletion < 0 || v.Max*v.MaxCompletion != 0 || v.Max > limit || v.MaxCompletion > limit {
+		return nil, false
+	}
+	for _, m := range v.Messages {
+		if m.Content == "" || (m.Role != "system" && m.Role != "user" && m.Role != "assistant") {
+			return nil, false
+		}
+	}
+	if n := max(v.Max, v.MaxCompletion); n > 0 {
+		limit = n
+	}
+	b, _ := json.Marshal(map[string]any{"store": false, "max_output_tokens": limit, "input": v.Messages})
+	return b, v.Stream
+}
+
+// Buffer until the ledger settles. Never emit partial provider output before
+// quota and response checks have completed.
+func writeChat(w http.ResponseWriter, raw []byte, id string, stream bool, in, out int64) {
+	var res struct {
+		Status string
+		Output []struct {
+			Type, Role string
+			Content    []struct{ Type, Text string }
+		}
+	}
+	if json.Unmarshal(raw, &res) != nil || res.Status != "completed" {
+		reject(w, 502)
+		return
+	}
+	text := ""
+	for _, o := range res.Output {
+		if o.Type == "message" && o.Role == "assistant" {
+			for _, b := range o.Content {
+				if b.Type == "output_text" {
+					text += b.Text
+				}
+			}
+		}
+	}
+	if text == "" {
+		reject(w, 502)
+		return
+	}
+	msg := map[string]string{"role": "assistant", "content": text}
+	usage := map[string]int64{"prompt_tokens": in, "completion_tokens": out, "total_tokens": in + out}
+	result := map[string]any{"id": "chatcmpl-" + id, "created": time.Now().Unix(), "model": alias, "object": "chat.completion", "choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": "stop"}}, "usage": usage}
+	if !stream {
+		json.NewEncoder(w).Encode(result)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	result["object"] = "chat.completion.chunk"
+	delete(result, "usage")
+	for i, delta := range []map[string]string{msg, {}} {
+		var finish any
+		if i > 0 {
+			finish = "stop"
+			result["usage"] = usage
+		}
+		result["choices"] = []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}}
+		b, _ := json.Marshal(result)
+		fmt.Fprintf(w, "data: %s\n\n", b)
+	}
+	fmt.Fprint(w, "data: [DONE]\n\n")
+}

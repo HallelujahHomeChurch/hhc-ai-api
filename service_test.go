@@ -31,7 +31,7 @@ func (f *fakeLedger) finish(_ context.Context, a attempt, state string, in, out,
 	return nil
 }
 func invoke(s http.Handler, work, token, data string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest("POST", "/priv/v1/"+work+"/responses", strings.NewReader(data))
+	r := httptest.NewRequest("POST", fixturePath(work), strings.NewReader(data))
 	r.Header.Set("X-AI-Expected-OpenAI", "fixture")
 	r.Header.Set("X-AI-Expected-Azure", "deployment")
 	r.Header.Set("Content-Type", "application/json")
@@ -141,7 +141,7 @@ func TestLineModelMismatchUnbilled(t *testing.T) {
 	}
 }
 
-// Exercise every private workload against all four caller identities before
+// Exercise every private workload against all six caller identities before
 // any budget reservation or upstream communication can happen.
 func TestWorkloadAuthorization(t *testing.T) {
 	env := configFixture()
@@ -152,7 +152,7 @@ func TestWorkloadAuthorization(t *testing.T) {
 	}
 	expected := map[string]string{
 		"line": "LINE", "assistant": "ASSISTANT", "summary": "CMS", "translation": "CMS",
-		"classification": "PDF", "recognition": "PDF",
+		"classification": "PDF", "recognition": "PDF", "evaluation": "EVAL", "embedding": "EMBEDDING",
 	}
 	if len(s.routes) != len(expected) {
 		t.Fatal("unexpected workload")
@@ -172,16 +172,16 @@ func TestWorkloadAuthorization(t *testing.T) {
 			denied := map[string][]string{
 				"missing": nil, "invalid": {"Bearer invalid"}, "duplicate": {correct, correct},
 				"provider-key": {"Bearer " + env["AI_OPENAI_API_KEY"]},
-				"azure-key":    {"Bearer " + env["AI_AZURE_API_KEY"]},
+				"identity-id":  {"Bearer " + env["AZURE_CLIENT_ID"]},
 				"wrong-scheme": {strings.Replace(correct, "Bearer ", "Basic ", 1)},
 			}
-			for _, other := range []string{"LINE", "ASSISTANT", "CMS", "PDF"} {
+			for _, other := range []string{"LINE", "ASSISTANT", "CMS", "PDF", "EMBEDDING", "EVAL"} {
 				if other != caller {
 					denied["cross-"+other] = []string{"Bearer " + env["AI_"+other+"_TOKEN"]}
 				}
 			}
 			for label, headers := range denied {
-				r := httptest.NewRequest(http.MethodPost, "/priv/v1/"+work+"/responses", strings.NewReader(body))
+				r := httptest.NewRequest(http.MethodPost, fixturePath(work), strings.NewReader(body))
 				for _, v := range headers {
 					r.Header.Add("Authorization", v)
 				}

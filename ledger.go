@@ -34,11 +34,11 @@ func (d database) reserve(ctx context.Context, a attempt) error {
 		return err
 	}
 	defer tx.Rollback()
-	if a.Workload == "line" && a.Provider == "azure" {
+	if (a.Workload == "line" || a.Workload == "embedding") && a.Provider == "azure" {
 		// Consume the challenge in the same transaction as the Azure hold.
 		// Only a still-unconsumed binding proves expiry is unbilled.
 		var live bool
-		e := tx.QueryRowContext(ctx, `update ai_attempt set binding=null where request_id=$1 and provider='openai' and workload='line' and state='exhausted' and binding=$2 returning updated_at>clock_timestamp()-interval '10 seconds'`, a.ID, a.Binding).Scan(&live)
+		e := tx.QueryRowContext(ctx, `update ai_attempt set binding=null where request_id=$1 and provider='openai' and workload=$3 and state='exhausted' and binding=$2 returning updated_at>clock_timestamp()-interval '10 seconds'`, a.ID, a.Binding, a.Workload).Scan(&live)
 		if e == sql.ErrNoRows {
 			return errDuplicate
 		}
