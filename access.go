@@ -230,12 +230,27 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.URL.Path == "/api/v1/auths/signout" {
-		g.session(r, true)
-	}
 	if blockedManagement(r.Method, r.URL.Path) {
 		denyUI(w)
 		return
+	}
+	// Tabs share the admission cookie. Require API writes to also identify
+	// the same WebUI account, allowing a refreshed token for that identity.
+	if r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/v1/auths/signin" && r.URL.Path != "/ws/socket.io/" {
+		auth := r.Header.Values("Authorization")
+		if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") {
+			denyUI(w)
+			return
+		}
+		tab := v
+		tab.localToken = strings.TrimPrefix(auth[0], "Bearer ")
+		if tab.localToken != v.localToken && !g.currentRole(r.Context(), tab) {
+			denyUI(w)
+			return
+		}
+	}
+	if r.URL.Path == "/api/v1/auths/signout" {
+		g.session(r, true)
 	}
 	r.Header.Del(trustedUser)
 	r.Header.Del(trustedRole)

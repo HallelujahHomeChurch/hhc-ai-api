@@ -47,7 +47,10 @@ func TestAccountAccess(t *testing.T) {
 					}
 					data = fmt.Sprintf(`{"role":%q,"email":%q,"token":"local"}`, tc.role, r.Header.Get(trustedUser))
 				case webuiLocal + "/api/v1/auths/":
-					if r.Header.Get("Authorization") != "Bearer local" {
+					if r.Header.Get("Authorization") == "Bearer previous-account" {
+						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"role":"user","email":"other@staff.invalid"}`))}, nil
+					}
+					if r.Header.Get("Authorization") != "Bearer local" && r.Header.Get("Authorization") != "Bearer refreshed" {
 						t.Fatal("missing local session")
 					}
 					role := tc.role
@@ -110,6 +113,44 @@ func TestAccountAccess(t *testing.T) {
 			if visit("/api", session).Code != 204 {
 				t.Fatal("not admitted")
 			}
+			if visit("/api/v1/auths/signout", session).Code != 403 || visit("/api", session).Code != 204 {
+				t.Error("GET signout revoked a valid session")
+			}
+			write := func(path, bearer string) int {
+				req := httptest.NewRequest("POST", path, nil)
+				req.Host = host
+				req.AddCookie(session)
+				req.Header.Set("Origin", g.origin)
+				if bearer != "" {
+					req.Header.Set("Authorization", "Bearer "+bearer)
+				}
+				w := httptest.NewRecorder()
+				g.ServeHTTP(w, req)
+				return w.Code
+			}
+			for _, path := range []string{"/api/chat/completions", "/api/v1/auths/signout"} {
+				if write(path, "previous-account") != 403 || write(path, "") != 403 || visit("/api", session).Code != 204 {
+					t.Fatal("stale write reached current session")
+				}
+			}
+			if write("/api/chat/completions", "local") != 204 {
+				t.Fatal("same account write failed")
+			}
+			if write("/api/chat/completions", "refreshed") != 204 || !blockedManagement("OPTIONS", "/api/v1/auths/signout") {
+				t.Fatal("refresh or preflight policy")
+			}
+			original := session
+			other := httptest.NewRecorder()
+			lookup := httptest.NewRequest("GET", "/", nil)
+			lookup.AddCookie(original)
+			if !g.store(other, g.session(lookup, false)) {
+				t.Fatal("second session")
+			}
+			session = other.Result().Cookies()[0]
+			if write("/api/v1/auths/signout", "local") != 204 || visit("/api", session).Code != 403 || visit("/api", original).Code != 204 {
+				t.Fatal("logout did not revoke exactly one session")
+			}
+			session = original
 			if visit("/openai/config", session).Code != 403 {
 				t.Fatal("local configuration exposed")
 			}
