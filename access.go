@@ -241,13 +241,10 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Header.Del(trustedRole)
 	r.Header.Set(trustedUser, v.user)
 	r.Header.Set(trustedRole, v.role)
-	cookies := r.Cookies()
+	// Bind the upstream identity to the session checked above. Browser
+	// storage may still contain a different user's local WebUI credentials.
 	r.Header.Del("Cookie")
-	for _, c := range cookies {
-		if c.Name != sid {
-			r.AddCookie(c)
-		}
-	}
+	r.Header.Set("Authorization", "Bearer "+v.localToken)
 	g.backend.ServeHTTP(w, r)
 }
 func webuiAccess() error {
@@ -270,6 +267,7 @@ func webuiAccess() error {
 		pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
 		pr.Out.Header.Set(trustedUser, pr.In.Header.Get(trustedUser))
 		pr.Out.Header.Set(trustedRole, pr.In.Header.Get(trustedRole))
+		pr.Out.Header.Set("Authorization", pr.In.Header.Get("Authorization"))
 	}}
 	g := &accessGate{origin: origin, secret: secret, initial: phase == "bootstrap", client: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, backend: proxy, sessions: map[string]accessSession{}}
 	server := http.Server{Addr: "127.0.0.1:8081", Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}

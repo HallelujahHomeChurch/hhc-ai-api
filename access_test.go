@@ -66,7 +66,7 @@ func TestAccountAccess(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
 			})}
 			g.backend = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !active || r.Header.Get(trustedRole) != tc.role || !strings.HasSuffix(r.Header.Get(trustedUser), "@staff.invalid") || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+				if !active || r.Header.Get(trustedRole) != tc.role || !strings.HasSuffix(r.Header.Get(trustedUser), "@staff.invalid") || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "Bearer local" {
 					t.Error("forged or leaked identity")
 				}
 				w.WriteHeader(204)
@@ -76,6 +76,8 @@ func TestAccountAccess(t *testing.T) {
 				req.Host = host
 				if c != nil {
 					req.AddCookie(c)
+					req.AddCookie(&http.Cookie{Name: "token", Value: "previous-account"})
+					req.Header.Set("Authorization", "Bearer previous-account")
 				}
 				req.Header.Set(trustedRole, "forged")
 				req.Header.Set(trustedUser, "spoof")
