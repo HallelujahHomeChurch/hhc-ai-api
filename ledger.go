@@ -73,6 +73,17 @@ func (d database) reserve(ctx context.Context, a attempt) error {
 	if n, _ := res.RowsAffected(); n != 1 {
 		return errCap
 	}
+	// A continuation can expire while waiting on the monthly budget row.
+	// Recheck against the database clock after the final blocking write.
+	if (a.Workload == "line" || a.Workload == "embedding") && a.Provider == "azure" {
+		var live bool
+		if err := tx.QueryRowContext(ctx, `select updated_at>clock_timestamp()-interval '10 seconds' from ai_attempt where request_id=$1 and provider='openai'`, a.ID).Scan(&live); err != nil {
+			return err
+		}
+		if !live {
+			return errExpired
+		}
+	}
 	return tx.Commit()
 }
 func (d database) finish(ctx context.Context, a attempt, state string, in, out, cost int64, status int) error {

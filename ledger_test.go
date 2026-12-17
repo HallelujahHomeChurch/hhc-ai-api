@@ -219,4 +219,25 @@ func TestLineContinuation(t *testing.T) {
 	if send(id, body, true) != 410 || strings.Join(calls, ",") != "openai,azure,openai" {
 		t.Fatal(calls)
 	}
+	id = uuid.NewString()
+	if send(id, body, false) != 409 {
+		t.Fatal("quota")
+	}
+	// Advance relative age inside the last budget write, after challenge admission.
+	if _, err := db.Exec(`create function age_challenge() returns trigger language plpgsql as $$
+ begin
+ update ai_attempt set updated_at=clock_timestamp()-interval '11 seconds' where provider='openai' and state='exhausted';
+ return new;
+ end $$;
+ create trigger age_challenge after update on ai_budget for each row when(new.provider='azure') execute function age_challenge();`); err != nil {
+		t.Fatal(err)
+	}
+	if send(id, body, true) != 410 || strings.Join(calls, ",") != "openai,azure,openai,openai" {
+		t.Fatal("expired during budget wait")
+	}
+	var n int
+	if err := db.QueryRow("select count(*) from ai_attempt where provider='azure' and request_id=$1", id).Scan(&n); err != nil || n != 0 {
+		t.Fatal("unexpected hold")
+	}
+
 }
