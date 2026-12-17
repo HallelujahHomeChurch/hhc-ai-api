@@ -139,8 +139,22 @@ func (g *accessGate) callback(w http.ResponseWriter, r *http.Request) bool {
 	if role == "" {
 		return false
 	}
+	// Synchronize trusted role even when an older browser WebUI token still
+	// exists. A failed downgrade must not revive the previous admin session.
+	if !g.syncRole(r.Context(), user, role) {
+		return false
+	}
 	return g.store(w, accessSession{access: grant.Access, user: user, role: role, expiry: time.Now().Add(time.Duration(min(900, grant.TTL)) * time.Second)})
 }
+func (g *accessGate) syncRole(ctx context.Context, user, role string) bool {
+	req, _ := http.NewRequestWithContext(ctx, "POST", webuiLocal+"/api/v1/auths/signin", strings.NewReader(`{"email":"","password":""}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(trustedUser, user)
+	req.Header.Set(trustedRole, role)
+	var signed struct{ Email, Role string }
+	return g.read(req, &signed) && signed.Email == user && signed.Role == role
+}
+
 func denyUI(w http.ResponseWriter) { http.Error(w, "Access denied", 403) }
 func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -192,7 +206,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/auths/signout" {
 		g.session(r, true)
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/v1/auths/signup") {
+	if strings.HasPrefix(r.URL.Path, "/api/v1/auths/signup") || (v.role != "admin" && strings.HasPrefix(r.URL.Path, "/api/v1/users/") && strings.HasSuffix(r.URL.Path, "/update/role")) {
 		denyUI(w)
 		return
 	}

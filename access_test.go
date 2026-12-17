@@ -40,6 +40,11 @@ func TestAccountAccess(t *testing.T) {
 						t.Fatal("invalid code flow")
 					}
 					data = `{"access_token":"synthetic","expires_in":300,"token_type":"Bearer"}`
+				case webuiLocal + "/api/v1/auths/signin":
+					if r.Method != "POST" || r.Header.Get("Authorization") != "" || r.Header.Get(trustedRole) != tc.role || !tc.allowed {
+						t.Fatal("invalid trusted login")
+					}
+					data = fmt.Sprintf(`{"role":%q,"email":%q}`, tc.role, r.Header.Get(trustedUser))
 				case accountBase + "/me":
 					if r.Header.Get("Authorization") != "Bearer synthetic" {
 						t.Fatal("access")
@@ -102,5 +107,28 @@ func TestAccountAccess(t *testing.T) {
 				t.Fatal("revoked session revived")
 			}
 		})
+	}
+}
+
+func TestWebUIRejectsStaleAdministrator(t *testing.T) {
+	g := accessGate{client: &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"role":"admin","email":"fixture@staff.invalid"}`))}, nil
+	})}}
+	if g.syncRole(t.Context(), "fixture@staff.invalid", "user") {
+		t.Fatal("stale administrator accepted")
+	}
+}
+
+func TestWebUIOriginAndCSRF(t *testing.T) {
+	g := accessGate{origin: "https://hhc-webui.fixture.ts.net"}
+	for _, origin := range []string{"", "https://elsewhere.invalid"} {
+		req := httptest.NewRequest("POST", "/api/chat/completions", nil)
+		req.Host = "hhc-webui.fixture.ts.net"
+		req.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, req)
+		if w.Code != 403 {
+			t.Error(w.Code)
+		}
 	}
 }

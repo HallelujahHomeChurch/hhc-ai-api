@@ -131,6 +131,10 @@ resource webui 'Microsoft.App/containerApps@2025-07-01' = {
             { name: 'ENABLE_VIDEO_GENERATION', value: 'false' }
             { name: 'ENABLE_PROFILE_IMAGE_URL_FORWARDING', value: 'false' }
             { name: 'USER_PERMISSIONS_CHAT_FILE_UPLOAD', value: 'false' }
+            { name: 'USER_PERMISSIONS_CHAT_WEB_UPLOAD', value: 'false' }
+            { name: 'USER_PERMISSIONS_CHAT_PARAMS', value: 'false' }
+            { name: 'USER_PERMISSIONS_CHAT_CONTINUE_RESPONSE', value: 'false' }
+            { name: 'DEFAULT_MODELS', value: 'hhc-chat' }
             { name: 'USER_PERMISSIONS_CHAT_SHARE', value: 'false' }
             { name: 'USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED', value: 'true' }
             { name: 'USER_PERMISSIONS_FEATURES_WEB_SEARCH', value: 'false' }
