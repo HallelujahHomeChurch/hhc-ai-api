@@ -1,2 +1,60 @@
-# hhc-ai-api
-Private inference routing for HHC applications with shared usage accounting
+# HHC AI API
+
+私有推論服務，供 LINE Harness、CMS、週報 PDF 工作程序與後台同工助理使用。設計與驗收順序見 [架構](ARCHITECTURE.md)。本儲存庫只有驗證流程，沒有自動部署或開通正式流量的流程。
+
+## 存取管理
+
+原始碼公開，推論介面限內部服務使用。取得程式碼或 GitHub 權限都不會取得服務憑證或模型額度。除健康檢查外，每個工作用途必須符合下表的呼叫身分。後台使用者權限和 LINE 群籍仍由各來源在呼叫前查驗。持有有效服務憑證且能連到私網的程式即可使用該身分允許的功能，請限制憑證讀取及網路來源。
+
+正式值只在執行時由祕密管理系統注入。禁止將金鑰、私有連線字串或真實請求加入 Git、映像、測試資料或 PR。測試內的固定值都是合成資料，禁止套用到正式環境。若發現外洩，先撤銷或輪替受影響憑證，再處理歷史記錄及核對用量。
+
+## 服務邊界
+
+由受控的內部 HTTPS 入口終止 TLS。應用程式只在隔離網段以 HTTP 監聽 PORT，預設 8080。禁止建立公開路由或記錄請求內容、授權標頭、回應及查詢參數。健康檢查使用 GET /healthz，資料庫就緒檢查使用 GET /readyz。兩者都不做推論。
+
+呼叫端送 POST `/priv/v1/{workload}/responses`，使用 JSON、各用途的 Bearer 服務憑證和每次新請求獨立的 UUID v4 `X-Request-ID`。成功時讀取 `X-AI-Provider` 及 `X-AI-Model`，兩者代表路由與設定的模型或部署。上游回傳的修訂版另見 Responses 的 model。只收非串流、store=false、無背景處理的請求。只允許 LINE 本地函式定義和 PDF 辨識的單張內嵌 PNG。權限、實際工具、結果驗證及發布都由來源服務處理。
+
+| workload | 來源 | 服務憑證 | 最大輸出 tokens | 期限 |
+| --- | --- | --- | ---: | ---: |
+| translation | CMS 翻譯 | AI_CMS_TOKEN | 16384 | 40 秒 |
+| summary | CMS 摘要 | AI_CMS_TOKEN | 4096 | 40 秒 |
+| classification | PDF 分類 | AI_PDF_TOKEN | 4096 | 40 秒 |
+| recognition | PDF 辨識、驗證、修復 | AI_PDF_TOKEN | 16384 | 90 秒 |
+| assistant | 後台工作選項建議 | AI_ASSISTANT_TOKEN | 256 | 6 秒 |
+| line | LINE 群組與預約 | AI_LINE_TOKEN | 2048 | 40 秒 |
+
+所有新請求先透過固定的 CONNECT Proxy 和官方 OpenAI Go SDK 呼叫 Responses。只接受明確的 429 餘額、配額或強制支出上限錯誤，最多轉 Azure 一次。不因一般限流、超時、5xx、驗證失敗、無法連線、未判明的錯誤或本地預算不足切換。新請求會再試 OpenAI，補值無須重啟。詳見 [支出限制](https://developers.openai.com/api/docs/guides/spend-limits) 與 [預付點數說明](https://help.openai.com/en/articles/8264644-how-can-i-set-up-prepaid-billing)。
+
+LINE 同時送 X-AI-Expected-OpenAI 與 X-AI-Expected-Azure，核對本地費率適用的模型。僅當服務回 409、X-AI-Continue 為 azure 且 X-AI-Outcome 為 unbilled 才能重新查驗權限和剩餘呼叫次數。沿用原始內容、識別碼及整體期限，另帶 X-AI-Continue 為 azure。伺服器驗證以該來源憑證計算的 HMAC，資料庫只接受十秒內的一次續行。過期且確認未使用回 410 unbilled。其他 409 禁止重送，不可假設未計費。
+
+## 設定與帳務
+
+- AI_DATABASE_URL 指向專用 PostgreSQL。只在核准的新環境或隔離測試資料庫執行 `go run . migrate` 建立資料表。執行身分只需查詢與新增、更新資料，另以唯讀身分執行 `go run . report` 查閱當月彙總。正式遷移、祕密交付、網路與監控另行審核。
+- 各來源使用不同的高熵憑證，限 32 至 256 個英數或下列符號 `_.~-`。呼叫端設定 HHC_AI_URL 與相對應的 HHC_AI_CMS_TOKEN、HHC_AI_PDF_TOKEN、HHC_AI_ASSISTANT_TOKEN 或 HHC_AI_LINE_TOKEN。不可轉送使用者的權杖或讓前端取得服務身分。
+- AI_OPENAI_API_KEY 是這六種工作共用的唯一主金鑰。AI_OPENAI_PROXY_URL 為必填 HTTP 或 HTTPS 來源，不得內嵌帳密或路徑。AI_AZURE_ENDPOINT 使用核准的 Azure 資源 HTTPS 根網址，搭配獨立的 AI_AZURE_API_KEY 和 AI_AZURE_POLICY。Azure 不走主服務 Proxy。部署前應確認實際權限、模型、費率與資料處理條款。
+- AI_ROUTES_JSON 只開放列出的用途。範例是合成設定，無有效金鑰或正式價格。OpenAI.Model 指上游模型，Azure.Model 指部署名稱。翻譯與摘要可下調 MaxOutput，其他用途必須等於表中上限。recognition 兩邊的模型回應均須符合 CMS 的 gpt-6.1-terra-2026-10-26 修訂。
+- AI_OPENAI_MONTHLY_MICROS 和 AI_AZURE_MONTHLY_MICROS 都是正整數，以百萬分之一美元計。跨副本共用台北月份的預算，先按請求位元組數加額外空間及輸出上限保守預留，再以實際 tokens 和每百萬 tokens 費率估算。未設定快取讀取費率時以輸入價計，短寫入預設輸入價，長寫入預設短寫入價。快取費率必須由維運核實。
+- pending 或 unknown 保留預算，人工核對供應商使用量後才可調整，不可自動重試。報表不含內容。LINE 保有本地安全限制，兩邊金額不能相加。估計支出與供應商點數餘額不同，啟用前須確認自動加值與硬上限。上游執行限制可能延遲，無法保證零超支。
+
+```json
+{
+  "assistant": {
+    "OpenAI": {"Model":"fixture-primary","InputMicrosPerMillion":1000000,"OutputMicrosPerMillion":2000000,"CachedInputMicrosPerMillion":100000,"CacheWriteMicrosPerMillion":1200000,"CacheWriteLongMicrosPerMillion":2000000},
+    "Azure": {"Model":"fixture-deployment","InputMicrosPerMillion":1000000,"OutputMicrosPerMillion":2000000},
+    "MaxOutput":256
+  }
+}
+```
+
+## 驗證
+
+使用 go.mod 指定的工具鏈。AI_TEST_DATABASE_URL 必須是可建立和刪除測試 schema 的一次性 PostgreSQL URL。未提供時會略過資料庫與本機 SDK 完整流程。另提供 AI_TEST_CMS 和 AI_TEST_LINE 兩個絕對路徑可執行跨儲存庫測試，分別指向已備妥 Go 相依及 Node 26 套件的消費端分支。Go overlay 不會寫入 CMS 工作目錄。測試只用合成資料、回環 TLS、替身供應商與代理。
+
+```sh
+go mod verify
+go vet ./...
+go test -race -count=1 -v ./...
+docker build -t hhc-ai-api:check .
+```
+
+啟用前依序驗證服務、CMS 文字、後台助理、LINE、PDF。各來源僅在完整設定且通過驗收後切入，發生異常時停用該功能或恢復已核准的上一版設定。禁止在單次請求失敗後繞過本服務直連供應商。
