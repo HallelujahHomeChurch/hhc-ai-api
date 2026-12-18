@@ -4,7 +4,7 @@
 
 1. 先準備獨立資料庫及 TLS 連線。main.bicep 預設只建立手動遷移工作，遷移身分只讀自己的資料庫連線。完成遷移及權限檢查後才允許 activate。推論 App 無外部入口，僅允許同環境 HTTPS。參數 routes 對應 README 的 AI_ROUTES_JSON。各工作分別設定路由和預算前，不接受該項請求。
 2. 推論 App 直接使用 LINE 原有兩筆主金鑰與代理的固定版本參照。伺服端與每個消費者的用途憑證版本須一致。核對受控身分有權拉取映像、讀指定版本並呼叫核准的 Azure 帳戶，拒絕無關祕密。私有端點與 DNS 另外驗收。正式切換前以負面測試檢查跨用途及公網存取。
-3. 使用同一環境的獨立 hhc-webui App，只有 8081 接收內部 HTTPS 轉送。Open WebUI v0.14.1、本版登入代理及轉檔程序使用核准的 ACR 摘要。保留品牌。聊天在本機 8080，只有回環 8082 代理持有推論用途憑證。WebUI 使用獨立資料庫，禁止讀寫推論帳本。新環境先驗身份、連線數、遷移和資料保存政策。
+3. 使用同一環境的獨立 hhc-webui App，只有 8081 接收內部 HTTPS 轉送。Open WebUI v0.14.2 slim、本版登入代理及轉檔程序使用核准的 ACR 摘要。保留品牌。聊天在本機 8080，只有回環 8082 代理持有推論用途憑證。WebUI 使用獨立資料庫，禁止讀寫推論帳本。新環境先驗身份、連線數、遷移和資料保存政策。
 4. 唯一對外入口是 Gateway 的 https://ai.alive.org.tw，核對憑證、DNS、固定路由標頭和內部目的地。入口先驗 HHC Account 才回傳 WebUI 頁面、靜態檔、模型列表或資料。拒絕公網私有路由、偽造身分標頭、WebSocket 升級及未授權輪詢。OAuth 回呼查詢字串不得出現在記錄中。
 5. 核准並註冊 confidential OAuth 用戶端 hhc-webui，token_delivery 為 browser_cookie，唯一回呼 https://ai.alive.org.tw/hhc/callback。Account FE 精確允許此回呼。授權請求只帶 openid profile，完整 Agent 的用戶端 AllowedScopes 使用 [範圍清單](webui-scopes.txt)。Account 於簽發時依使用者業務權限篩選，驗收一般同工與管理者權杖的權限差異。兩個 AI 權限都要由 HHC 管理者明確指派，chat 入口透過 /me 判斷，不從萬用碼推導。用戶端許可清單不會替任何人授權。
 6. 先用 bootstrap，僅 ai:webui:admin 允許首次登入。入口只透過回環用固定的合成擁有者初始化 hhc-chat 模型，給所有已通過入口的 WebUI 使用者該模型的讀取權，隨即將擁有者降回 user。沒有任何同工會收到原生 admin 憑證。若初始化或降權失敗，拒絕登入並檢查本機帳號狀態。驗明一般使用者不能修改模型、工具或連線，確認乾淨 DB 與重新啟動後都可選擇模型。再切 staff 以納入 ai:webui:use。業務授權管理仍用既有後台。
@@ -21,4 +21,4 @@
 
 ## 發行
 
-main 通過驗證後產出綁定提交的兩個已掃描映像與編譯範本。先設定受保護的 ai-publication 環境及專屬 OIDC，限 main，僅允許指定 ACR 映像發行。以該次成功 run ID 執行 Publish verified AI images。檢查 revision、SHA256SUMS、拉回的映像及 digest。此工作不建立部署身分、不授予 Azure 權限，也不自動修改正式 App。另須具備審查過的正式部署工作、參數、私網健康檢查與回復證據才可開通。禁止使用臨時本機部署替代。
+main 通過驗證後產出綁定提交的三個已掃描映像與編譯範本。先設定受保護的 ai-publication 環境及專屬 OIDC，限 main，僅允許讀取專用發布憑證。ACR scope map 只授予 hhc-ai-api、hhc-ai-documents、hhc-ai-webui 的內容讀寫，不授予刪除或共用登錄庫 AcrPush。憑證由管理者產生並保存在 Key Vault 的 hhc-ai-acr-publish，僅經標準輸入交給本次工作專用的 Docker 設定，工作結束立即清除。以該次成功 run ID 執行 Publish verified AI images。檢查 revision、SHA256SUMS、拉回的映像及 digest。此工作不建立部署身分、不授予 Azure 權限，也不自動修改正式 App。另須具備審查過的正式部署工作、參數、私網健康檢查與回復證據才可開通。禁止使用臨時本機部署替代。

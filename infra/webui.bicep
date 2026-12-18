@@ -69,7 +69,7 @@ var baseContainers = [
   }
   {
     name: 'chat'
-    image: '${registry}/open-webui@sha256:${webuiDigest}'
+    image: '${registry}/hhc-ai-webui@sha256:${webuiDigest}'
     resources: { cpu: json('1.5'), memory: '3Gi' }
     env: [
       { name: 'WEBUI_URL', value: origin }

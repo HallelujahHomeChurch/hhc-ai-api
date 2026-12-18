@@ -51,6 +51,7 @@ secrets=app["configuration"]["secrets"]
 containers=app["template"]["containers"]
 assert "baseSecrets" in secrets and "hhc-webui-document-key" in secrets and "keyVersion" in secrets
 assert "workerDigest" in containers
+assert "/hhc-ai-webui@sha256:" in containers
 assert containers.count("@sha256:") == containers.count("'image', format(") == 3
 assert containers.count("if(equals(parameters('documents'), null()), createArray()") == 2
 for slot in ui["variables"]["baseSecrets"]:
