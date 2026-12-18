@@ -144,7 +144,6 @@ def main():
         return
     require(env["REVIEWED"] == digest)
     require(preview(read(), rid, stage, commit, published)[0] == digest)
-    patch_template(url + suffix, body)
 
     def ready():
         current = read()
@@ -172,6 +171,7 @@ def main():
         return True
 
     try:
+        patch_template(url + suffix, body)
         wait(ready)
     except Exception:
         verify_revision(rev, old)

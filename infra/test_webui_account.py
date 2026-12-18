@@ -122,6 +122,34 @@ class TestAdmissionRelease(unittest.TestCase):
                     w.main()
                 self.assertEqual(len(writes), int(len(reviewed) == 64))
 
+    def test_patch_timeout_rechecks_previous_traffic_without_retry(self):
+        prior = {
+            "properties": {
+                "healthState": "Healthy",
+                "trafficWeight": 100,
+                "active": True,
+                "template": self.p["template"],
+            }
+        }
+        with patch.dict(
+            os.environ,
+            SUBSCRIPTION="fixture",
+            STAGE="webui-account",
+            GITHUB_SHA="main",
+            REVIEWED=self.plan()[0],
+        ), patch.object(w.Path, "read_text", return_value="main"), patch.object(
+            w, "images", return_value={"api": self.target}
+        ), patch.object(
+            w, "az", side_effect=[{"id": "fixture"}, self.app, prior, self.app, prior]
+        ) as reads, patch.object(
+            w, "patch_template", side_effect=TimeoutError
+        ) as write:
+            with self.assertRaises(TimeoutError):
+                w.main()
+            write.assert_called_once()
+            self.assertEqual(reads.call_count, 5)
+            self.assertIn("/revisions/" + self.rev + "?", reads.call_args.args[4])
+
     def test_failed_candidate_stops_and_proves_previous_traffic(self):
         prior = {
             "properties": {
