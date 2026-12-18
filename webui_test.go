@@ -88,3 +88,23 @@ func TestPrivateWebUI(t *testing.T) {
 		ledger.deny = ""
 	}
 }
+
+func TestLeadingDeveloperRewriteOnPrivateHopOnly(t *testing.T) {
+	for _, tier := range chatTiers {
+		for _, first := range []bool{true, false} {
+			msgs := []map[string]string{{"role": "developer", "content": "synthetic"}, {"role": "user", "content": "question"}}
+			if !first {
+				msgs[0], msgs[1] = msgs[1], msgs[0]
+			}
+			raw, _ := json.Marshal(map[string]any{"model": tier.ID, "messages": msgs})
+			b, _, _ := chatRequest(raw, 4096)
+			if (b != nil) != (first && tier.ID != alias) || (b != nil && !strings.Contains(string(b), `"role":"system"`)) {
+				t.Fatal(tier.ID, first)
+			}
+			raw, _ = json.Marshal(map[string]any{"model": tier.ID, "messages": msgs, "chat_id": "temporary:fixture"})
+			if nativeChat(httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(string(raw)))) {
+				t.Fatal("browser supplied developer")
+			}
+		}
+	}
+}

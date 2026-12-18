@@ -118,6 +118,7 @@ var baseContainers = [
       { name: 'DEFAULT_MODEL_METADATA', value: '{"capabilities":{"builtin_tools":false,"vision":false,"file_upload":false}}' }
       { name: 'DEFAULT_MODEL_PARAMS', value: '{"function_calling":"legacy"}' }
       { name: 'ENABLE_CHANNELS', value: 'false' }
+      { name: 'USER_PERMISSIONS_CHAT_MULTIPLE_MODELS', value: 'false' }
       { name: 'DEFAULT_MODELS', value: 'hhc-chat' }
       { name: 'USER_PERMISSIONS_CHAT_SHARE', value: 'false' }
       { name: 'USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED', value: 'true' }

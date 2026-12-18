@@ -40,6 +40,11 @@ func chatRequest(raw []byte, limit int64) ([]byte, bool, chatTier) {
 	if !ok {
 		return nil, false, chatTier{}
 	}
+	// Pinned Open WebUI rewrites a leading system message for GPT model IDs.
+	// Only reverse this on the private hop. Browsers cannot provide developer.
+	if tier.ID != alias && v.Messages[0].Role == "developer" {
+		v.Messages[0].Role = "system"
+	}
 	for _, m := range v.Messages {
 		if m.Content == "" || (m.Role != "system" && m.Role != "user" && m.Role != "assistant") {
 			return nil, false, chatTier{}

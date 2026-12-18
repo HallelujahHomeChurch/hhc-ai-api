@@ -34,6 +34,9 @@ class TestAdmissionRelease(unittest.TestCase):
             "provisioningState": "Succeeded",
             "runningStatus": "Running",
         }
+        self.p["template"]["containers"][1]["env"] = [
+            {"name": "ENABLE_PERSISTENT_CONFIG", "value": "false"}
+        ]
         self.app = {"id": self.rid, "properties": self.p, "identity": {}}
 
     def plan(self, stage="webui-account", commit="main"):
@@ -112,11 +115,12 @@ class TestAdmissionRelease(unittest.TestCase):
                 json.loads(back["env"][0]["value"]), dict(other, webui=tiers["webui"])
             )
 
-    def test_only_image_changes_and_rollback_is_exact(self):
+    def test_only_image_and_single_model_change_and_rollback_is_exact(self):
         start = deepcopy(self.app)
         digest, body, *_ = self.plan()
         self.assertEqual(self.app, start)
         self.p["template"]["containers"][0]["image"] = w.image("account", self.target)
+        self.p["template"]["containers"][1]["env"].append(w.SINGLE.copy())
         self.assertEqual(body, {"properties": {"template": self.p["template"]}})
         other, undo, *_ = self.plan("webui-rollback")
         self.assertNotEqual(digest, other)

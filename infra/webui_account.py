@@ -92,6 +92,22 @@ def check(p, current, inference=False):
     return account
 
 
+SINGLE = {"name": "USER_PERMISSIONS_CHAT_MULTIPLE_MODELS", "value": "false"}
+
+
+def select_one(template, stage):
+    (chat,) = [c for c in template["containers"] if c["name"] == "chat"]
+    env = chat["env"]
+    require({"name": "ENABLE_PERSISTENT_CONFIG", "value": "false"} in env)
+    matches = [v for v in env if v["name"] == SINGLE["name"]]
+    if stage == "webui-account":
+        require(not matches)
+        env.append(SINGLE.copy())
+    else:
+        require(stage == "webui-rollback" and matches == [SINGLE])
+        env.remove(SINGLE)
+
+
 def preview(app, rid, stage, commit, published):
     inference = stage in CHAT_STAGES
     require(inference or stage in ("webui-account", "webui-rollback"))
@@ -115,6 +131,8 @@ def preview(app, rid, stage, commit, published):
     container = check(p, old, inference)
     if inference:
         change_routes(container, stage)
+    else:
+        select_one(p["template"], stage)
     container["image"] = image(container["name"], new)
     body = {"properties": {"template": p["template"]}}
     data = [rid, stage, commit, rev, old, body, p["configuration"], app["identity"]]
@@ -212,7 +230,11 @@ def main():
     # a revision that became unhealthy after it took traffic.
     verify_revision(rev, old, stage in ("chat-rollback", "webui-rollback"))
     print(
-        "Inference image and chat routes" if inference else "Account image only",
+        (
+            "Inference image and chat routes"
+            if inference
+            else "Account image and single-model setting"
+        ),
         rev,
         old,
         "->",
