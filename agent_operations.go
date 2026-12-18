@@ -185,12 +185,15 @@ func (j *agentJob) operationRows(topic, verb string) []agentRow {
 type agentBookingInterval struct{ start, end time.Time }
 
 func agentInterval(m agentRow) agentBookingInterval {
-	start, _ := time.Parse(time.RFC3339, m.str("startsAt"))
-	end, _ := time.Parse(time.RFC3339, m.str("endsAt"))
+	start, startErr := time.Parse(time.RFC3339, m.str("startsAt"))
+	end, endErr := time.Parse(time.RFC3339, m.str("endsAt"))
+	if startErr != nil || endErr != nil || !start.Before(end) {
+		return agentBookingInterval{}
+	}
 	return agentBookingInterval{start.UTC(), end.UTC()}
 }
 func (v agentBookingInterval) valid() bool {
-	return !v.start.IsZero() && v.start.Before(v.end)
+	return !v.start.IsZero()
 }
 func (v agentBookingInterval) label() string {
 	taipei := time.FixedZone("Taipei", 8*3600)
@@ -288,7 +291,7 @@ func (j *agentJob) operation(topic, verb string) agentPreview {
 			}
 			c.Body = m.pick("kind email description parentId")
 		case "rosters":
-			if len([]rune(name)) > 100 || !agentValidRoster(m) {
+			if len([]rune(name)) > 100 || !agentValidRoster(m, nil) {
 				return agentPreview{}
 			}
 			c.Body = m.pick("memberIds resourceIds")

@@ -168,10 +168,17 @@ func agentRosterIDs(ids []any) map[string]bool {
 	}
 	return set
 }
-func agentValidRoster(m agentRow) bool {
-	count, _ := m["memberCount"].(json.Number)
-	return count.String() == strconv.Itoa(len(m.arr("memberIds"))) &&
-		agentRosterIDs(m.arr("memberIds")) != nil && agentRosterIDs(m.arr("resourceIds")) != nil
+func agentValidRoster(m, expected agentRow) bool {
+	if m["memberCount"] != json.Number(strconv.Itoa(len(m.arr("memberIds")))) {
+		return false
+	}
+	for _, field := range []string{"memberIds", "resourceIds"} {
+		actual := agentRosterIDs(m.arr(field))
+		if actual == nil || expected != nil && !maps.Equal(actual, agentRosterIDs(expected.arr(field))) {
+			return false
+		}
+	}
+	return true
 }
 
 func (j *agentJob) receipt(p agentPreview, m agentRow) []string {
@@ -223,13 +230,8 @@ func (j *agentJob) receipt(p agentPreview, m agentRow) []string {
 			return nil
 		}
 	case "rosters.update":
-		if !agentValidRoster(m) {
+		if !agentValidRoster(m, p.Change.Body) {
 			return nil
-		}
-		for _, field := range []string{"memberIds", "resourceIds"} {
-			if !maps.Equal(agentRosterIDs(m.arr(field)), agentRosterIDs(p.Change.Body.arr(field))) {
-				return nil
-			}
 		}
 	}
 	if p.Change.Version > 0 && (p.Change.Method == "PUT" || strings.HasPrefix(p.Change.Path, opsBase)) && m.num("version") <= p.Change.Version {
@@ -264,12 +266,12 @@ func (j *agentJob) line(topic string) agentPreview {
 		c.Body = agentRow{"expectedRevision": m.str("revision"), "operationId": j.proposal.operation}
 		return agentWrite(c, m.pick("groupId revision status"), m.str("name"), id, "重新處理這份 LINE 檔案。")
 	}
-	// The harness expects a JS safe integer for groups and an int64
-	// decimal string for file revisions.
-	rev, e := strconv.ParseInt(m.str("revision"), 10, 54)
-	if e != nil || rev < 1 || !agentPausableGroup(m) {
+	// Group revisions are JS safe integers. File revisions stay decimal strings.
+	revision, err := strconv.ParseUint(m.str("revision"), 10, 53)
+	if err != nil || revision == 0 || !agentPausableGroup(m) {
 		return agentPreview{}
 	}
+	rev := int64(revision)
 	if j.proposal.line == nil {
 		preview, _ := j.request(agentChange{Method: "POST", Path: lineBase + "/groups/" + id + "/preview", Body: agentRow{"action": "pause", "expectedRevision": rev}}).(map[string]any)
 		j.proposal.line = agentRow(preview).pick("id groupId action revision expiresAt token text")
