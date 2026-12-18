@@ -59,7 +59,8 @@ jobs:
       - name: Publish by revision and verify immutable references
         run: |
           set -euo pipefail
-          export DOCKER_CONFIG="$(mktemp -d /dev/shm/hhc-ai.XXXXXXXX)"
+          DOCKER_CONFIG="$(mktemp -d /dev/shm/hhc-ai.XXXXXXXX)"
+          export DOCKER_CONFIG
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           az keyvault secret show --vault-name alive-vault --name hhc-ai-acr-publish --query value -o tsv --only-show-errors |
             docker login alive.azurecr.io --username hhc-ai-publish --password-stdin
