@@ -78,7 +78,7 @@ func attachWorkspace(res *http.Response) error {
 	if typ != "text/html" || res.StatusCode != 200 || res.Request.Method != "GET" {
 		return nil
 	}
-	if path != "/" && path != "/auth" && path != "/auth/" && !strings.HasPrefix(path, "/c/") {
+	if path != "/" && path != "/auth" && path != "/auth/" && !skillPage(path) && !strings.HasPrefix(path, "/c/") {
 		return nil
 	}
 	defer res.Body.Close()

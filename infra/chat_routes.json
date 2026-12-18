@@ -55,5 +55,24 @@
       "CacheWriteLongMicrosPerMillion": 40000000
     },
     "MaxOutput": 4096
+  },
+  "webui_terra": {
+    "OpenAI": {
+      "Model": "gpt-6.1-terra",
+      "InputMicrosPerMillion": 2000000,
+      "OutputMicrosPerMillion": 7500000,
+      "CachedInputMicrosPerMillion": 100000,
+      "CacheWriteMicrosPerMillion": 2500000,
+      "CacheWriteLongMicrosPerMillion": 5000000
+    },
+    "Azure": {
+      "Model": "hhc-bulletin-ai",
+      "InputMicrosPerMillion": 2000000,
+      "OutputMicrosPerMillion": 7500000,
+      "CachedInputMicrosPerMillion": 100000,
+      "CacheWriteMicrosPerMillion": 2500000,
+      "CacheWriteLongMicrosPerMillion": 5000000
+    },
+    "MaxOutput": 4096
   }
 }

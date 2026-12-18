@@ -7,7 +7,7 @@
 3. 使用同一環境的獨立 hhc-webui App，只有 8081 接收內部 HTTPS 轉送。Open WebUI v0.14.2 slim、本版登入代理及轉檔程序使用核准的 ACR 摘要。保留品牌。聊天在本機 8080，只有回環 8082 代理持有推論用途憑證。WebUI 使用獨立資料庫，禁止讀寫推論帳本。新環境先驗身份、連線數、遷移和資料保存政策。
 4. 唯一對外入口是 Gateway 的 https://ai.alive.org.tw，核對憑證、DNS、固定路由標頭和內部目的地。入口先驗 HHC Account 才回傳 WebUI 頁面、靜態檔、模型列表或資料。拒絕公網私有路由、偽造身分標頭、WebSocket 升級及未授權輪詢。OAuth 回呼查詢字串不得出現在記錄中。
 5. 核准並註冊 confidential OAuth 用戶端 hhc-webui，token_delivery 為 browser_cookie，唯一回呼 https://ai.alive.org.tw/hhc/callback。Account FE 精確允許此回呼。授權請求只帶 openid profile，完整 Agent 的用戶端 AllowedScopes 使用 [範圍清單](webui-scopes.txt)。Account 於簽發時依使用者業務權限篩選，驗收一般同工與管理者權杖的權限差異。兩個 AI 權限都要由 HHC 管理者明確指派，chat 入口透過 /me 判斷，不從萬用碼推導。用戶端許可清單不會替任何人授權。
-6. 先用 bootstrap，僅 ai:webui:admin 允許首次登入。入口只透過回環用固定的合成擁有者初始化三款聊天模型，給所有已通過入口的 WebUI 使用者這些模型的讀取權，隨即將擁有者降回 user。沒有任何同工會收到原生 admin 憑證。若初始化或降權失敗，拒絕登入並檢查本機帳號狀態。驗明一般使用者不能修改模型、工具或連線，確認乾淨 DB 與重新啟動後都可選擇模型。再切 staff 以納入 ai:webui:use。業務授權管理仍用既有後台。
+6. 先用 bootstrap，僅 ai:webui:admin 允許首次登入。入口只透過回環用固定的合成擁有者初始化四款聊天模型，給所有已通過入口的 WebUI 使用者這些模型的讀取權，隨即將擁有者降回 user。沒有任何同工會收到原生 admin 憑證。若初始化或降權失敗，拒絕登入並檢查本機帳號狀態。驗明一般使用者不能修改模型、工具或連線，確認乾淨 DB 與重新啟動後都可選擇模型。再切 staff 以納入 ai:webui:use。業務授權管理仍用既有後台。
 7. 登入採一次性 state、PKCE S256、Secure HttpOnly Cookie，入口只在記憶體持有最長 15 分鐘的存取權杖，重啟後重新登入。不轉送帳號 Cookie。每個資料請求重驗 /me 與本機身分。只允許臨時文字對話，停用原生上傳、連線管理、執行工具、網路搜尋與外部模型。驗收不同帳號切換、Socket.IO 短輪詢、登出、撤權、升降權、權限服務故障及舊分頁。共用設備使用獨立瀏覽器設定檔。
 8. 驗收失敗時關閉 Gateway 入口並撤銷工作階段，保留資料庫，依上版流程回復最後驗收過的映像和設定。舊副本和工作排空後才撤回既有 LINE 與 CMS 的舊授權。
 
@@ -42,6 +42,6 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 ## 聊天模型切換
 
-在 Azure 同款部署就緒後，用 `chat_routes.json` 覆蓋環境變數 AI_ROUTES_JSON 內的三個聊天項目，保留所有其他用途。兩端均採長上下文費率保守估算，實際收費以供應商為準。變更費率須一起修改 Go 驗證及設定檔。由已通過主線驗證及發布的收據，先執行 chat-models，再執行 webui-account，每一步分別預演、審查摘要、套用及驗證。第二步僅更新登入側車映像和對話單選設定。原有 hhc-chat 在過渡期間可繼續使用。
+在 Azure 同款部署就緒後，用 `chat_routes.json` 在 AI_ROUTES_JSON 補上 webui_terra，核對其餘三個聊天項目不變，保留所有其他用途。兩端均採長上下文費率保守估算，實際收費以供應商為準。變更費率須一起修改 Go 驗證及設定檔。由已通過主線驗證及發布的收據，先執行 chat-models，再執行 webui-account，每一步分別預演、審查摘要、套用及驗證。第二步僅更新登入側車映像和私人 Skills 權限。原有 hhc-chat 在過渡期間可繼續使用。
 
-需要回復時先 webui-rollback，後 chat-rollback。後者保留 Luna 作為唯一預設，不依賴已退役的舊部署。兩者皆重新審核預演，不需調整帳號、金鑰或網路。若只回復登入側車，既有授權仍須透過入口的模型檢查。
+需要回復時先 webui-rollback，後 chat-rollback。後者只移除 Terra，保留 Luna、Sol 與 Astra，不依賴已退役的舊部署。兩者皆重新審核預演，不需調整帳號、金鑰或網路。若只回復登入側車，既有授權仍須透過入口的模型檢查。

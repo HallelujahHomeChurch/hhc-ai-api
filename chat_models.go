@@ -17,7 +17,8 @@ type chatTier struct {
 
 var chatTiers = [...]chatTier{
 	{alias, "GPT-6 Luna · 便宜", "webui", "gpt-6-luna", "hhc-content-ai", 200000, 750000, 20000, 250000, 500000},
-	{"gpt-6.2-sol", "GPT-6.2 Sol · 中價", "webui_sol", "gpt-6.2-sol", "hhc-chat-sol", 4000000, 15000000, 200000, 5000000, 10000000},
+	{"gpt-6.1-terra", "GPT-6.1 Terra · 中低價", "webui_terra", "gpt-6.1-terra", "hhc-bulletin-ai", 2000000, 7500000, 100000, 2500000, 5000000},
+	{"gpt-6.2-sol", "GPT-6.2 Sol · 中高價", "webui_sol", "gpt-6.2-sol", "hhc-chat-sol", 4000000, 15000000, 200000, 5000000, 10000000},
 	{"gpt-6.3-astra", "GPT-6.3 Astra · 高價", "webui_astra", "gpt-6.3-astra", "hhc-chat-astra", 16000000, 60000000, 800000, 20000000, 40000000},
 }
 

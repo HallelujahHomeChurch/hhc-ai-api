@@ -31,7 +31,7 @@ func TestBootstrapReadGrant(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
 	})}}
-	if !g.seedChat(t.Context()) || !g.seedChat(t.Context()) || strings.Join(roles, ",") != "admin,admin,admin,admin,user" {
+	if !g.seedChat(t.Context()) || !g.seedChat(t.Context()) || strings.Join(roles, ",") != strings.Repeat("admin,", len(chatTiers)+1)+"user" {
 		t.Fatal(roles)
 	}
 	if !blockedManagement("POST", "/api/v1/models/model/access/update") {

@@ -12,11 +12,11 @@ from bootstrap import API, az, images, require, resource_id, wait
 
 # Immutable baseline of the previous verified private release, also used for rollback.
 BASELINE = {
-    "account": "d3523c8017e1963182a766f92f81caa9f9cbfe77eeb6a160a8fe18e3c1586338",
+    "account": "c2ce86e5d17c49b5a27f989b0e9751cb3b2899dffb3822068a14caa2f08621ed",
     "chat": "e7b26cf32ea8da300350b606927c69861aa91177a99bea4541ef02238370e220",
     "document-worker": "4214b622dfa745e258514c4cee3e1bd355f4e929573c22a9c7a3aaf043b82e1d",
 }
-INFERENCE = "8eeb99f66c66b353118408c8f9d0bd9ec121b553e941522c335e18b89dac5e4b"
+INFERENCE = "c2ce86e5d17c49b5a27f989b0e9751cb3b2899dffb3822068a14caa2f08621ed"
 CHAT_STAGES = ("chat-models", "chat-rollback")
 KINDS = {
     "inference": "api",
@@ -35,25 +35,17 @@ def change_routes(container, stage):
     (entry,) = [v for v in container["env"] if v["name"] == "AI_ROUTES_JSON"]
     routes = json.loads(entry["value"])
     tiers = json.loads(Path(__file__).with_name("chat_routes.json").read_text())
-    require(set(tiers) == {"webui", "webui_sol", "webui_astra"})
+    require(set(tiers) == {"webui", "webui_sol", "webui_astra", "webui_terra"})
     expected = json.loads(os.environ["ROUTES"])
+    require(all(expected[k] == v for k, v in tiers.items()))
+    previous = dict(expected)
+    del previous["webui_terra"]
     if stage == "chat-models":
-        require(not (set(routes) & {"webui_sol", "webui_astra"}))
-        prior = routes["webui"]
-        require(
-            (prior["OpenAI"]["Model"], prior["Azure"]["Model"])
-            in [
-                ("gpt-4.1-mini-2025-04-14", "hhc-cms-translation-gpt41mini"),
-                ("gpt-6-luna", "hhc-content-ai"),
-            ]
-        )
-        routes.update(tiers)
-        require(routes == expected)
+        require(routes == previous)
+        routes = expected
     else:
-        # Roll back to the compatible single alias on Luna, even after mini is retired.
         require(stage == "chat-rollback" and routes == expected)
-        require(all(routes[k] == v for k, v in tiers.items()))
-        del routes["webui_sol"], routes["webui_astra"]
+        routes = previous
     entry["value"] = json.dumps(routes, sort_keys=True, separators=(",", ":"))
 
 
@@ -95,17 +87,21 @@ def check(p, current, inference=False):
 SINGLE = {"name": "USER_PERMISSIONS_CHAT_MULTIPLE_MODELS", "value": "false"}
 
 
-def select_one(template, stage):
+SKILLS = {"name": "USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS", "value": "true"}
+
+
+def skill_access(template, stage):
     (chat,) = [c for c in template["containers"] if c["name"] == "chat"]
     env = chat["env"]
     require({"name": "ENABLE_PERSISTENT_CONFIG", "value": "false"} in env)
-    matches = [v for v in env if v["name"] == SINGLE["name"]]
+    require(SINGLE in env)
+    matches = [v for v in env if v["name"] == SKILLS["name"]]
     if stage == "webui-account":
         require(not matches)
-        env.append(SINGLE.copy())
+        env.append(SKILLS.copy())
     else:
-        require(stage == "webui-rollback" and matches == [SINGLE])
-        env.remove(SINGLE)
+        require(stage == "webui-rollback" and matches == [SKILLS])
+        env.remove(SKILLS)
 
 
 def preview(app, rid, stage, commit, published):
@@ -132,7 +128,7 @@ def preview(app, rid, stage, commit, published):
     if inference:
         change_routes(container, stage)
     else:
-        select_one(p["template"], stage)
+        skill_access(p["template"], stage)
     container["image"] = image(container["name"], new)
     body = {"properties": {"template": p["template"]}}
     data = [rid, stage, commit, rev, old, body, p["configuration"], app["identity"]]
@@ -233,7 +229,7 @@ def main():
         (
             "Inference image and chat routes"
             if inference
-            else "Account image and single-model setting"
+            else "Account image and personal skills"
         ),
         rev,
         old,

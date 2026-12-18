@@ -30,7 +30,9 @@
 
 評估須攜帶 X-AI-Expected-Revision，指定的完整模型修訂須同時符合路由設定和提供者回應。向量只收 POST /priv/v1/embedding/embeddings，兩端固定 text-embedding-3-small 與 1536 維，兩端輸入費率必須與 LINE v1 的每百萬 tokens 20,000 微美元相同，輸出費率設為 0。這是內部估算契約，若核定費率不同，須同步更新兩端並驗證後才能啟用。X-AI-Embedding-Version 必須是 shared-text-embedding-3-small-v1，沿用下方 LINE 續行規則。先驗證兩邊向量空間和費率，再以新索引回填及評估。
 
-WebUI 只能呼叫 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions。模型選單預設為 GPT-6 Luna（便宜，沿用 hhc-chat），另有 GPT-6.2 Sol（中價）與 GPT-6.3 Astra（高價）。三款共享同一個 webui 並行限制和兩個供應商的月預算。只有上游明確表示額度用完時才切至 Azure 同款部署。文件工作區固定使用 Luna。支援文字訊息及文件模式的一張受限 PNG。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。拒絕指定其他模型、工具、檔案與自訂上游參數。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
+同工可從「我的 Skills」建立私人文字指令，聊天時輸入 `$` 選擇，每次最多八個。每個 Skill 限單一 SKILL.md，最多 32,000 UTF-8 位元組。請勿放入密碼或個資。禁止分享、匯入程式、外部工具及權限修改。登入後顯示 HHC Account 的名稱、已驗證信箱和允許來源的公開頭像，沒有合適的圖片時沿用原生預設圖。
+
+WebUI 只能呼叫 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions。模型選單預設為 GPT-6 Luna（便宜，沿用 hhc-chat），另有 GPT-6.1 Terra、GPT-6.2 Sol（中價）與 GPT-6.3 Astra（高價）。四款共享同一個 webui 並行限制和兩個供應商的月預算。只有上游明確表示額度用完時才切至 Azure 同款部署。文件工作區固定使用 Luna。支援文字訊息及文件模式的一張受限 PNG。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。拒絕指定其他模型、工具、檔案與自訂上游參數。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
 
 所有新請求先透過固定的 CONNECT Proxy 和官方 OpenAI Go SDK 呼叫 Responses 或 Embeddings。只接受明確的 429 餘額、配額或強制支出上限錯誤，最多轉 Azure 一次。不因一般限流、超時、5xx、驗證失敗、無法連線、未判明的錯誤或本地預算不足切換。新請求會再試 OpenAI，補值無須重啟。詳見 [支出限制](https://developers.openai.com/api/docs/guides/spend-limits) 與 [預付點數說明](https://help.openai.com/en/articles/8264644-how-can-i-set-up-prepaid-billing)。
 

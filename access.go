@@ -105,8 +105,9 @@ func (g *accessGate) identity(ctx context.Context, access string) (string, strin
 	req.Header.Set("Authorization", "Bearer "+access)
 	var p struct {
 		ID, Nickname, Email string
-		Verified            bool `json:"is_email_verified"`
-		Active              bool `json:"is_active"`
+		Avatar              string `json:"avatar_url"`
+		Verified            bool   `json:"is_email_verified"`
+		Active              bool   `json:"is_active"`
 		Permissions         []string
 	}
 	if !g.read(req, &p) || !p.Active {
@@ -118,7 +119,7 @@ func (g *accessGate) identity(ctx context.Context, access string) (string, strin
 	}
 	// Stable synthetic address. Never pass an Account profile or bearer to WebUI.
 	user := id.String() + "@staff.invalid"
-	display := displayProfile{user: user, name: strings.TrimSpace(p.Nickname)}
+	display := displayProfile{user: user, avatar: accountAvatar(p.Avatar), name: strings.TrimSpace(p.Nickname)}
 	if p.Verified {
 		display.email = strings.TrimSpace(p.Email)
 	}
@@ -191,12 +192,17 @@ func (g *accessGate) syncRole(ctx context.Context, user, role string) string {
 }
 
 func (g *accessGate) currentRole(ctx context.Context, v accessSession) bool {
+	_, ok := g.localUser(ctx, v)
+	return ok
+}
+func (g *accessGate) localUser(ctx context.Context, v accessSession) (string, bool) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", webuiLocal+"/api/v1/auths/", nil)
 	req.Header.Set("Authorization", "Bearer "+v.localToken)
 	req.Header.Set(trustedUser, v.user)
 	req.Header.Set(trustedRole, "user")
-	var local struct{ Email, Role string }
-	return v.localToken != "" && g.read(req, &local) && local.Email == v.user && local.Role == "user"
+	var local struct{ ID, Email, Role string }
+	ok := v.localToken != "" && g.read(req, &local) && local.Email == v.user && local.Role == "user"
+	return local.ID, ok
 }
 
 // Account owns all provisioning and connection settings. Permit only
@@ -277,7 +283,9 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" || !strings.HasPrefix(r.URL.Path, "/_app/immutable/") {
 		user, role, profile := g.identity(r.Context(), v.access)
 		display = profile
-		if role == "" || role != v.role || user != v.user || !g.currentRole(r.Context(), v) {
+		localID, verified := g.localUser(r.Context(), v)
+		display.localID = localID
+		if role == "" || role != v.role || user != v.user || !verified {
 			g.session(r, true)
 			denyUI(w)
 			return
@@ -317,7 +325,12 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if blockedManagement(r.Method, r.URL.Path) {
+	if strings.HasPrefix(r.URL.Path, skillsPath+"/") {
+		if !skillRequest(r, bound) {
+			denyUI(w)
+			return
+		}
+	} else if !(r.Method == "GET" && skillPage(r.URL.Path)) && blockedManagement(r.Method, r.URL.Path) {
 		denyUI(w)
 		return
 	}
@@ -340,6 +353,9 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			denyUI(w)
 			return
 		}
+	}
+	if serveAvatar(w, r, display) {
+		return
 	}
 	if path := strings.TrimSuffix(r.URL.Path, "/"); path == "/api/chat/completions" || path == "/api/v1/chat/completions" {
 		if !nativeChat(r) {
