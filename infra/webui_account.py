@@ -12,11 +12,11 @@ from bootstrap import API, az, images, require, resource_id, wait
 
 # Immutable baseline of the previous verified private release, also used for rollback.
 BASELINE = {
-    "account": "c2ce86e5d17c49b5a27f989b0e9751cb3b2899dffb3822068a14caa2f08621ed",
+    "account": "febe9a474617b04e49b6362439257b78d908cb35d753ed740b734251d2217f7c",
     "chat": "e7b26cf32ea8da300350b606927c69861aa91177a99bea4541ef02238370e220",
     "document-worker": "4214b622dfa745e258514c4cee3e1bd355f4e929573c22a9c7a3aaf043b82e1d",
 }
-INFERENCE = "c2ce86e5d17c49b5a27f989b0e9751cb3b2899dffb3822068a14caa2f08621ed"
+INFERENCE = "febe9a474617b04e49b6362439257b78d908cb35d753ed740b734251d2217f7c"
 CHAT_STAGES = ("chat-models", "chat-rollback")
 KINDS = {
     "inference": "api",
@@ -38,15 +38,7 @@ def change_routes(container, stage):
     require(set(tiers) == {"webui", "webui_sol", "webui_astra", "webui_terra"})
     expected = json.loads(os.environ["ROUTES"])
     require(all(expected[k] == v for k, v in tiers.items()))
-    previous = dict(expected)
-    del previous["webui_terra"]
-    if stage == "chat-models":
-        require(routes == previous)
-        routes = expected
-    else:
-        require(stage == "chat-rollback" and routes == expected)
-        routes = previous
-    entry["value"] = json.dumps(routes, sort_keys=True, separators=(",", ":"))
+    require(stage in CHAT_STAGES and routes == expected)
 
 
 def check(p, current, inference=False):
@@ -96,12 +88,7 @@ def skill_access(template, stage):
     require({"name": "ENABLE_PERSISTENT_CONFIG", "value": "false"} in env)
     require(SINGLE in env)
     matches = [v for v in env if v["name"] == SKILLS["name"]]
-    if stage == "webui-account":
-        require(not matches)
-        env.append(SKILLS.copy())
-    else:
-        require(stage == "webui-rollback" and matches == [SKILLS])
-        env.remove(SKILLS)
+    require(stage in ("webui-account", "webui-rollback") and matches == [SKILLS])
 
 
 def preview(app, rid, stage, commit, published):
@@ -227,9 +214,9 @@ def main():
     verify_revision(rev, old, stage in ("chat-rollback", "webui-rollback"))
     print(
         (
-            "Inference image and chat routes"
+            "Inference image with unchanged routes"
             if inference
-            else "Account image and personal skills"
+            else "Account image for shared skills"
         ),
         rev,
         old,

@@ -42,6 +42,6 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 ## 聊天模型切換
 
-在 Azure 同款部署就緒後，用 `chat_routes.json` 在 AI_ROUTES_JSON 補上 webui_terra，核對其餘三個聊天項目不變，保留所有其他用途。兩端均採長上下文費率保守估算，實際收費以供應商為準。變更費率須一起修改 Go 驗證及設定檔。由已通過主線驗證及發布的收據，先執行 chat-models，再執行 webui-account，每一步分別預演、審查摘要、套用及驗證。第二步僅更新登入側車映像和私人 Skills 權限。原有 hhc-chat 在過渡期間可繼續使用。
+在 Azure 同款部署就緒後，用 `chat_routes.json` 核對 AI_ROUTES_JSON 的四個聊天項目及其餘工作路由均不變，保留所有其他用途。兩端均採長上下文費率保守估算，實際收費以供應商為準。變更費率須一起修改 Go 驗證及設定檔。由已通過主線驗證及發布的收據，先執行 chat-models，再執行 webui-account，每一步分別預演、審查摘要、套用及驗證。本次兩步分別僅更新推論及登入側車映像，必須保留既有的私人 Skills 權限。原有 hhc-chat 在過渡期間可繼續使用。
 
-需要回復時先 webui-rollback，後 chat-rollback。後者只移除 Terra，保留 Luna、Sol 與 Astra，不依賴已退役的舊部署。兩者皆重新審核預演，不需調整帳號、金鑰或網路。若只回復登入側車，既有授權仍須透過入口的模型檢查。
+需要回復時先 webui-rollback，後 chat-rollback。兩者只回復映像，保留四款模型，不依賴已退役的舊部署。兩者皆重新審核預演，不需調整帳號、金鑰或網路。若只回復登入側車，既有授權仍須透過入口的模型檢查。

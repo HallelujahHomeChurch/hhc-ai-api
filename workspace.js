@@ -38,9 +38,15 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 #launcher{writing-mode:vertical-rl;letter-spacing:2px;padding:12px 6px}
 #exit{color:#843d30}
 @media(max-width:520px){#launcher{right:0}#actions{right:46px}}
+#libraryPanel label{display:block;margin-top:.65rem;font-weight:600}
+#libraryPanel input,#libraryPanel textarea,#libraryPanel select{font:inherit;width:100%;padding:.55rem;border:1px solid #becfc9;border-radius:.6rem;background:white;color:inherit}
+#libraryPanel .tools{display:flex;flex-wrap:wrap;margin:1rem 0}
+#libraryPanel [hidden]{display:none}
+#retireSkill{color:#97372a}
 </style>
 <button id="launcher" aria-expanded="false" aria-controls="actions">同工工具</button>
 <nav id="actions" hidden aria-label="同工工具">
+<button id="library">共用 Skills</button>
 <button id="skills">我的 Skills</button>
 <button id="documents">私人文件</button>
 <button id="agent">後台操作</button><button id="exit">登出 AI</button></nav>
@@ -63,7 +69,20 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <div role="status" id="status"></div>
 <article id="preview" aria-live="polite"></article>
 <p class="hint">只會將本次指示和所選內容送交 AI。請勿提供未授權資料。文件不會發布到網站。</p>
-</main></dialog>`;
+</main></dialog>
+<dialog id="libraryPanel" aria-labelledby="libraryTitle">
+<header><h1 id="libraryTitle">共用 Skills</h1><button id="closeLibrary">關閉</button></header>
+<main><p>在聊天框輸入 $，選擇「共用」開頭的技能。複製後可到「我的 Skills」自行修改。</p>
+<fieldset id="libraryForm">
+<label for="sharedList">技能清單</label><select id="sharedList"></select>
+<div id="skillDetails">
+<label for="sharedName">名稱</label><input id="sharedName" maxlength="64" placeholder="例如，整理聚會紀錄">
+<label for="sharedDesc">用途</label><input id="sharedDesc" maxlength="160" placeholder="簡述何時使用">
+<label for="sharedBody">指令</label><textarea id="sharedBody" rows="6" maxlength="32000"></textarea>
+<small id="sharedNote">已獲准登入的同工都能讀取內容。請勿填入密碼、個資或內部密鑰。</small>
+<div class="tools"><button class="primary" id="publishSkill">發布</button><button id="copySkill">複製為私人版本</button><button id="retireSkill">下架</button></div>
+</div></fieldset>
+<div role="status" id="libraryMsg"></div></main></dialog>`;
   const el = (id) => root.getElementById(id),
     dialog = root.querySelector("dialog");
   function expire() {
@@ -81,7 +100,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   async function post(path, value = {}, kind = "") {
     if (
       expired ||
-      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|check|logout)$/.test(path)
+      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|check|logout)$/.test(path)
     )
       throw Error("不支援的操作");
     const result = await fetch(path, {
@@ -247,6 +266,94 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     el("actions").hidden = !show;
     el("launcher").setAttribute("aria-expanded", String(show));
   };
+  const lib = el("libraryPanel"), list = el("sharedList"), manager = admin === "true";
+  let selected;
+  const say = msg => { el("libraryMsg").textContent = msg; };
+  async function nativeSkill(path, value) {
+    const response = await fetch("/api/v1/skills/" + path, {
+      headers: { "X-Document-Session": tab, "Content-Type": "application/json" },
+      method: value ? "POST" : "GET", body: value ? JSON.stringify(value) : undefined,
+      redirect: "error", signal: session.signal, cache: "no-store",
+    });
+    if (!response.ok) throw Error("無法讀取技能");
+    return response.json();
+  }
+  async function libraryRun(task) {
+    if (el("libraryForm").disabled || expired) return;
+    el("libraryForm").disabled = true;
+    say("處理中…");
+    try { await task(); }
+    catch (e) {
+      say(e.status === 409 ? "名稱重複或版本已更新。請重新開啟清單後確認。" : "無法完成。請重新開啟清單或登入後再試。");
+    } finally { el("libraryForm").disabled = false; }
+  }
+  function fields(skill) {
+    return {name: skill.name.replace(/^共用 · /, ""), description: skill.description || "", content: skill.content};
+  }
+  async function showSkill() {
+    selected = null;
+    el("skillDetails").hidden = true;
+    const id = list.value;
+    if (!id && !manager) { say("目前沒有已發布的共用技能。"); return; }
+    if (id) {
+      const skill = await nativeSkill("id/" + id);
+      if (skill.id !== id || !skill.is_active || !skill.version_id || typeof skill.content !== "string") throw Error();
+      selected = skill;
+    }
+    const form = selected ? fields(selected) : {name:"",description:"",content:""};
+    for (const [k,v] of Object.entries({sharedName:form.name,sharedDesc:form.description,sharedBody:form.content})) {
+      el(k).value = v;
+      el(k).readOnly = !manager;
+    }
+    el("publishSkill").hidden = !manager;
+    el("publishSkill").textContent = id ? "發布更新" : "發布";
+    el("retireSkill").hidden = !manager || !id;
+    el("copySkill").hidden = !id;
+    el("skillDetails").hidden = false;
+    say("");
+  }
+  async function reloadLibrary(id) {
+    list.replaceChildren();
+    el("skillDetails").hidden = true;
+    const all = await nativeSkill("");
+    for (const s of all) {
+      if (/^hhc-shared-[a-z0-9_-]{24}$/.test(s.id) && s.is_active && s.name.startsWith("共用 · "))
+        list.add(new Option(s.name, s.id));
+    }
+    if (manager) list.add(new Option("＋ 建立共用技能", ""));
+    if (id) list.value = id;
+    await showSkill();
+  }
+  el("library").onclick = () => {
+    toggle(false);
+    lib.showModal();
+    libraryRun(() => reloadLibrary());
+  };
+  el("closeLibrary").onclick = () => lib.close();
+  list.onchange = () => libraryRun(showSkill);
+  el("copySkill").onclick = () => libraryRun(async () => {
+    const {name,description,content} = fields(selected);
+    const id = "copy-" + crypto.randomUUID();
+    const copy = name + " · 私人 " + id.slice(5,11);
+    await nativeSkill("create", {id,name:copy,description,is_active:true,access_grants:[],files:[{path:"SKILL.md",content}]});
+    say("已建立「" + copy + "」。請到「我的 Skills」編輯。");
+  });
+  function publish(retire) {
+    const data = retire ? fields(selected) : {name:el("sharedName").value.trim(),description:el("sharedDesc").value.trim(),content:el("sharedBody").value};
+    if (!data.name || !data.content.trim() || new TextEncoder().encode(data.content).length > 32000) {
+      say("請填寫名稱和指令。指令最多 32,000 位元組。"); return;
+    }
+    const verb = retire ? "下架" : "發布";
+    if (!window.confirm(verb + "「" + data.name + "」？所有已獲准登入的同工都會受到影響。")) return;
+    libraryRun(async () => {
+      const result = await post("/hhc/skills/publish", {...data, action:retire ? "retire" : selected ? "update" : "publish",
+        id:selected?.id || "",version:selected?.version_id || "",confirm:true});
+      await reloadLibrary(retire ? "" : result.id);
+      say("已" + verb + "。重新整理聊天室即可更新技能清單。");
+    });
+  }
+  el("publishSkill").onclick = () => publish(false);
+  el("retireSkill").onclick = () => publish(true);
   el("skills").onclick = () => {
     toggle(false);
     window.open("/workspace/skills", "_blank", "noopener,noreferrer");
