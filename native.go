@@ -105,7 +105,7 @@ func nativeChat(r *http.Request) bool {
 		}
 	}
 	out := map[string]any{"model": model, "messages": messages, "params": map[string]string{"function_calling": "legacy"}}
-	if ids, ok := selectedSkills(m["skill_ids"]); !ok {
+	if ids, ok := selectedSkills(m["skill_ids"]); !ok || !validMentions(ids, messages, m["user_message"]) {
 		return false
 	} else if len(ids) > 0 {
 		out["skill_ids"] = ids

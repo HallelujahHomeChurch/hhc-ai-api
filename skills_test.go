@@ -46,3 +46,16 @@ func TestPrivateSkills(t *testing.T) {
 		t.Fatal(ids)
 	}
 }
+
+func TestMentionLimit(t *testing.T) {
+	ids := []string{"a", "b", "c", "d", "e", "f", "g"}
+	msg := []any{map[string]any{"role": "user", "content": "<$a|one> <$h> </h|duplicate>"}}
+	if !validMentions(ids, msg, nil) {
+		t.Fatal("duplicates across messages")
+	}
+	for _, content := range []string{"</i|extra>", "<$i>", "<$terminal:test|test>"} {
+		if validMentions(ids, msg, map[string]any{"content": content}) {
+			t.Fatal(content)
+		}
+	}
+}

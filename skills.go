@@ -135,3 +135,33 @@ func selectedSkills(v any) ([]string, bool) {
 	}
 	return result, true
 }
+
+// WebUI also extracts skill IDs from current and prior user messages.
+// Count the union with the picker, including its older labelled syntax.
+var skillMention = regexp.MustCompile(`<(?:\$([^|>\s]+)(?:\|[^>]*)?|/([^|>\s]+)\|[^>]*)>`)
+
+func validMentions(ids []string, messages []any, user any) bool {
+	seen := map[string]bool{}
+	for _, id := range ids {
+		seen[id] = true
+	}
+	check := func(v any) bool {
+		text, _ := v.(string)
+		for _, match := range skillMention.FindAllStringSubmatch(text, -1) {
+			id := match[1] + match[2]
+			seen[id] = true
+			if !skillSlug.MatchString(id) || len(seen) > 8 {
+				return false
+			}
+		}
+		return true
+	}
+	for _, entry := range messages {
+		m, _ := entry.(map[string]any)
+		if m["role"] == "user" && !check(m["content"]) {
+			return false
+		}
+	}
+	m, _ := user.(map[string]any)
+	return check(m["content"])
+}
