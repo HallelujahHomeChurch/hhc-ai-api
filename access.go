@@ -211,6 +211,12 @@ func blockedManagement(method, path string) bool {
 	return false
 }
 
+// Account pages and proxied responses are private, no-store. Clear origin
+// storage on identity changes, without blocking a redirect on a disk-cache scan.
+func clearBrowserStorage(w http.ResponseWriter) {
+	w.Header().Set("Clear-Site-Data", `"storage"`)
+}
+
 func denyUI(w http.ResponseWriter) { http.Error(w, "Access denied", 403) }
 func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -229,7 +235,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			denyUI(w)
 			return
 		}
-		w.Header().Set("Clear-Site-Data", `"storage", "cache"`)
+		clearBrowserStorage(w)
 		http.Redirect(w, r, "/", 303)
 		return
 	}
@@ -323,7 +329,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/api/v1/auths/signout" {
 		g.session(r, true)
-		w.Header().Set("Clear-Site-Data", `"storage", "cache"`)
+		clearBrowserStorage(w)
 	}
 	r.Header.Del(trustedUser)
 	r.Header.Del(trustedRole)
