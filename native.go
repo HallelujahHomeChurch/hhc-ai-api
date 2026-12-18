@@ -1,0 +1,165 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+// Bootstrap only on the first verified HHC manager callback. Never sign a
+// human into the native administrator role. This loopback-only owner cannot
+// match an Account UUID. Its short-lived token never goes to a browser.
+func (g *accessGate) seedChat(ctx context.Context) bool {
+	g.seedMu.Lock()
+	defer g.seedMu.Unlock()
+	if g.seeded {
+		return true
+	}
+	const owner = "model-owner@staff.invalid"
+	token := g.syncRole(ctx, owner, "admin")
+	if token == "" {
+		return false
+	}
+	const grant = `{"id":"hhc-chat","name":"hhc-chat","access_grants":[{"principal_type":"user","principal_id":"*","permission":"read"}]}`
+	req, _ := http.NewRequestWithContext(ctx, "POST", webuiLocal+"/api/v1/models/model/access/update", strings.NewReader(grant))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(trustedUser, owner)
+	req.Header.Set(trustedRole, "admin")
+	var result struct {
+		ID     string
+		Grants []struct {
+			Type       string `json:"principal_type"`
+			Principal  string `json:"principal_id"`
+			Permission string
+		} `json:"access_grants"`
+	}
+	ok := g.read(req, &result)
+	demoted := g.syncRole(ctx, owner, "user") != ""
+	if !demoted || !ok || result.ID != alias || len(result.Grants) != 1 {
+		return false
+	}
+	a := result.Grants[0]
+	g.seeded = a.Type == "user" && a.Principal == "*" && a.Permission == "read"
+	return g.seeded
+}
+
+// Restrict native WebUI to a temporary text conversation. In particular,
+// reject files and remote tools before WebUI middleware can act on them.
+func nativeChat(r *http.Request) bool {
+	if r.Method != "POST" || r.Body == nil || r.Header.Get("Content-Encoding") != "" || r.URL.RawQuery != "" {
+		return false
+	}
+	raw, e := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+	r.Body.Close()
+	var m map[string]any
+	if e != nil || len(raw) > 1<<20 || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) || json.Unmarshal(raw, &m) != nil || m["model"] != alias {
+		return false
+	}
+	chat, _ := m["chat_id"].(string)
+	if !strings.HasPrefix(chat, "temporary:") && !strings.HasPrefix(chat, "local:") {
+		return false
+	}
+	messages, _ := m["messages"].([]any)
+	if len(messages) == 0 || len(messages) > 64 {
+		return false
+	}
+	for i, entry := range messages {
+		v, _ := entry.(map[string]any)
+		role, _ := v["role"].(string)
+		content, _ := v["content"].(string)
+		if items, has := v["output"]; has {
+			if role != "assistant" || content != "" {
+				return false
+			}
+			content = assistantText(items)
+		}
+		if role != "assistant" && role != "user" && role != "system" || content == "" {
+			return false
+		}
+		messages[i] = map[string]any{"role": role, "content": content}
+	}
+	for _, k := range []string{"files", "tools", "tool_ids", "skill_ids", "filter_ids", "tool_servers", "machine_id", "terminal_id", "model_item", "agent_id"} {
+		if v := m[k]; v != nil {
+			if list, ok := v.([]any); !ok || len(list) != 0 {
+				return false
+			}
+		}
+	}
+	out := map[string]any{"model": alias, "messages": messages, "params": map[string]string{"function_calling": "legacy"}}
+	for _, key := range []string{"stream", "chat_id", "session_id", "id", "parent_id", "assistant_message_id", "regeneration_message_id"} {
+		if v, ok := m[key]; ok {
+			if v != nil {
+				switch v.(type) {
+				case string, bool:
+				default:
+					return false
+				}
+			}
+			out[key] = v
+		}
+	}
+	if ids, ok := m["message_ids"].([]any); ok {
+		if len(ids) != 1 {
+			return false
+		}
+		id, _ := ids[0].(map[string]any)
+		if id["model_id"] != alias {
+			return false
+		}
+		s, _ := id["message_id"].(string)
+		if s == "" {
+			return false
+		}
+		out["message_ids"] = []any{map[string]string{"model_id": alias, "message_id": s}}
+	}
+	if user, ok := m["user_message"].(map[string]any); ok {
+		clean := map[string]any{}
+		for _, k := range []string{"id", "role", "content", "parentId", "timestamp"} {
+			switch val := user[k].(type) {
+			case string, float64:
+				clean[k] = val
+			}
+		}
+		out["user_message"] = clean
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	r.ContentLength = int64(len(b))
+	r.Header.Set("Content-Length", strconv.Itoa(len(b)))
+	r.Header.Set("Content-Type", "application/json")
+	return true
+}
+
+// WebUI serializes previous streamed answers as output items on the next turn.
+// Reconstruct text only, dropping item metadata, annotations and model IDs.
+func assistantText(items any) string {
+	list, _ := items.([]any)
+	var b strings.Builder
+	for _, entry := range list {
+		m, _ := entry.(map[string]any)
+		if m["type"] != "message" || m["role"] != "assistant" {
+			return ""
+		}
+		parts, _ := m["content"].([]any)
+		if len(parts) == 0 {
+			return ""
+		}
+		for _, part := range parts {
+			p, _ := part.(map[string]any)
+			t, ok := p["text"].(string)
+			if !ok || p["type"] != "output_text" {
+				return ""
+			}
+			b.WriteString(t)
+		}
+	}
+	return b.String()
+}

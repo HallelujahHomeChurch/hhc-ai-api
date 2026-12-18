@@ -1,0 +1,8 @@
+*
+!*.go
+!*mod
+!go.sum
+!schema.sql
+*_test.go
+!workspace.js
+!agent.js

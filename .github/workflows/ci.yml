@@ -1,0 +1,73 @@
+name: Verify private inference
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_DB: ai_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U fixture -d ai_test" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AI_TEST_DATABASE_URL: postgres://fixture@localhost:5432/ai_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scan complete branch history for secrets
+        run: >-
+          docker run --rm --network=none -v "$PWD:/repo:ro"
+          ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git /repo --log-opts HEAD --redact=100 --exit-code 1 --no-banner
+      - name: Check private deployment templates offline
+        run: |
+          az bicep install --version v0.45.6
+          for template in main webui; do
+            "$HOME/.azure/bin/bicep" build "infra/$template.bicep" --outfile "$RUNNER_TEMP/$template.json"
+          done
+          python3 infra/check.py "$RUNNER_TEMP/main.json" "$RUNNER_TEMP/webui.json"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+      - run: node --check workspace.js && node --check agent.js
+      - run: go mod verify && go vet ./... && test -z "$(gofmt -l *.go)"
+      - run: go test -race -count=1 ./...
+      - name: Check document conversion in a read-only, offline container
+        run: |
+          docker build -t hhc-ai-documents:check documents
+          docker run --rm --read-only --network=none -v "$PWD/documents/test_convert.py:/worker/test_convert.py:ro" --entrypoint python hhc-ai-documents:check -B -m unittest -v
+          sh documents/smoke.sh
+      - run: docker build -t hhc-ai-api:check .
+      - run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 hhc-ai-api:check
+      - run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 hhc-ai-documents:check
+      - name: Freeze the two tested images and exact templates
+        if: github.repository_id == '1500814871' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp "$RUNNER_TEMP"/{main,webui}.json release/
+          for name in hhc-ai-api hhc-ai-documents; do
+            docker save -o "release/$name.tar" "$name:check"
+          done
+          cd release
+          printf '%s\n' "$GITHUB_SHA" > revision
+          sha256sum *.tar *.json revision > SHA256SUMS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: github.repository_id == '1500814871' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        with:
+          name: ai-${{ github.sha }}-${{ github.run_attempt }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
