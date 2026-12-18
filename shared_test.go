@@ -30,7 +30,7 @@ func TestSharedBoundary(t *testing.T) {
 			t.Fatal(w.Code)
 		}
 	}
-	for _, bad := range []string{strings.Replace(examplePublish, "true", "false", 1), strings.Replace(examplePublish, "publish", "retire", 1), strings.Replace(examplePublish, "hello", strings.Repeat("a", 32001), 1), strings.Replace(examplePublish, `"name"`, `"access_grants":[],"name"`, 1), strings.Replace(examplePublish, `"name"`, `"name":"a","name"`, 1)} {
+	for _, bad := range []string{strings.Replace(examplePublish, "範例", "已下架 · x", 1), strings.Replace(examplePublish, "範例", "共用 · x", 1), strings.Replace(examplePublish, "true", "false", 1), strings.Replace(examplePublish, "publish", "retire", 1), strings.Replace(examplePublish, "hello", strings.Repeat("a", 32001), 1), strings.Replace(examplePublish, `"name"`, `"access_grants":[],"name"`, 1), strings.Replace(examplePublish, `"name"`, `"name":"a","name"`, 1)} {
 		if _, ok := publishRequest(publishFixture(bad)); ok {
 			t.Fatal("unsafe publication")
 		}

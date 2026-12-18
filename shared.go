@@ -47,7 +47,7 @@ func publishRequest(r *http.Request) (publication, bool) {
 		}
 	}
 	p.Name = strings.TrimSpace(p.Name)
-	if p.Name == "" || len(p.Name) > 192 || len(p.Description) > 512 || len(p.Content) > 32000 || strings.TrimSpace(p.Content) == "" || strings.ContainsRune(p.Name+p.Description+p.Content, 0) {
+	if p.Name == "" || reservedName(p.Name) || len(p.Name) > 192 || len(p.Description) > 512 || len(p.Content) > 32000 || strings.TrimSpace(p.Content) == "" || strings.ContainsRune(p.Name+p.Description+p.Content, 0) {
 		return p, false
 	}
 	if p.Action == "publish" {
@@ -78,7 +78,7 @@ func (g *accessGate) publishSkill(w http.ResponseWriter, r *http.Request) {
 		data["files"] = []any{file}
 	} else {
 		if p.Action == "retire" {
-			data["name"] = "已下架 · " + p.ID
+			data["name"] = "已下架 · " + opaque()
 			data["description"] = ""
 			file["content"] = "此共用技能已下架。"
 		}

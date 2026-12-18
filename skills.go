@@ -18,6 +18,11 @@ var skillSlug = regexp.MustCompile(`^[a-z0-9_-]{1,128}$`)
 var skillRead = regexp.MustCompile(`^/id/[a-z0-9_-]{1,128}(/files(/content)?|/history(/[a-zA-Z0-9_-]{1,128})?)?$`)
 var skillWrite = regexp.MustCompile(`^/id/([a-z0-9_-]{1,128})/(update|toggle|delete)$`)
 
+func reservedName(name string) bool {
+	name = strings.TrimSpace(name)
+	return strings.HasPrefix(name, "共用 ·") || strings.HasPrefix(name, "已下架 ·")
+}
+
 func skillPage(path string) bool {
 	switch path {
 	case "/workspace/skills", "/workspace/skills/", "/workspace/skills/create", "/workspace/skills/edit":
@@ -58,7 +63,7 @@ func skillRequest(r *http.Request, bound bool) bool {
 	}
 	id, _ := m["id"].(string)
 	name, _ := m["name"].(string)
-	if strings.HasPrefix(id, sharedPrefix) || strings.HasPrefix(strings.TrimSpace(name), "共用 ·") || !skillSlug.MatchString(id) || strings.TrimSpace(name) == "" || len(name) > 256 || match != nil && id != match[1] {
+	if strings.HasPrefix(id, sharedPrefix) || reservedName(name) || !skillSlug.MatchString(id) || strings.TrimSpace(name) == "" || len(name) > 256 || match != nil && id != match[1] {
 		return false
 	}
 	for k, v := range m {
