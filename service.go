@@ -119,6 +119,13 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400)
 		return
 	}
+	// Only the version-aware CMS may opt into a moving OpenAI alias.
+	// Legacy recognition and offline evaluation keep exact model pinning.
+	alias := len(r.Header.Values("X-AI-Recognition-Route")) != 0
+	if alias && (work != "recognition" || !matches("X-AI-Recognition-Route", "terra-v2")) {
+		reject(w, 400)
+		return
+	}
 	continuation := len(r.Header.Values("X-AI-Continue")) > 0
 	if continuation && (!twoPhase || len(r.Header.Values("X-AI-Continue")) != 1 || r.Header.Get("X-AI-Continue") != "azure") {
 		reject(w, 400)
@@ -187,6 +194,11 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		price := rt.OpenAI
+		expectedModel := rt.OpenAI.Model
+		if alias && provider == "openai" {
+			price.Model = "gpt-6.1-terra"
+			expectedModel = price.Model
+		}
 		if provider == "azure" {
 			price = rt.Azure
 		}
@@ -271,7 +283,10 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reject(w, 502)
 			return
 		}
-		if (work == "recognition" || work == "evaluation") && envelope.Model != rt.OpenAI.Model {
+		// Azure can echo the deployment name instead of a dated model. The
+		// CMS release checks this exact deployment, revision and NoAutoUpgrade.
+		pinnedDeployment := alias && provider == "azure" && price.Model == "hhc-bulletin-ai" && envelope.Model == price.Model
+		if (work == "recognition" || work == "evaluation") && envelope.Model != expectedModel && !pinnedDeployment {
 			reject(w, 502)
 			return
 		}

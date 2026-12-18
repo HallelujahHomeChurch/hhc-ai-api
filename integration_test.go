@@ -46,7 +46,11 @@ func TestConsumers(t *testing.T) {
 				}
 				item = map[string]any{"type": "function_call", "status": "completed", "call_id": "call_test", "name": "check", "arguments": "{}", "id": "fc_test"}
 			}
-			resp, _ := json.Marshal(map[string]any{"id": "resp_fixture", "object": "response", "status": "completed", "model": "gpt-6.1-terra-2026-10-26", "output": []any{item}, "usage": map[string]any{"input_tokens": 20, "output_tokens": 14, "total_tokens": 34, "output_tokens_details": map[string]int{"reasoning_tokens": 0}, "input_tokens_details": map[string]int{"cached_tokens": 0}}})
+			model := "gpt-6.1-terra-2026-10-26"
+			if work == "recognition" && p == "openai" && bytes.Contains(b, []byte(`"model":"gpt-6.1-terra"`)) {
+				model = "gpt-6.1-terra"
+			}
+			resp, _ := json.Marshal(map[string]any{"id": "resp_fixture", "object": "response", "status": "completed", "model": model, "output": []any{item}, "usage": map[string]any{"input_tokens": 20, "output_tokens": 14, "total_tokens": 34, "output_tokens_details": map[string]int{"reasoning_tokens": 0}, "input_tokens_details": map[string]int{"cached_tokens": 0}}})
 			return Result{Status: 200, Body: resp}, nil
 		}
 		s.routes[work] = rt

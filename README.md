@@ -45,7 +45,7 @@ LINE 同時送 X-AI-Expected-OpenAI 與 X-AI-Expected-Azure，核對本地費率
 - AI_DATABASE_URL 指向專用 PostgreSQL。只在核准的新環境或隔離測試資料庫執行 `go run . migrate` 建立資料表。執行身分只需查詢與新增、更新資料，另以唯讀身分執行 `go run . report` 查閱當月彙總。正式遷移、祕密交付、網路與監控另行審核。
 - 各來源使用不同的高熵憑證，限 32 至 256 個英數或下列符號 `_.~-`。呼叫端設定 HHC_AI_URL 與相對應的 HHC_AI_CMS_TOKEN、HHC_AI_PDF_TOKEN、HHC_AI_ASSISTANT_TOKEN 或 HHC_AI_LINE_TOKEN。不可轉送使用者的權杖或讓前端取得服務身分。
 - AI_OPENAI_API_KEY 是九種工作共用的唯一主金鑰。AI_OPENAI_PROXY_URL 為必填 HTTP 或 HTTPS 來源，不得內嵌帳密或路徑。AI_AZURE_ENDPOINT 使用核准的 Azure 資源 HTTPS 根網址，搭配受控身分 AZURE_CLIENT_ID 和 AI_AZURE_POLICY，設定 AI_AZURE_API_KEY 時拒絕啟動。Azure 不走主服務 Proxy。部署前應確認實際權限、模型、費率與資料處理條款。
-- AI_ROUTES_JSON 只開放列出的用途。範例是合成設定，無有效金鑰或正式價格。OpenAI.Model 指上游模型，Azure.Model 指部署名稱。翻譯與摘要可下調 MaxOutput，其他用途必須等於表中上限。recognition 兩邊的模型回應均須符合 CMS 的 gpt-6.1-terra-2026-10-26 修訂。
+- AI_ROUTES_JSON 只開放列出的用途。範例是合成設定，無有效金鑰或正式價格。OpenAI.Model 指上游模型，Azure.Model 指部署名稱。翻譯與摘要可下調 MaxOutput，其他用途必須等於表中上限。recognition 的設定保留 gpt-6.1-terra-2026-10-26 作為舊客戶端和 Azure 的版本基準。新版 CMS 送出 X-AI-Recognition-Route 為 terra-v2 時，僅 OpenAI 使用一般版 gpt-6.1-terra，服務核對回應模型，帳本和回應標頭記錄實際請求模型。Azure 若回傳部署名稱，只接受 CMS 發版檢查已固定版本並關閉自動升級的 hhc-bulletin-ai。推論 POST 使用其他值、重複標頭或其他用途指定此標頭一律拒絕。離線評估繼續使用指定修訂，沒有該版本的供應商無法通過驗證。
 - AI_OPENAI_MONTHLY_MICROS 和 AI_AZURE_MONTHLY_MICROS 都是正整數，以百萬分之一美元計。正式範本的 OpenAI 每月 US$10、Azure US$5，依台北月份跨副本共用預算，先按請求位元組數加額外空間及輸出上限保守預留，再以實際 tokens 和每百萬 tokens 費率估算。未設定快取讀取費率時以輸入價計，短寫入預設輸入價，長寫入預設短寫入價。快取費率必須由維運核實。
 - pending 或 unknown 保留預算，人工核對供應商使用量後才可調整，不可自動重試。報表不含內容。LINE 保有本地安全限制，兩邊金額不能相加。估計支出與供應商點數餘額不同，啟用前須確認自動加值與硬上限。上游執行限制可能延遲，無法保證零超支。
 
@@ -90,4 +90,4 @@ Open WebUI 的瀏覽器工作階段由 HHC Account 管理。登入元件驗證�
 
 ### 週報圖片預留
 
-限定 recognition 的 GPT-6.1 Terra 2026-10-26，單張已驗證且明確指定 `detail=high` 的 PNG 的 Base64 傳輸部分超過 262,144 位元組時，以 262,144 個輸入單位預留。這是保守的服務估值，非供應商的實際計費公式。參照 [影像計量說明](https://developers.openai.com/api/docs/guides/images-vision) 的 30,000 個圖塊門檻，保留超過八倍空間。其餘內容、額外 4,096 單位、最高費率及輸出上限照舊預留，依回傳用量結算。若圖片格式、選項或模型改變，回到完整位元組計算。
+限定 recognition 的 GPT-6.1 Terra 路由（含一般版與固定版），單張已驗證且明確指定 `detail=high` 的 PNG 的 Base64 傳輸部分超過 262,144 位元組時，以 262,144 個輸入單位預留。這是保守的服務估值，非供應商的實際計費公式。參照 [影像計量說明](https://developers.openai.com/api/docs/guides/images-vision) 的 30,000 個圖塊門檻，保留超過八倍空間。其餘內容、額外 4,096 單位、最高費率及輸出上限照舊預留，依回傳用量結算。若圖片格式、選項或模型改變，回到完整位元組計算。
