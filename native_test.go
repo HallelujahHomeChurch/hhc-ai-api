@@ -31,7 +31,7 @@ func TestBootstrapReadGrant(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
 	})}}
-	if !g.seedChat(t.Context()) || !g.seedChat(t.Context()) || strings.Join(roles, ",") != "admin,admin,user" {
+	if !g.seedChat(t.Context()) || !g.seedChat(t.Context()) || strings.Join(roles, ",") != "admin,admin,admin,admin,user" {
 		t.Fatal(roles)
 	}
 	if !blockedManagement("POST", "/api/v1/models/model/access/update") {
@@ -141,6 +141,27 @@ func TestNativeSecondTurnAndAlternateEntry(t *testing.T) {
 	for _, p := range []string{"/api/v1/chats/new", "/api/v1/chats/import", "/api/message", "/api/v1/messages", "/api/embeddings", "/api/v1/users/user/settings/update", "/api/v1/chat/completions/", "/api/chat/actions/exec"} {
 		if !blockedManagement("POST", p) {
 			t.Fatal(p)
+		}
+	}
+}
+
+func TestTiersOnlyRelabelGrantedModels(t *testing.T) {
+	r := httptest.NewRecorder()
+	r.WriteString(`{"data":[{"id":"gpt-6.3-astra"},{"id":"private"},{"id":"hhc-chat","name":"hhc-chat","meta":true}]}`)
+	resp := r.Result()
+	if labelModels(resp) != nil {
+		t.Fatal("catalog")
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if string(b) != `{"data":[{"id":"hhc-chat","meta":true,"name":"GPT-6 Luna · 便宜"},{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra · 高價"}]}` {
+		t.Fatal(string(b))
+	}
+	for _, tier := range chatTiers {
+		for _, id := range []string{tier.ID, "other"} {
+			req := httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":%q,"chat_id":"temporary:abc","message_ids":[{"model_id":%q,"message_id":"1"}],"messages":[{"role":"user","content":"test"}]}`, tier.ID, id)))
+			if nativeChat(req) != (id == tier.ID) {
+				t.Fatal(tier.ID, id)
+			}
 		}
 	}
 }

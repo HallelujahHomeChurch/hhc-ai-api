@@ -39,6 +39,57 @@ class TestAdmissionRelease(unittest.TestCase):
     def plan(self, stage="webui-account", commit="main"):
         return w.preview(self.app, self.rid, stage, commit, self.target)
 
+    def test_inference_only_chat_changes_and_single_luna_rollback(self):
+        rid = w.resource_id("fixture", "inference")
+        self.app["id"] = rid
+        rev = "hhc-ai-api--fixture"
+        self.p.update(latestReadyRevisionName=rev, latestRevisionName=rev)
+        self.p["configuration"]["ingress"]["targetPort"] = 8080
+        self.p["template"]["scale"]["maxReplicas"] = 2
+        tiers = json.loads(w.Path(w.__file__).with_name("chat_routes.json").read_text())
+        other = {"line": {"fixture": True}}
+        previous = dict(
+            other,
+            webui={
+                "OpenAI": {"Model": "gpt-4.1-mini-2025-04-14"},
+                "Azure": {"Model": "hhc-cms-translation-gpt41mini"},
+            },
+        )
+        container = {
+            "name": "inference",
+            "image": w.image("inference", w.INFERENCE),
+            "env": [
+                {"name": "AI_ROUTES_JSON", "value": json.dumps(previous)},
+                {"name": "fixture", "secretRef": "kept"},
+            ],
+        }
+        self.p["template"]["containers"] = [container]
+
+        def preview(stage="chat-models"):
+            return w.preview(self.app, rid, stage, "main", self.target)[1][
+                "properties"
+            ]["template"]
+
+        with patch.dict(os.environ, ROUTES=json.dumps(tiers)), self.assertRaises(
+            ValueError
+        ):
+            preview()
+        expected = dict(other, **tiers)
+        with patch.dict(os.environ, ROUTES=json.dumps(expected)):
+            candidate = preview()
+            c = candidate["containers"][0]
+            self.assertEqual(c["image"], w.image("inference", self.target))
+            self.assertEqual(c["env"][1], container["env"][1])
+            self.assertEqual(json.loads(c["env"][0]["value"]), expected)
+            self.p["template"] = candidate
+            with self.assertRaises(ValueError):
+                preview()
+            back = preview("chat-rollback")["containers"][0]
+            self.assertEqual(back["image"], container["image"])
+            self.assertEqual(
+                json.loads(back["env"][0]["value"]), dict(other, webui=tiers["webui"])
+            )
+
     def test_only_image_changes_and_rollback_is_exact(self):
         start = deepcopy(self.app)
         digest, body, *_ = self.plan()

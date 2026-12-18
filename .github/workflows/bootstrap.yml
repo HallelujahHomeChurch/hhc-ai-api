@@ -8,7 +8,7 @@ on:
         required: true
       stage:
         type: choice
-        options: [migrate, inference, webui, webui-account, webui-rollback]
+        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback]
         required: true
       migration_execution:
         description: Exact verified execution name from the migration stage, required for inference
@@ -61,12 +61,12 @@ jobs:
           test "$(cat receipt/revision)" = "$GITHUB_SHA"
           python3 infra/check.py receipt/main.json receipt/webui.json
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        if: inputs.stage == 'inference'
+        if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-')
         with:
           go-version-file: go.mod
           cache: false
       - name: Reject invalid tariffs and routes before preview
-        if: inputs.stage == 'inference'
+        if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-')
         env:
           BOOTSTRAP_ROUTES: ${{ vars.AI_ROUTES_JSON }}
         run: go mod verify && go test -count=1 -run '^TestBootstrapRoutes$' .
@@ -75,15 +75,16 @@ jobs:
           client-id: ${{ vars.AZURE_DEPLOY_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Review or change only the WebUI admission image
-        if: inputs.stage == 'webui-account' || inputs.stage == 'webui-rollback'
+      - name: Review or change a single private revision
+        if: inputs.stage == 'webui-account' || inputs.stage == 'webui-rollback' || startsWith(inputs.stage, 'chat-')
         env:
+          ROUTES: ${{ vars.AI_ROUTES_JSON }}
           STAGE: ${{ inputs.stage }}
           REVIEWED: ${{ inputs.reviewed }}
           SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: python3 infra/webui_account.py
       - name: Review or create a single new private workload
-        if: inputs.stage != 'webui-account' && inputs.stage != 'webui-rollback'
+        if: inputs.stage == 'migrate' || inputs.stage == 'inference' || inputs.stage == 'webui'
         env:
           STAGE: ${{ inputs.stage }}
           REVIEWED: ${{ inputs.reviewed }}

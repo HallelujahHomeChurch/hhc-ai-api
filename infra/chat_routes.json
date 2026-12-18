@@ -1,0 +1,59 @@
+{
+  "webui": {
+    "OpenAI": {
+      "Model": "gpt-6-luna",
+      "InputMicrosPerMillion": 200000,
+      "OutputMicrosPerMillion": 750000,
+      "CachedInputMicrosPerMillion": 20000,
+      "CacheWriteMicrosPerMillion": 250000,
+      "CacheWriteLongMicrosPerMillion": 500000
+    },
+    "Azure": {
+      "Model": "hhc-content-ai",
+      "InputMicrosPerMillion": 200000,
+      "OutputMicrosPerMillion": 750000,
+      "CachedInputMicrosPerMillion": 20000,
+      "CacheWriteMicrosPerMillion": 250000,
+      "CacheWriteLongMicrosPerMillion": 500000
+    },
+    "MaxOutput": 4096
+  },
+  "webui_sol": {
+    "OpenAI": {
+      "Model": "gpt-6.2-sol",
+      "InputMicrosPerMillion": 4000000,
+      "OutputMicrosPerMillion": 15000000,
+      "CachedInputMicrosPerMillion": 200000,
+      "CacheWriteMicrosPerMillion": 5000000,
+      "CacheWriteLongMicrosPerMillion": 10000000
+    },
+    "Azure": {
+      "Model": "hhc-chat-sol",
+      "InputMicrosPerMillion": 4000000,
+      "OutputMicrosPerMillion": 15000000,
+      "CachedInputMicrosPerMillion": 200000,
+      "CacheWriteMicrosPerMillion": 5000000,
+      "CacheWriteLongMicrosPerMillion": 10000000
+    },
+    "MaxOutput": 4096
+  },
+  "webui_astra": {
+    "OpenAI": {
+      "Model": "gpt-6.3-astra",
+      "InputMicrosPerMillion": 16000000,
+      "OutputMicrosPerMillion": 60000000,
+      "CachedInputMicrosPerMillion": 800000,
+      "CacheWriteMicrosPerMillion": 20000000,
+      "CacheWriteLongMicrosPerMillion": 40000000
+    },
+    "Azure": {
+      "Model": "hhc-chat-astra",
+      "InputMicrosPerMillion": 16000000,
+      "OutputMicrosPerMillion": 60000000,
+      "CachedInputMicrosPerMillion": 800000,
+      "CacheWriteMicrosPerMillion": 20000000,
+      "CacheWriteLongMicrosPerMillion": 40000000
+    },
+    "MaxOutput": 4096
+  }
+}

@@ -67,6 +67,9 @@ func attachWorkspace(res *http.Response) error {
 	}
 	path := res.Request.URL.Path
 	typ, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if path == "/api/models" && typ == "application/json" && res.StatusCode == 200 && res.Request.Method == "GET" {
+		return labelModels(res)
+	}
 	if typ != "text/html" || res.StatusCode != 200 || res.Request.Method != "GET" {
 		return nil
 	}

@@ -11,27 +11,36 @@ import (
 func TestPrivateWebUI(t *testing.T) {
 	env := configFixture()
 	env["AI_WEBUI_TOKEN"] = strings.Repeat("webui", 12)
-	var plans map[string]policy
-	json.Unmarshal([]byte(env["AI_ROUTES_JSON"]), &plans)
-	plans["webui"] = plans["summary"]
-	b, _ := json.Marshal(plans)
-	env["AI_ROUTES_JSON"] = string(b)
+	env["AI_ROUTES_JSON"] = tierFixture(t, env["AI_ROUTES_JSON"])
 	ledger := &fakeLedger{}
 	s, e := configure(func(k string) string { return env[k] }, ledger)
 	if e != nil {
 		t.Fatal(e)
 	}
-	rt := s.routes["webui"]
-	rt.send = func(_ context.Context, p string, b []byte) (Result, error) {
-		if strings.Contains(string(b), "hhc-chat") || !strings.Contains(string(b), `"store":false`) {
-			t.Error("unsafe forwarding")
+	for _, tier := range chatTiers {
+		rt := s.routes[tier.Key]
+		if rt.slots != s.routes["webui"].slots || rt.token != s.routes["webui"].token {
+			t.Fatal("separate admission")
 		}
-		if p == "openai" {
-			return Result{Status: 429, Body: []byte(`{"error":{"code":"insufficient_quota"}}`)}, nil
+		if tier.Key != "webui" && invoke(s, tier.Key, rt.token, body).Code != 404 {
+			t.Fatal("direct tier route")
 		}
-		return Result{Status: 200, Body: []byte(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"synthetic"}]}],"usage":{"input_tokens":5,"output_tokens":1}}`)}, nil
+		rt.send = func(_ context.Context, p string, b []byte) (Result, error) {
+			var req struct{ Model string }
+			expected := tier.Primary
+			if p == "azure" {
+				expected = tier.Fallback
+			}
+			if json.Unmarshal(b, &req) != nil || req.Model != expected || !strings.Contains(string(b), `"store":false`) {
+				t.Error("unsafe forwarding")
+			}
+			if p == "openai" {
+				return Result{Status: 429, Body: []byte(`{"error":{"code":"insufficient_quota"}}`)}, nil
+			}
+			return Result{Status: 200, Body: []byte(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"synthetic"}]}],"usage":{"input_tokens":5,"output_tokens":1}}`)}, nil
+		}
+		s.routes[tier.Key] = rt
 	}
-	s.routes["webui"] = rt
 	send := func(path, caller, data string) *httptest.ResponseRecorder {
 		method := "POST"
 		if path == "/models" {
@@ -59,13 +68,23 @@ func TestPrivateWebUI(t *testing.T) {
 	if len(ledger.attempts) > 0 {
 		t.Fatal("premature inference")
 	}
-	for _, flag := range []string{"true", "false"} {
-		w := send("/chat/completions", "WEBUI", strings.Replace(valid, "false", flag, 1))
-		if w.Code != 200 || !strings.Contains(w.Body.String(), "synthetic") || strings.Contains(w.Body.String(), "[DONE]") != (flag == "true") {
-			t.Fatal(w.Code)
+	for _, tier := range chatTiers {
+		ledger.attempts = nil
+		selected := strings.Replace(valid, alias, tier.ID, 1)
+		for _, flag := range []string{"true", "false"} {
+			w := send("/chat/completions", "WEBUI", strings.Replace(selected, "false", flag, 1))
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `"model":"`+tier.ID+`"`) || !strings.Contains(w.Body.String(), "synthetic") || strings.Contains(w.Body.String(), "[DONE]") != (flag == "true") {
+				t.Fatal(w.Code)
+			}
 		}
-	}
-	if strings.Join(ledger.attempts, ",") != "openai,azure,openai,azure" {
-		t.Error(ledger.attempts)
+		if strings.Join(ledger.attempts, ",") != "openai,azure,openai,azure" {
+			t.Error(ledger.attempts)
+		}
+
+		ledger.deny = "openai"
+		if send("/chat/completions", "WEBUI", selected).Code != 429 || len(ledger.attempts) != 4 {
+			t.Fatal("local budget bypass")
+		}
+		ledger.deny = ""
 	}
 }
