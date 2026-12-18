@@ -47,7 +47,7 @@ jobs:
           cd release
           sha256sum -c SHA256SUMS
           test "$(cat revision)" = "$GITHUB_SHA"
-          for name in hhc-ai-api hhc-ai-documents; do
+          for name in hhc-ai-api hhc-ai-documents hhc-ai-webui; do
             docker load -i "$name.tar"
             docker inspect --type=image "$name:check" >/dev/null
           done
@@ -59,8 +59,11 @@ jobs:
       - name: Publish by revision and verify immutable references
         run: |
           set -euo pipefail
-          az acr login --name alive --only-show-errors
-          for name in hhc-ai-api hhc-ai-documents; do
+          export DOCKER_CONFIG="$(mktemp -d /dev/shm/hhc-ai.XXXXXXXX)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          az keyvault secret show --vault-name alive-vault --name hhc-ai-acr-publish --query value -o tsv --only-show-errors |
+            docker login alive.azurecr.io --username hhc-ai-publish --password-stdin
+          for name in hhc-ai-api hhc-ai-documents hhc-ai-webui; do
             repo="alive.azurecr.io/$name"
             tag="$repo:main-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             docker tag "$name:check" "$tag"
