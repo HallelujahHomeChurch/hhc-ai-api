@@ -8,6 +8,8 @@
 
 正式值只在執行時由祕密管理系統注入。禁止將金鑰、私有連線字串或真實請求加入 Git、映像、測試資料或 PR。測試內的固定值都是合成資料，禁止套用到正式環境。若發現外洩，先撤銷或輪替受影響憑證，再處理歷史記錄及核對用量。
 
+聊天室只在目前分頁已驗證的個人工作階段回應顯示 HHC Account 暱稱與已驗證信箱。無暱稱時使用已驗證信箱，兩者皆無時顯示「HHC 同工」。內部身分、檔案及權限仍綁定固定帳號 ID。正式信箱不寫入 Open WebUI 帳號資料表，不自動帶入提示詞。
+
 ## 服務邊界
 
 由受控的內部 HTTPS 入口終止 TLS。應用程式只在隔離網段以 HTTP 監聽 PORT，預設 8080。禁止建立公開路由或記錄請求內容、授權標頭、回應及查詢參數。健康檢查使用 GET /healthz，資料庫就緒檢查使用 GET /readyz。兩者都不做推論。
@@ -28,7 +30,7 @@
 
 評估須攜帶 X-AI-Expected-Revision，指定的完整模型修訂須同時符合路由設定和提供者回應。向量只收 POST /priv/v1/embedding/embeddings，兩端固定 text-embedding-3-small 與 1536 維，兩端輸入費率必須與 LINE v1 的每百萬 tokens 20,000 微美元相同，輸出費率設為 0。這是內部估算契約，若核定費率不同，須同步更新兩端並驗證後才能啟用。X-AI-Embedding-Version 必須是 shared-text-embedding-3-small-v1，沿用下方 LINE 續行規則。先驗證兩邊向量空間和費率，再以新索引回填及評估。
 
-WebUI 只能呼叫 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions。固定 hhc-chat 別名，支援文字訊息及文件模式的一張受限 PNG。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。拒絕指定其他模型、工具、檔案與自訂上游參數。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
+WebUI 只能呼叫 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions。模型選單預設為 GPT-6 Luna（便宜，沿用 hhc-chat），另有 GPT-6.2 Sol（中價）與 GPT-6.3 Astra（高價）。三款共享同一個 webui 並行限制和兩個供應商的月預算。只有上游明確表示額度用完時才切至 Azure 同款部署。文件工作區固定使用 Luna。支援文字訊息及文件模式的一張受限 PNG。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。拒絕指定其他模型、工具、檔案與自訂上游參數。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
 
 所有新請求先透過固定的 CONNECT Proxy 和官方 OpenAI Go SDK 呼叫 Responses 或 Embeddings。只接受明確的 429 餘額、配額或強制支出上限錯誤，最多轉 Azure 一次。不因一般限流、超時、5xx、驗證失敗、無法連線、未判明的錯誤或本地預算不足切換。新請求會再試 OpenAI，補值無須重啟。詳見 [支出限制](https://developers.openai.com/api/docs/guides/spend-limits) 與 [預付點數說明](https://help.openai.com/en/articles/8264644-how-can-i-set-up-prepaid-billing)。
 

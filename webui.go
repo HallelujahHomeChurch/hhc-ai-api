@@ -16,7 +16,7 @@ const alias = "hhc-chat"
 
 // Only translate plain chat. Never pass through tools, routing options,
 // metadata, or the arbitrary URLs accepted by broader compatible APIs.
-func chatRequest(raw []byte, limit int64) ([]byte, bool) {
+func chatRequest(raw []byte, limit int64) ([]byte, bool, chatTier) {
 	var v struct {
 		PNG      string `json:"document_png"`
 		Model    string `json:"model"`
@@ -33,12 +33,21 @@ func chatRequest(raw []byte, limit int64) ([]byte, bool) {
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if !utf8.Valid(raw) || !json.Valid(raw) || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) || d.Decode(&v) != nil || v.Model != alias || len(v.Messages) < 1 || len(v.Messages) > 64 || v.Max < 0 || v.MaxCompletion < 0 || v.Max*v.MaxCompletion != 0 || v.Max > limit || v.MaxCompletion > limit {
-		return nil, false
+	if !utf8.Valid(raw) || !json.Valid(raw) || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) || d.Decode(&v) != nil || len(v.Messages) < 1 || len(v.Messages) > 64 || v.Max < 0 || v.MaxCompletion < 0 || v.Max*v.MaxCompletion != 0 || v.Max > limit || v.MaxCompletion > limit {
+		return nil, false, chatTier{}
+	}
+	tier, ok := chatModel(v.Model)
+	if !ok {
+		return nil, false, chatTier{}
+	}
+	// Pinned Open WebUI rewrites a leading system message for GPT model IDs.
+	// Only reverse this on the private hop. Browsers cannot provide developer.
+	if tier.ID != alias && v.Messages[0].Role == "developer" {
+		v.Messages[0].Role = "system"
 	}
 	for _, m := range v.Messages {
 		if m.Content == "" || (m.Role != "system" && m.Role != "user" && m.Role != "assistant") {
-			return nil, false
+			return nil, false, chatTier{}
 		}
 	}
 	if n := max(v.Max, v.MaxCompletion); n > 0 {
@@ -48,11 +57,11 @@ func chatRequest(raw []byte, limit int64) ([]byte, bool) {
 	if v.PNG != "" {
 		raw, e := base64.StdEncoding.Strict().DecodeString(v.PNG)
 		if e != nil || len(raw) > 700000 || v.Messages[len(v.Messages)-1].Role != "user" {
-			return nil, false
+			return nil, false, chatTier{}
 		}
 		cfg, e := png.DecodeConfig(bytes.NewReader(raw))
 		if e != nil || cfg.Width > 768 || cfg.Height > 768 {
-			return nil, false
+			return nil, false, chatTier{}
 		}
 		var items []any
 		for i, m := range v.Messages {
@@ -65,12 +74,12 @@ func chatRequest(raw []byte, limit int64) ([]byte, bool) {
 		input = items
 	}
 	b, _ := json.Marshal(map[string]any{"store": false, "max_output_tokens": limit, "input": input})
-	return b, v.Stream
+	return b, v.Stream, tier
 }
 
 // Buffer until the ledger settles. Never emit partial provider output before
 // quota and response checks have completed.
-func writeChat(w http.ResponseWriter, raw []byte, id string, stream bool, in, out int64) {
+func writeChat(w http.ResponseWriter, raw []byte, id, model string, stream bool, in, out int64) {
 	var res struct {
 		Status string
 		Output []struct {
@@ -98,7 +107,7 @@ func writeChat(w http.ResponseWriter, raw []byte, id string, stream bool, in, ou
 	}
 	msg := map[string]string{"role": "assistant", "content": text}
 	usage := map[string]int64{"prompt_tokens": in, "completion_tokens": out, "total_tokens": in + out}
-	result := map[string]any{"id": "chatcmpl-" + id, "created": time.Now().Unix(), "model": alias, "object": "chat.completion", "choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": "stop"}}, "usage": usage}
+	result := map[string]any{"id": "chatcmpl-" + id, "created": time.Now().Unix(), "model": model, "object": "chat.completion", "choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": "stop"}}, "usage": usage}
 	if !stream {
 		json.NewEncoder(w).Encode(result)
 		return

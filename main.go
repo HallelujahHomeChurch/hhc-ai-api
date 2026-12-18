@@ -84,7 +84,19 @@ func configureWithCredential(env func(string) string, l ledger, cred azcore.Toke
 	if shared == "" || strings.TrimSpace(env("AI_AZURE_POLICY")) == "" {
 		return nil, ErrUnavailable
 	}
-	for work, cfg := range plans {
+	chatSlots := make(chan struct{}, 4)
+	_, enabled := plans["webui"]
+	for _, tier := range chatTiers {
+		cfg, exists := plans[tier.Key]
+		if exists != enabled || exists && !tier.matches(cfg) {
+			return nil, ErrUnavailable
+		}
+	}
+	for key, cfg := range plans {
+		work := key
+		if key == "webui_sol" || key == "webui_astra" {
+			work = "webui"
+		}
 		caller := owner[work]
 		token := env("AI_" + caller + "_TOKEN")
 		if caller == "" || !validToken.MatchString(token) || token == shared || token == env("AZURE_CLIENT_ID") || seen[token] != "" && seen[token] != caller || !cfg.OpenAI.valid(work) || !cfg.Azure.valid(work) || (work != "embedding" && cfg.MaxOutput < 1) || cfg.MaxOutput > outputs[work] || (work != "translation" && work != "summary" && cfg.MaxOutput != outputs[work]) {
@@ -106,7 +118,11 @@ func configureWithCredential(env func(string) string, l ledger, cred azcore.Toke
 		if work == "embedding" {
 			send = client.embed
 		}
-		routes[work] = route{cfg, token, send, make(chan struct{}, size)}
+		slots := make(chan struct{}, size)
+		if work == "webui" {
+			slots = chatSlots
+		}
+		routes[key] = route{cfg, token, send, slots}
 	}
 	return &service{routes, l, caps}, nil
 }

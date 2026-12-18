@@ -123,7 +123,14 @@ func (g *accessGate) polling(r *http.Request, v accessSession) bool {
 			case "heartbeat":
 				out = []byte(`["heartbeat",{}]`)
 			case "usage":
-				out = []byte(`["usage",{"model":"hhc-chat"}]`)
+				var data struct{ Model string }
+				if json.Unmarshal(parts[1], &data) != nil {
+					return false
+				}
+				if _, ok := chatModel(data.Model); !ok {
+					return false
+				}
+				out, _ = json.Marshal([]any{event, map[string]string{"model": data.Model}})
 			case "user-join", "join-channels":
 				var data struct{ Auth struct{ Token string } }
 				if json.Unmarshal(parts[1], &data) != nil {

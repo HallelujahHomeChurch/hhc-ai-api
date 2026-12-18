@@ -97,34 +97,49 @@ func (g *accessGate) read(req *http.Request, obj any) bool {
 	return res.StatusCode == 200 && err == nil && len(b) <= 65536 && json.Unmarshal(b, obj) == nil
 }
 func (g *accessGate) profile(ctx context.Context, access string) (string, string) {
+	user, role, _ := g.identity(ctx, access)
+	return user, role
+}
+func (g *accessGate) identity(ctx context.Context, access string) (string, string, displayProfile) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", accountBase+"/me", nil)
 	req.Header.Set("Authorization", "Bearer "+access)
 	var p struct {
-		ID          string
-		Active      bool `json:"is_active"`
-		Permissions []string
+		ID, Nickname, Email string
+		Verified            bool `json:"is_email_verified"`
+		Active              bool `json:"is_active"`
+		Permissions         []string
 	}
 	if !g.read(req, &p) || !p.Active {
-		return "", ""
+		return "", "", displayProfile{}
 	}
 	id, e := uuid.Parse(p.ID)
 	if e != nil || id == uuid.Nil {
-		return "", ""
+		return "", "", displayProfile{}
 	}
 	// Stable synthetic address. Never pass an Account profile or bearer to WebUI.
 	user := id.String() + "@staff.invalid"
+	display := displayProfile{user: user, name: strings.TrimSpace(p.Nickname)}
+	if p.Verified {
+		display.email = strings.TrimSpace(p.Email)
+	}
+	if display.name == "" {
+		display.name = display.email
+	}
+	if display.name == "" {
+		display.name = "HHC 同工"
+	}
 	role := ""
 	for _, v := range p.Permissions {
 		switch v {
 		case "ai:webui:admin":
-			return user, "admin"
+			return user, "admin", display
 		case "ai:webui:use":
 			if !g.initial {
 				role = "user"
 			}
 		}
 	}
-	return user, role
+	return user, role, display
 }
 func (g *accessGate) callback(w http.ResponseWriter, r *http.Request) bool {
 	v := g.session(r, false)
@@ -256,10 +271,12 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, accountBase+"/oauth/authorize?"+args.Encode(), 302)
 		return
 	}
+	var display displayProfile
 	// Static bundles contain no account data. All data and auth endpoints
 	// re-read live permissions, with no stale cache on an outage or role change.
 	if r.Method != "GET" || !strings.HasPrefix(r.URL.Path, "/_app/immutable/") {
-		user, role := g.profile(r.Context(), v.access)
+		user, role, profile := g.identity(r.Context(), v.access)
+		display = profile
 		if role == "" || role != v.role || user != v.user || !g.currentRole(r.Context(), v) {
 			g.session(r, true)
 			denyUI(w)
@@ -279,6 +296,9 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(binding) > 0 && !bound {
 		denyUI(w)
 		return
+	}
+	if bound && r.Method == "GET" && r.URL.Path == "/api/v1/auths/" {
+		r = r.WithContext(context.WithValue(r.Context(), displayKey{}, display))
 	}
 	r.Header.Del("X-Document-Session")
 	// WebUI browser mode asks for an expiry, not a bearer. Only Account

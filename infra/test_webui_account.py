@@ -34,16 +34,93 @@ class TestAdmissionRelease(unittest.TestCase):
             "provisioningState": "Succeeded",
             "runningStatus": "Running",
         }
+        self.p["template"]["containers"][1]["env"] = [
+            {"name": "ENABLE_PERSISTENT_CONFIG", "value": "false"}
+        ]
         self.app = {"id": self.rid, "properties": self.p, "identity": {}}
 
     def plan(self, stage="webui-account", commit="main"):
         return w.preview(self.app, self.rid, stage, commit, self.target)
 
-    def test_only_image_changes_and_rollback_is_exact(self):
+    def test_unhealthy_revision_can_only_be_rollback_source(self):
+        p = {
+            "healthState": "Unhealthy",
+            "trafficWeight": 100,
+            "active": True,
+            "template": {
+                "containers": [
+                    {"name": "inference", "image": w.image("inference", self.target)}
+                ]
+            },
+        }
+        w.serving({"properties": p}, self.target, True, True)
+        with self.assertRaises(ValueError):
+            w.serving({"properties": p}, self.target, True)
+        for key, value in (
+            ("active", False),
+            ("healthState", "None"),
+            ("trafficWeight", 0),
+        ):
+            with patch.dict(p, {key: value}), self.assertRaises(ValueError):
+                w.serving({"properties": p}, self.target, True, True)
+
+    def test_inference_only_chat_changes_and_single_luna_rollback(self):
+        rid = w.resource_id("fixture", "inference")
+        self.app["id"] = rid
+        rev = "hhc-ai-api--fixture"
+        self.p.update(latestReadyRevisionName=rev, latestRevisionName=rev)
+        self.p["configuration"]["ingress"]["targetPort"] = 8080
+        self.p["template"]["scale"]["maxReplicas"] = 2
+        tiers = json.loads(w.Path(w.__file__).with_name("chat_routes.json").read_text())
+        other = {"line": {"fixture": True}}
+        previous = dict(
+            other,
+            webui={
+                "OpenAI": {"Model": "gpt-4.1-mini-2025-04-14"},
+                "Azure": {"Model": "hhc-cms-translation-gpt41mini"},
+            },
+        )
+        container = {
+            "name": "inference",
+            "image": w.image("inference", w.INFERENCE),
+            "env": [
+                {"name": "AI_ROUTES_JSON", "value": json.dumps(previous)},
+                {"name": "fixture", "secretRef": "kept"},
+            ],
+        }
+        self.p["template"]["containers"] = [container]
+
+        def preview(stage="chat-models"):
+            return w.preview(self.app, rid, stage, "main", self.target)[1][
+                "properties"
+            ]["template"]
+
+        with patch.dict(os.environ, ROUTES=json.dumps(tiers)), self.assertRaises(
+            ValueError
+        ):
+            preview()
+        expected = dict(other, **tiers)
+        with patch.dict(os.environ, ROUTES=json.dumps(expected)):
+            candidate = preview()
+            c = candidate["containers"][0]
+            self.assertEqual(c["image"], w.image("inference", self.target))
+            self.assertEqual(c["env"][1], container["env"][1])
+            self.assertEqual(json.loads(c["env"][0]["value"]), expected)
+            self.p["template"] = candidate
+            with self.assertRaises(ValueError):
+                preview()
+            back = preview("chat-rollback")["containers"][0]
+            self.assertEqual(back["image"], container["image"])
+            self.assertEqual(
+                json.loads(back["env"][0]["value"]), dict(other, webui=tiers["webui"])
+            )
+
+    def test_only_image_and_single_model_change_and_rollback_is_exact(self):
         start = deepcopy(self.app)
         digest, body, *_ = self.plan()
         self.assertEqual(self.app, start)
         self.p["template"]["containers"][0]["image"] = w.image("account", self.target)
+        self.p["template"]["containers"][1]["env"].append(w.SINGLE.copy())
         self.assertEqual(body, {"properties": {"template": self.p["template"]}})
         other, undo, *_ = self.plan("webui-rollback")
         self.assertNotEqual(digest, other)

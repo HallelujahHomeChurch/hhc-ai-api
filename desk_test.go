@@ -186,7 +186,7 @@ func TestDocumentImage(t *testing.T) {
 	png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 3, 3)))
 	for _, v := range []any{buf.Bytes(), "https://example.invalid", "not-png"} {
 		raw, _ := json.Marshal(map[string]any{"model": alias, "document_png": v, "messages": []turn{{"user", "describe"}}})
-		body, _ := chatRequest(raw, 4096)
+		body, _, _ := chatRequest(raw, 4096)
 		m, _ := validate(body, "webui", 4096)
 		_, valid := v.([]byte)
 		if (m != nil) != valid {

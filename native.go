@@ -24,8 +24,20 @@ func (g *accessGate) seedChat(ctx context.Context) bool {
 	if token == "" {
 		return false
 	}
-	const grant = `{"id":"hhc-chat","name":"hhc-chat","access_grants":[{"principal_type":"user","principal_id":"*","permission":"read"}]}`
-	req, _ := http.NewRequestWithContext(ctx, "POST", webuiLocal+"/api/v1/models/model/access/update", strings.NewReader(grant))
+	ok := true
+	for _, tier := range chatTiers {
+		if !g.grantChat(ctx, owner, token, tier) {
+			ok = false
+			break
+		}
+	}
+	demoted := g.syncRole(ctx, owner, "user") != ""
+	g.seeded = ok && demoted
+	return g.seeded
+}
+func (g *accessGate) grantChat(ctx context.Context, owner, token string, tier chatTier) bool {
+	grant, _ := json.Marshal(map[string]any{"id": tier.ID, "name": tier.Name, "access_grants": []map[string]string{{"principal_type": "user", "principal_id": "*", "permission": "read"}}})
+	req, _ := http.NewRequestWithContext(ctx, "POST", webuiLocal+"/api/v1/models/model/access/update", bytes.NewReader(grant))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(trustedUser, owner)
@@ -39,13 +51,11 @@ func (g *accessGate) seedChat(ctx context.Context) bool {
 		} `json:"access_grants"`
 	}
 	ok := g.read(req, &result)
-	demoted := g.syncRole(ctx, owner, "user") != ""
-	if !demoted || !ok || result.ID != alias || len(result.Grants) != 1 {
+	if !ok || result.ID != tier.ID || len(result.Grants) != 1 {
 		return false
 	}
 	a := result.Grants[0]
-	g.seeded = a.Type == "user" && a.Principal == "*" && a.Permission == "read"
-	return g.seeded
+	return a.Type == "user" && a.Principal == "*" && a.Permission == "read"
 }
 
 // Restrict native WebUI to a temporary text conversation. In particular,
@@ -57,7 +67,11 @@ func nativeChat(r *http.Request) bool {
 	raw, e := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
 	r.Body.Close()
 	var m map[string]any
-	if e != nil || len(raw) > 1<<20 || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) || json.Unmarshal(raw, &m) != nil || m["model"] != alias {
+	if e != nil || len(raw) > 1<<20 || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) || json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	model, _ := m["model"].(string)
+	if _, ok := chatModel(model); !ok {
 		return false
 	}
 	chat, _ := m["chat_id"].(string)
@@ -90,7 +104,7 @@ func nativeChat(r *http.Request) bool {
 			}
 		}
 	}
-	out := map[string]any{"model": alias, "messages": messages, "params": map[string]string{"function_calling": "legacy"}}
+	out := map[string]any{"model": model, "messages": messages, "params": map[string]string{"function_calling": "legacy"}}
 	for _, key := range []string{"stream", "chat_id", "session_id", "id", "parent_id", "assistant_message_id", "regeneration_message_id"} {
 		if v, ok := m[key]; ok {
 			if v != nil {
@@ -108,14 +122,14 @@ func nativeChat(r *http.Request) bool {
 			return false
 		}
 		id, _ := ids[0].(map[string]any)
-		if id["model_id"] != alias {
+		if id["model_id"] != model {
 			return false
 		}
 		s, _ := id["message_id"].(string)
 		if s == "" {
 			return false
 		}
-		out["message_ids"] = []any{map[string]string{"model_id": alias, "message_id": s}}
+		out["message_ids"] = []any{map[string]string{"model_id": model, "message_id": s}}
 	}
 	if user, ok := m["user_message"].(map[string]any); ok {
 		clean := map[string]any{}

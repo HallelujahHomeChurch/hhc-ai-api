@@ -91,7 +91,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	chat := r.Method == "POST" && r.URL.EscapedPath() == uiBase+"/chat/completions"
 	if models || chat {
 		work = "webui"
-	} else if work == "webui" {
+	} else if strings.HasPrefix(work, "webui") {
 		reject(w, 404)
 		return
 	}
@@ -105,7 +105,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if models {
-		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": []any{map[string]any{"id": alias, "object": "model", "created": 0, "owned_by": "hhc"}}})
+		json.NewEncoder(w).Encode(modelList())
 		return
 	}
 	if chat {
@@ -133,7 +133,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	select {
 	case rt.slots <- struct{}{}:
-		defer func() { <-rt.slots }()
+		defer func(slots chan struct{}) { <-slots }(rt.slots)
 	default:
 		reject(w, 429)
 		return
@@ -160,8 +160,15 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stream := false
+	var tier chatTier
 	if chat {
-		raw, stream = chatRequest(raw, rt.MaxOutput)
+		raw, stream, tier = chatRequest(raw, rt.MaxOutput)
+		selected, exists := s.routes[tier.Key]
+		if !exists || selected.token != rt.token || selected.slots != rt.slots {
+			reject(w, 400)
+			return
+		}
+		rt = selected
 	}
 	m, out := validate(raw, work, rt.MaxOutput)
 	if m == nil {
@@ -269,7 +276,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if chat {
-			writeChat(w, result.Body, id, stream, in, used)
+			writeChat(w, result.Body, id, tier.ID, stream, in, used)
 			return
 		}
 		w.Header().Set("X-AI-Provider", provider)

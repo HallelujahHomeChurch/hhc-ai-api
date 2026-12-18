@@ -1,4 +1,4 @@
-"""Replace only the admission image on the existing private WebUI revision."""
+"""Review one private revision at a time for shared inference and WebUI."""
 
 from copy import deepcopy
 import hashlib
@@ -12,11 +12,18 @@ from bootstrap import API, az, images, require, resource_id, wait
 
 # Immutable baseline of the previous verified private release, also used for rollback.
 BASELINE = {
-    "account": "548c7bcc5a4e72eb1656349b9bc2ad392ae14effe41fd6da99a8276ac0114f75",
+    "account": "d3523c8017e1963182a766f92f81caa9f9cbfe77eeb6a160a8fe18e3c1586338",
     "chat": "e7b26cf32ea8da300350b606927c69861aa91177a99bea4541ef02238370e220",
     "document-worker": "4214b622dfa745e258514c4cee3e1bd355f4e929573c22a9c7a3aaf043b82e1d",
 }
-KINDS = {"account": "api", "chat": "webui", "document-worker": "documents"}
+INFERENCE = "8eeb99f66c66b353118408c8f9d0bd9ec121b553e941522c335e18b89dac5e4b"
+CHAT_STAGES = ("chat-models", "chat-rollback")
+KINDS = {
+    "inference": "api",
+    "account": "api",
+    "chat": "webui",
+    "document-worker": "documents",
+}
 
 
 def image(name, digest):
@@ -24,18 +31,55 @@ def image(name, digest):
     return f"alive.azurecr.io/hhc-ai-{KINDS[name]}@sha256:{digest}"
 
 
-def check(p, current):
+def change_routes(container, stage):
+    (entry,) = [v for v in container["env"] if v["name"] == "AI_ROUTES_JSON"]
+    routes = json.loads(entry["value"])
+    tiers = json.loads(Path(__file__).with_name("chat_routes.json").read_text())
+    require(set(tiers) == {"webui", "webui_sol", "webui_astra"})
+    expected = json.loads(os.environ["ROUTES"])
+    if stage == "chat-models":
+        require(not (set(routes) & {"webui_sol", "webui_astra"}))
+        prior = routes["webui"]
+        require(
+            (prior["OpenAI"]["Model"], prior["Azure"]["Model"])
+            in [
+                ("gpt-4.1-mini-2025-04-14", "hhc-cms-translation-gpt41mini"),
+                ("gpt-6-luna", "hhc-content-ai"),
+            ]
+        )
+        routes.update(tiers)
+        require(routes == expected)
+    else:
+        # Roll back to the compatible single alias on Luna, even after mini is retired.
+        require(stage == "chat-rollback" and routes == expected)
+        require(all(routes[k] == v for k, v in tiers.items()))
+        del routes["webui_sol"], routes["webui_astra"]
+    entry["value"] = json.dumps(routes, sort_keys=True, separators=(",", ":"))
+
+
+def check(p, current, inference=False):
     config = p["configuration"]
     ingress = config["ingress"]
     require(
         config["activeRevisionsMode"] == "Single"
         and ingress["external"] is False
         and ingress["allowInsecure"] is False
-        and ingress["targetPort"] == 8081
+        and ingress["targetPort"] == (8080 if inference else 8081)
         and ingress["traffic"] == [{"latestRevision": True, "weight": 100}]
     )
     template = p["template"]
     require(not template.get("revisionSuffix") and not template.get("initContainers"))
+    if inference:
+        require(
+            template["scale"]["minReplicas"] == 1
+            and template["scale"]["maxReplicas"] == 2
+        )
+        (container,) = template["containers"]
+        require(
+            container["name"] == "inference"
+            and container["image"] == image("inference", current)
+        )
+        return container
     require(template["scale"]["minReplicas"] == template["scale"]["maxReplicas"] == 1)
     containers = template["containers"]
     require(len(containers) == 3)
@@ -48,23 +92,48 @@ def check(p, current):
     return account
 
 
+SINGLE = {"name": "USER_PERMISSIONS_CHAT_MULTIPLE_MODELS", "value": "false"}
+
+
+def select_one(template, stage):
+    (chat,) = [c for c in template["containers"] if c["name"] == "chat"]
+    env = chat["env"]
+    require({"name": "ENABLE_PERSISTENT_CONFIG", "value": "false"} in env)
+    matches = [v for v in env if v["name"] == SINGLE["name"]]
+    if stage == "webui-account":
+        require(not matches)
+        env.append(SINGLE.copy())
+    else:
+        require(stage == "webui-rollback" and matches == [SINGLE])
+        env.remove(SINGLE)
+
+
 def preview(app, rid, stage, commit, published):
-    require(stage in ("webui-account", "webui-rollback"))
+    inference = stage in CHAT_STAGES
+    require(inference or stage in ("webui-account", "webui-rollback"))
     require(app["id"].lower() == rid.lower())
-    old, new = BASELINE["account"], published
+    old, new = (INFERENCE if inference else BASELINE["account"]), published
     require(old != new)
-    if stage == "webui-rollback":
+    if stage in ("webui-rollback", "chat-rollback"):
         old, new = new, old
     p = deepcopy(app["properties"])
     rev = p["latestReadyRevisionName"]
-    require(re.fullmatch(r"hhc-webui--[a-z0-9-]+", rev))
+    require(
+        re.fullmatch(
+            r"hhc-ai-api--[a-z0-9-]+" if inference else r"hhc-webui--[a-z0-9-]+", rev
+        )
+    )
     require(
         p["provisioningState"] == "Succeeded"
         and p["runningStatus"] == "Running"
         and p["latestRevisionName"] == rev
     )
-    account = check(p, old)
-    account["image"] = image("account", new)
+    container = check(p, old, inference)
+    if inference:
+        change_routes(container, stage)
+    else:
+        select_one(p["template"], stage)
+    container["image"] = image(container["name"], new)
     body = {"properties": {"template": p["template"]}}
     data = [rid, stage, commit, rev, old, body, p["configuration"], app["identity"]]
     digest = hashlib.sha256(
@@ -73,14 +142,25 @@ def preview(app, rid, stage, commit, published):
     return digest, body, rev, old, new
 
 
-def serving(revision, digest):
+def serving(revision, digest, inference=False, rollback_source=False):
     p = revision["properties"]
     require(
-        p["healthState"] == "Healthy"
+        (
+            p["healthState"] == "Healthy"
+            or rollback_source
+            and p["healthState"] == "Unhealthy"
+        )
         and p["active"] is True
         and p["trafficWeight"] == 100
     )
     cs = p["template"]["containers"]
+    if inference:
+        require(
+            len(cs) == 1
+            and cs[0]["name"] == "inference"
+            and cs[0]["image"] == image("inference", digest)
+        )
+        return
     require(
         len(cs) == 3
         and {c["name"]: c["image"] for c in cs}
@@ -116,29 +196,51 @@ def main():
     require(az("account", "show")["id"] == sub)
     require(Path("receipt/revision").read_text().strip() == commit)
     published = images(Path("receipt/images").read_text().splitlines())["api"]
-    rid = resource_id(sub, "webui")
+    inference = stage in CHAT_STAGES
+    rid = resource_id(sub, "inference" if inference else "webui")
     url = "https://management.azure.com" + rid
     suffix = "?api-version=" + API
 
     def read(path=""):
         return az("rest", "--method", "get", "--url", url + path + suffix)
 
-    def verify_revision(rev, digest):
-        require(re.fullmatch(r"hhc-webui--[a-z0-9-]+", rev))
-        serving(read("/revisions/" + rev), digest)
+    def verify_revision(rev, digest, rollback_source=False):
+        require(
+            re.fullmatch(
+                r"hhc-ai-api--[a-z0-9-]+" if inference else r"hhc-webui--[a-z0-9-]+",
+                rev,
+            )
+        )
+        serving(read("/revisions/" + rev), digest, inference, rollback_source)
 
     app = read()
     p = app["properties"]
     if p["latestRevisionName"] != p["latestReadyRevisionName"]:
         # Single revision mode can retain the previous revision after a failed update.
         # Never write over a pending rollout. Prove the original still serves.
-        check(p, published)
-        verify_revision(p["latestReadyRevisionName"], BASELINE["account"])
+        check(p, published, inference)
+        verify_revision(
+            p["latestReadyRevisionName"],
+            INFERENCE if inference else BASELINE["account"],
+        )
         print("Original revision healthy at 100%, no update applied", flush=True)
         raise ValueError("pending or unsuccessful candidate")
     digest, body, rev, old, new = preview(app, rid, stage, commit, published)
-    verify_revision(rev, old)
-    print("Account image only", rev, old, "->", new, flush=True)
+    # Retain the exact active image and traffic checks even when reverting
+    # a revision that became unhealthy after it took traffic.
+    verify_revision(rev, old, stage in ("chat-rollback", "webui-rollback"))
+    print(
+        (
+            "Inference image and chat routes"
+            if inference
+            else "Account image and single-model setting"
+        ),
+        rev,
+        old,
+        "->",
+        new,
+        flush=True,
+    )
     print("Preview SHA256", digest, flush=True)
     if not env["REVIEWED"]:
         return
@@ -155,7 +257,7 @@ def main():
             or p["provisioningState"] != "Succeeded"
         ):
             return False
-        check(p, new)
+        check(p, new, inference)
         require(p["template"] == body["properties"]["template"])
         require(
             current["identity"] == app["identity"]
@@ -167,7 +269,11 @@ def main():
             verify_revision(latest, new)
         except ValueError:
             return False
-        print("Verified private WebUI", latest, new)
+        print(
+            "Verified private inference" if inference else "Verified private WebUI",
+            latest,
+            new,
+        )
         return True
 
     try:
