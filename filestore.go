@@ -105,7 +105,7 @@ func (d *desk) aead(user string) cipher.AEAD {
 	a, _ := cipher.NewGCMWithRandomNonce(block)
 	return a
 }
-func (d *desk) save(ctx context.Context, user, kind string, data []byte) (object, error) {
+func (d *desk) save(ctx context.Context, user, kind string, data []byte, active func() bool) (object, error) {
 	id := opaque() + "." + kind
 	if !objectID.MatchString(id) || len(data) == 0 || len(data) > maxFile || d.scan(ctx, data) != nil {
 		return object{}, ErrUnavailable
@@ -117,6 +117,9 @@ func (d *desk) save(ctx context.Context, user, kind string, data []byte) (object
 		return object{}, ErrUnavailable
 	}
 	encrypted := d.aead(user).Seal(nil, nil, data, []byte(id))
+	if !active() {
+		return object{}, ErrUnavailable
+	}
 	return object{id, time.Now().UTC()}, d.store.put(ctx, d.prefix(user)+id, encrypted)
 }
 func (d *desk) load(ctx context.Context, user, id string) ([]byte, error) {
@@ -128,7 +131,7 @@ func (d *desk) load(ctx context.Context, user, id string) ([]byte, error) {
 		return nil, e
 	}
 	plain, e := d.aead(user).Open(nil, nil, raw, []byte(id))
-	if e != nil || len(plain) > maxFile {
+	if e != nil || len(plain) > maxFile || d.scan(ctx, plain) != nil {
 		return nil, ErrUnavailable
 	}
 	return plain, nil
@@ -149,8 +152,36 @@ func storage() (fileStore, []byte, error) {
 	return blobStore{client}, secret, e
 }
 
+// Check the daemon's loaded daily database, not just its on-disk files.
+func freshSignatures(version string, now time.Time) bool {
+	parts := strings.Split(strings.TrimSuffix(version, "\x00"), "/")
+	if len(parts) != 3 || !strings.HasPrefix(parts[0], "ClamAV ") || !strings.HasSuffix(version, "\x00") {
+		return false
+	}
+	at, err := time.Parse(time.ANSIC, parts[2])
+	return err == nil && !at.After(now) && now.Sub(at) < 72*time.Hour
+}
+func scannerReady(ctx context.Context) bool {
+	conn, e := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:3310")
+	if e != nil {
+		return false
+	}
+	defer conn.Close()
+	if conn.SetDeadline(time.Now().Add(3*time.Second)) != nil {
+		return false
+	}
+	if _, e = io.WriteString(conn, "zVERSION\x00"); e != nil {
+		return false
+	}
+	data, e := io.ReadAll(io.LimitReader(conn, 180))
+	return e == nil && freshSignatures(string(data), time.Now())
+}
+
 // Only clamd's exact clean result admits bytes. Never record verdict strings.
 func scanFile(ctx context.Context, data []byte) error {
+	if !scannerReady(ctx) {
+		return ErrUnavailable
+	}
 	conn, e := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:3310")
 	if e != nil {
 		return e

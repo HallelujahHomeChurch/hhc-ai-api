@@ -41,18 +41,27 @@ button.primary{background:#146457;color:white;font-weight:600}fieldset{min-width
 <script nonce="__NONCE__">
 'use strict'
 const el=id=>document.getElementById(id),names=new Map(),chosen=new Set()
-let historyItems=[],busy=false
+let historyItems=[],busy=false,expired=false,epoch=0
+const session=new AbortController()
+function expire(){
+ expired=true;session.abort();historyItems=[];names.clear();chosen.clear()
+ el('thread').replaceChildren();el('files').replaceChildren();el('question').value='';el('input').value=''
+ el('controls').disabled=true;el('controls').hidden=true;document.body.style.visibility='visible'
+ el('status').textContent='登入已過期或權限已變更，請重新登入。'
+}
 const call=async(op,value={},kind='')=>{
- const result=await fetch('/hhc/files/'+op,{method:'POST',headers:{'X-Document-Session':'__TAB__','X-Document-Type':kind,'Content-Type':kind?'application/octet-stream':'application/json'},body:kind?value:JSON.stringify(value),redirect:'error'})
- if(result.status===403){el('thread').replaceChildren();el('files').replaceChildren();historyItems=[];chosen.clear();throw Error('登入已過期或權限已變更，請重新登入。')}
+ const result=await fetch('/hhc/files/'+op,{method:'POST',headers:{'X-Document-Session':'__TAB__','X-Document-Type':kind,'Content-Type':kind?'application/octet-stream':'application/json'},body:kind?value:JSON.stringify(value),redirect:'error',signal:session.signal})
+ if(result.status===403||expired){expire();throw Error('登入已過期或權限已變更，請重新登入。')}
  if(!result.ok)throw Error(result.status===429?'處理中，請稍後再試。':'無法完成。請檢查檔案格式、容量及有效期限，或稍後再試。')
- return op==='download'?result.blob():result.json()
+ const data=await (op==='download'?result.blob():result.json())
+ if(expired)throw Error('登入已過期，請重新登入。')
+ return data
 }
 async function run(task,msg){
- if(busy)return
+ if(busy||expired)return
  busy=true;el('controls').disabled=true;el('status').textContent=msg
  try{el('status').textContent=await task()||''}catch(e){el('status').textContent=e.message}
- finally{busy=false;el('controls').disabled=false}
+ finally{busy=false;if(expired)expire();else el('controls').disabled=false}
 }
 const ext=id=>id.split('.')[1]
 function label(id){return names.get(id)||'文件 '+id.slice(0,6)+'.'+ext(id)}
@@ -114,6 +123,16 @@ el('send').onclick=()=>run(async()=>{
  if(format&&!a.file)return '回答已完成，但新版未能儲存。請檢查格式或剩餘空間。'
 },'正在處理，請勿重複送出…')
 el('reset').onclick=()=>{chosen.clear();el('question').value='';el('thread').replaceChildren();historyItems=[];run(refresh,'整理中…')}
+async function verify(){
+ if(expired)return
+ const current=++epoch
+ if(document.hidden){document.body.style.visibility='hidden';return}
+ try{await call('check');if(current===epoch&&!expired)document.body.style.visibility='visible'}
+ catch{expire()}
+}
+document.addEventListener('visibilitychange',verify)
+window.addEventListener('pagehide',()=>{document.body.style.visibility='hidden'})
+setInterval(()=>{if(!document.hidden)verify()},30000)
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
 run(refresh,'讀取檔案中…')
 </script></body></html>

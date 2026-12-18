@@ -37,12 +37,21 @@ func testDesk(t *testing.T) (*accessGate, *bool) {
 	active := true
 	const id = "11111111-1111-4111-8111-111111111111"
 	user := id + "@staff.invalid"
+	const otherID = "22222222-2222-4222-8222-222222222222"
 	transport := localIAM(func(r *http.Request) (*http.Response, error) {
 		var data string
 		switch r.URL.String() {
 		case accountBase + "/me":
+			if r.Header.Get("Authorization") == "Bearer second" {
+				data = fmt.Sprintf(`{"id":"%s","is_active":true,"permissions":["ai:webui:admin"]}`, otherID)
+				break
+			}
 			data = fmt.Sprintf(`{"id":"%s","is_active":%t,"permissions":["ai:webui:use"]}`, id, active)
 		case webuiLocal + "/api/v1/auths/":
+			if r.Header.Get("Authorization") == "Bearer admin" {
+				data = fmt.Sprintf(`{"email":"%s@staff.invalid","role":"admin"}`, otherID)
+				break
+			}
 			data = fmt.Sprintf(`{"email":"%s","role":"user"}`, user)
 		case "http://127.0.0.1:8084/convert":
 			if r.Header.Get("Authorization") != "" {
@@ -75,6 +84,7 @@ func testDesk(t *testing.T) (*accessGate, *bool) {
 	client := &http.Client{Transport: transport}
 	d := &desk{master: []byte(opaque()), store: memoryDocs{}, slots: make(chan struct{}, 2), scan: func(context.Context, []byte) error { return nil }, client: client, ai: "https://ai.invalid", token: "fixture"}
 	g := &accessGate{origin: "https://hhc-webui.fixture.ts.net", client: client, desk: d, sessions: map[string]accessSession{"session": {expiry: time.Now().Add(time.Minute), access: "account", localToken: "local", user: user, role: "user"}}}
+	g.sessions["other"] = accessSession{expiry: time.Now().Add(time.Minute), access: "second", localToken: "admin", user: otherID + "@staff.invalid", role: "admin"}
 	return g, &active
 }
 func TestDeskAdmissionAndVersioning(t *testing.T) {
@@ -143,7 +153,7 @@ func TestDeskIsolationAndQuota(t *testing.T) {
 	g, _ := testDesk(t)
 	d := g.desk
 	ctx := t.Context()
-	f, e := d.save(ctx, "user", "txt", []byte("hello"))
+	f, e := d.save(ctx, "user", "txt", []byte("hello"), func() bool { return true })
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -156,11 +166,11 @@ func TestDeskIsolationAndQuota(t *testing.T) {
 		t.Fatal("bad ID")
 	}
 	for i := 1; i < maxFiles; i++ {
-		if _, e = d.save(ctx, "user", "txt", []byte("hello")); e != nil {
+		if _, e = d.save(ctx, "user", "txt", []byte("hello"), func() bool { return true }); e != nil {
 			t.Fatal(e)
 		}
 	}
-	if _, e = d.save(ctx, "user", "txt", []byte("hello")); e == nil {
+	if _, e = d.save(ctx, "user", "txt", []byte("hello"), func() bool { return true }); e == nil {
 		t.Fatal("quota")
 	}
 	for _, c := range []command{{Question: "hi", Format: "shell"}, {Question: "hi", History: []turn{{"system", "hi"}, {"user", "hi"}}}, {Question: "hi", IDs: []string{f.ID, f.ID}}} {
@@ -193,5 +203,86 @@ func TestScanProtocol(t *testing.T) {
 		if (e == nil) != (v == "stream: OK\x00") || out.String() != "zINSTREAM\x00\x00\x00\x00\x07fixture\x00\x00\x00\x00" {
 			t.Fatal("scan protocol")
 		}
+	}
+}
+
+type revokeReader struct {
+	io.Reader
+	active *bool
+}
+
+func (r revokeReader) Read(b []byte) (int, error) { *r.active = false; return r.Reader.Read(b) }
+
+func TestDeskTwoAccountsAndRevocation(t *testing.T) {
+	g, active := testDesk(t)
+	send := func(session, op, tab string, body io.Reader, code int) string {
+		req := httptest.NewRequest("POST", deskPath+"/"+op, body)
+		req.Host = strings.TrimPrefix(g.origin, "https://")
+		req.Header.Set("Origin", g.origin)
+		req.AddCookie(&http.Cookie{Name: sid, Value: session})
+		sum := sha256.Sum256([]byte("desk:" + tab))
+		req.Header.Set("X-Document-Session", hex.EncodeToString(sum[:]))
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, req)
+		if w.Code != code {
+			t.Fatalf("%s %s got %d want %d", session, op, w.Code, code)
+		}
+		return w.Body.String()
+	}
+	for owner, peer := range map[string]string{"other": "session", "session": "other"} {
+		user := g.sessions[owner].user
+		obj, e := g.desk.save(t.Context(), user, "txt", []byte("fixture document"), func() bool { return true })
+		if e != nil {
+			t.Fatal(e)
+		}
+		b := fmt.Sprintf(`{"ids":[%q],"question":"compare"}`, obj.ID)
+		send(peer, "check", owner, nil, 403)
+		if strings.Contains(send(peer, "list", peer, strings.NewReader("{}"), 200), obj.ID) {
+			t.Fatal("cross-account listing")
+		}
+		for _, op := range []string{"ask", "download", "delete"} {
+			code := 422
+			if op == "delete" {
+				code = 200
+			}
+			send(peer, op, peer, strings.NewReader(b), code)
+		}
+		send(owner, "download", owner, strings.NewReader(b), 200)
+		if owner == "session" {
+			send(owner, "delete", owner, revokeReader{strings.NewReader(b), active}, 403)
+			*active = true
+			send(owner, "download", owner, strings.NewReader(b), 200)
+		}
+	}
+	count := len(g.desk.store.(memoryDocs))
+	g.desk.scan = func(context.Context, []byte) error { *active = false; return nil }
+	if _, e := g.desk.save(t.Context(), "user", "txt", []byte("test"), func() bool { return *active }); e == nil || len(g.desk.store.(memoryDocs)) != count {
+		t.Fatal("revoked during scan")
+	}
+}
+
+func TestSignatureFreshnessAndOutage(t *testing.T) {
+	now := time.Now().UTC()
+	for _, days := range []int{-1, 0, 1, 2, 3, 6} {
+		v := "ClamAV 1.5/123/" + now.AddDate(0, 0, -days).Format(time.ANSIC) + "\x00"
+		if freshSignatures(v, now) != (days >= 0 && days < 3) {
+			t.Fatal("database age", days)
+		}
+	}
+	if freshSignatures("unavailable", now) {
+		t.Fatal("unknown age")
+	}
+	g, _ := testDesk(t)
+	f, e := g.desk.save(t.Context(), "u", "txt", []byte("fixture document"), func() bool { return true })
+	if e != nil {
+		t.Fatal(e)
+	}
+	g.desk.scan = func(context.Context, []byte) error { return ErrUnavailable }
+	g.desk.client = &http.Client{Transport: localIAM(func(*http.Request) (*http.Response, error) {
+		t.Fatal("converter or model received data during outage")
+		return nil, nil
+	})}
+	if _, e = g.desk.ask(t.Context(), "u", command{IDs: []string{f.ID}, Question: "compare"}, func() bool { return true }); e == nil {
+		t.Fatal("scanner outage")
 	}
 }

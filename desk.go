@@ -156,7 +156,7 @@ func (d *desk) ask(ctx context.Context, user string, c command, active func() bo
 		if kind == "chart" {
 			kind = "xlsx"
 		}
-		obj, e := d.save(ctx, user, kind, j.Data)
+		obj, e := d.save(ctx, user, kind, j.Data, active)
 		if e == nil {
 			a.File = &obj
 		}
@@ -188,6 +188,11 @@ func (g *accessGate) documents(w http.ResponseWriter, r *http.Request, v accessS
 		denyUI(w)
 		return
 	}
+	if r.URL.Path == deskPath+"/check" {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, "{}")
+		return
+	}
 	select {
 	case d.slots <- struct{}{}:
 		defer func() { <-d.slots }()
@@ -207,7 +212,13 @@ func (g *accessGate) documents(w http.ResponseWriter, r *http.Request, v accessS
 	op := strings.TrimPrefix(r.URL.Path, deskPath+"/")
 	var result any
 	w.Header().Set("Content-Type", "application/json")
-	fail := func() { http.Error(w, "Document unavailable", 422) }
+	fail := func() {
+		if !active() {
+			denyUI(w)
+			return
+		}
+		http.Error(w, "Document unavailable", 422)
+	}
 	if op == "upload" {
 		kind := r.Header.Get("X-Document-Type")
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxFile))
@@ -219,7 +230,7 @@ func (g *accessGate) documents(w http.ResponseWriter, r *http.Request, v accessS
 			fail()
 			return
 		}
-		result, e = d.save(ctx, v.user, kind, raw)
+		result, e = d.save(ctx, v.user, kind, raw, active)
 	} else {
 		var c command
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 180000))
@@ -239,6 +250,10 @@ func (g *accessGate) documents(w http.ResponseWriter, r *http.Request, v accessS
 			}
 			id := c.IDs[0]
 			if op == "delete" {
+				if !active() {
+					denyUI(w)
+					return
+				}
 				e = d.store.remove(ctx, d.prefix(v.user)+id)
 				result = struct{}{}
 			} else {
@@ -257,8 +272,12 @@ func (g *accessGate) documents(w http.ResponseWriter, r *http.Request, v accessS
 			return
 		}
 	}
-	if e != nil || !active() {
-		fail()
+	if !active() {
+		denyUI(w)
+		return
+	}
+	if e != nil {
+		http.Error(w, "Document unavailable", 422)
 		return
 	}
 	json.NewEncoder(w).Encode(result)
