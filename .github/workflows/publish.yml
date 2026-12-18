@@ -64,6 +64,8 @@ jobs:
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           az keyvault secret show --vault-name alive-vault --name hhc-ai-acr-publish --query value -o tsv --only-show-errors |
             docker login alive.azurecr.io --username hhc-ai-publish --password-stdin
+          mkdir receipt
+          cp release/{main.json,webui.json,revision} receipt/
           for name in hhc-ai-api hhc-ai-documents hhc-ai-webui; do
             repo="alive.azurecr.io/$name"
             tag="$repo:main-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -74,4 +76,11 @@ jobs:
             digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" | grep -E "^$repo@sha256:[0-9a-f]{64}$")
             test "$(echo "$digest" | wc -l)" -eq 1
             echo "$digest" >> "$GITHUB_STEP_SUMMARY"
+            echo "$digest" >> receipt/images
           done
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ai-receipt-${{ github.sha }}-${{ github.run_attempt }}
+          path: receipt/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,87 @@
+name: Bootstrap private AI
+on:
+  workflow_dispatch:
+    inputs:
+      publication:
+        description: Successful image publication run for this main commit
+        type: string
+        required: true
+      stage:
+        type: choice
+        options: [migrate, inference, webui]
+        required: true
+      migration_execution:
+        description: Exact verified execution name from the migration stage, required for inference
+        type: string
+        required: false
+      reviewed:
+        type: string
+        description: Leave empty for preview. To create, copy the exact reviewed preview digest.
+        required: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ai-bootstrap
+  cancel-in-progress: false
+jobs:
+  bootstrap:
+    if: github.repository_id == '1500814871' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: ai-bootstrap
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.publication }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[1-9][0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -er --arg sha "$GITHUB_SHA" '
+            select(.path == ".github/workflows/publish.yml" and .head_branch == "main" and
+            .head_sha == $sha and .event == "workflow_dispatch" and .conclusion == "success" and
+            .head_repository.id == 1500814871) | .run_attempt')
+          echo "name=ai-receipt-$GITHUB_SHA-$attempt" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.publication }}
+          name: ${{ steps.source.outputs.name }}
+          path: receipt
+      - run: |
+          test "$(cat receipt/revision)" = "$GITHUB_SHA"
+          python3 infra/check.py receipt/main.json receipt/webui.json
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        if: inputs.stage == 'inference'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Reject invalid tariffs and routes before preview
+        if: inputs.stage == 'inference'
+        env:
+          BOOTSTRAP_ROUTES: ${{ vars.AI_ROUTES_JSON }}
+        run: go mod verify && go test -count=1 -run '^TestBootstrapRoutes$' .
+      - uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43
+        with:
+          client-id: ${{ vars.AZURE_DEPLOY_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Review or create a single new private workload
+        env:
+          STAGE: ${{ inputs.stage }}
+          REVIEWED: ${{ inputs.reviewed }}
+          MIGRATION_EXECUTION: ${{ inputs.migration_execution }}
+          WEBUI_PINS: ${{ vars.AI_WEBUI_VERSION_PINS }}
+          PINS: ${{ vars.AI_VERSION_PINS }}
+          ROUTES: ${{ vars.AI_ROUTES_JSON }}
+          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: python3 infra/bootstrap.py

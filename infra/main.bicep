@@ -55,7 +55,7 @@ var bindings = [
 ]
 var secretEnv = [for binding in bindings: { name: binding.env, secretRef: binding.id }]
 
-resource migrate 'Microsoft.App/jobs@2025-07-01' = {
+resource migrate 'Microsoft.App/jobs@2025-07-01' = if (!activate) {
   name: 'hhc-ai-api-migrate'
   location: resourceGroup().location
   identity: {

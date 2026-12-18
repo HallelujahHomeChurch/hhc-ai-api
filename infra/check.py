@@ -35,6 +35,7 @@ assert set(bindings)=={"AI_DATABASE_URL","AI_OPENAI_API_KEY","AI_OPENAI_PROXY_UR
 assert "hhc-line-harness-openai-key/" in bindings["AI_OPENAI_API_KEY"]
 assert "hhc-line-harness-openai-proxy/" in bindings["AI_OPENAI_PROXY_URL"]
 assert all("parameters('versions')" in b for b in bindings.values())
+assert main["resources"]["migrate"]["condition"]=="[not(parameters('activate'))]"
 job=main["resources"]["migrate"]["properties"]
 assert job["configuration"]["triggerType"]=="Manual"
 assert len(job["configuration"]["secrets"])==1 and "migrate-database-url/" in job["configuration"]["secrets"][0]["keyVaultUrl"]

@@ -38,6 +38,7 @@ jobs:
             "$HOME/.azure/bin/bicep" build "infra/$template.bicep" --outfile "$RUNNER_TEMP/$template.json"
           done
           python3 infra/check.py "$RUNNER_TEMP/main.json" "$RUNNER_TEMP/webui.json"
+          python3 -B infra/test_bootstrap.py
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod

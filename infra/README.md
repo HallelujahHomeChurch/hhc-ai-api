@@ -22,3 +22,14 @@
 ## 發行
 
 main 通過驗證後產出綁定提交的三個已掃描映像與編譯範本。先設定受保護的 ai-publication 環境及專屬 OIDC，限 main，僅允許讀取專用發布憑證。ACR scope map 只授予 hhc-ai-api、hhc-ai-documents、hhc-ai-webui 的內容讀寫，不授予刪除或共用登錄庫 AcrPush。憑證由管理者產生並保存在 Key Vault 的 hhc-ai-acr-publish，僅經標準輸入交給本次工作專用的 Docker 設定，工作結束立即清除。以該次成功 run ID 執行 Publish verified AI images。檢查 revision、SHA256SUMS、拉回的映像及 digest。此工作不建立部署身分、不授予 Azure 權限，也不自動修改正式 App。另須具備審查過的正式部署工作、參數、私網健康檢查與回復證據才可開通。禁止使用臨時本機部署替代。
+
+### 首次建立私有工作負載
+
+Bootstrap private AI 僅限首次建立。先驗證資料庫、網路、私有 DNS、映像、祕密版本和各身分的授權，再啟用僅允許 main 的 ai-bootstrap 環境。部署用 OIDC 與發布、執行身分分開。只授權 AI 資源群組必要的部署和工作負載操作、三個指定身分的指派及既有受控環境的加入。禁止使用發行者憑證部署。環境變數 AZURE_DEPLOY_CLIENT_ID、AZURE_TENANT_ID 和 AZURE_SUBSCRIPTION_ID 指向同一核准目標。
+
+AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。AI_WEBUI_VERSION_PINS 使用 webui.bicep 的 versions 欄位，另加 document。chat 要和主範本的 webui 相同。AI_ROUTES_JSON 只放經核對的模型及費率。禁止放入任何祕密值。流程會用 Go 實際設定解析器配合合成憑證檢查路由，無法驗證供應商餘額或實際單價。
+
+1. 指定當前 main 成功發布的 run ID。流程會檢查該次發行的提交、三個 ACR 摘要與已編譯範本。舊版缺少發行紀錄時需重新驗證與發布。
+2. 各階段先讓 reviewed 留空。比對發行摘要、私網入口、核准參數、必要授權和唯一新增的資源。再以同一組輸入及該次預演的 SHA-256 執行。重新預演的結果須完全相同。任何失敗都先查實際狀態，已建立的資源不得用此流程覆寫或重跑。
+3. migrate 只建立並執行一個手動工作。記下經驗證的執行名稱，查核結構及資料庫權限。inference 須帶入該名稱，流程比對唯一執行的映像、命令、受控身分及資料庫參照。完成後另驗私網健康及錯誤授權拒絕。
+4. webui 僅開放 bootstrap。先核對 OAuth 回呼、文件金鑰及容器隔離。驗證新修訂健康之後再依前述步驟驗收首次同工登入、撤權及各來源功能。此流程不開通公網、不切換消費者、不變更既有版本。後續換版或復原另走經審查的發行流程。
