@@ -18,16 +18,18 @@ def restrict():
     # Linux libseccomp. Refuse to start a conversion without the filter.
     lib = ctypes.CDLL("libseccomp.so.2")
     lib.seccomp_init.restype = ctypes.c_void_p
-    ctx = ctypes.c_void_p(lib.seccomp_init(0x7fff0000))
+    # Deny by default (EPERM). The worker only needs anonymous memory,
+    # inherited stdin/stdout and runtime bookkeeping. In particular it may
+    # not open /proc, issue network calls or start subprocesses.
+    ctx = ctypes.c_void_p(lib.seccomp_init(0x00050001))
     if not ctx.value:
         raise RuntimeError()
-    for name in ("socket", "socketpair", "connect", "execve", "execveat", "clone",
-                 "clone3", "fork", "vfork", "ptrace", "process_vm_readv",
-                 "process_vm_writev", "io_uring_setup", "mount", "unshare"):
+    for name in ("read", "write", "close", "lseek", "fstat", "brk", "mmap",
+                 "munmap", "mremap", "madvise", "futex", "getrandom",
+                 "clock_gettime", "getpid", "gettid", "rt_sigaction",
+                 "rt_sigprocmask", "rt_sigreturn", "exit", "exit_group"):
         nr = lib.seccomp_syscall_resolve_name(name.encode())
-        if nr < 0 and name in ("fork", "vfork"):
-            continue
-        if nr < 0 or lib.seccomp_rule_add(ctx, 0x00050001, nr, 0):
+        if nr < 0 or lib.seccomp_rule_add(ctx, 0x7fff0000, nr, 0):
             raise RuntimeError()
     if lib.seccomp_load(ctx):
         raise RuntimeError()
@@ -44,7 +46,8 @@ def office(raw, kind):
             "xlsx": "xl/workbook.xml"}[kind]
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         names = z.namelist()
-        check(root in names and len(names) == len(set(names)) <= 768)
+        check(root in names and len(names) == len(set(n.casefold() for n in names)) <= 768)
+        check(all(not f.flag_bits & 1 for f in z.infolist()))
         check(sum(f.file_size for f in z.infolist()) <= 32 << 20)
         for name in names:
             key = name.lower()
@@ -56,7 +59,11 @@ def office(raw, kind):
                 check(b"macroenabled" not in data.lower())
                 tree = ElementTree.fromstring(data, forbid_dtd=True)
                 if key.endswith(".rels"):
-                    check(all(r.get("TargetMode", "Internal") == "Internal" for r in tree))
+                    for rel in tree:
+                        check(rel.get("TargetMode", "Internal") == "Internal")
+                        target = rel.get("Target", "").strip()
+                        check(target and ":" not in target and not target.startswith("//")
+                              and "\\" not in target)
 
 
 def table(rows):
@@ -132,14 +139,14 @@ def extract(raw, kind):
     return {"text": text}
 
 
-def render(text, kind):
-    check(0 < len(text.strip()) and len(text.encode()) <= 100000)
+def render(text, kind, templates=None):
+    check(0 < len(text.strip()) and len(text.encode()) <= 100000 and "\0" not in text)
     out = io.BytesIO()
     if kind == "txt":
         out.write(text.encode())
     elif kind == "docx":
         from docx import Document
-        doc = Document()
+        doc = templates[kind] if templates else Document()
         for line in text.splitlines():
             if line.startswith("# "):
                 doc.add_heading(line[2:], level=1)
@@ -148,7 +155,7 @@ def render(text, kind):
         doc.save(out)
     elif kind == "pptx":
         from pptx import Presentation
-        deck = Presentation()
+        deck = templates[kind] if templates else Presentation()
         pages = text.strip().split("\n---\n")
         check(len(pages) <= 32)
         for page in pages:
@@ -170,7 +177,8 @@ def render(text, kind):
                 check(len(val) < 32000)
                 try:
                     num = float(val)
-                    if i == 0 or not math.isfinite(num) or val.startswith("0") and not val.startswith("0."):
+                    leading_zero = len(val) > 1 and val.startswith("0") and not val.startswith("0.")
+                    if i == 0 or not math.isfinite(num) or leading_zero:
                         raise ValueError()
                     sheet.write_number(i, j, num)
                 except ValueError:
@@ -189,9 +197,34 @@ def render(text, kind):
     return {"data": base64.b64encode(out.getvalue()).decode()}
 
 
+def preload():
+    # Finish lazy imports and read only the bundled templates before
+    # installing seccomp. No untrusted bytes are read until it is active.
+    import encodings.utf_8_sig
+    import encodings.cp437
+    import encodings.utf_16
+    import encodings.big5
+    import encodings.cp950
+    import encodings.gb18030
+    import encodings.utf_16_be
+    import encodings.utf_16_le
+    import encodings.latin_1
+    import encodings.cp1252
+    import xlsxwriter
+    import openpyxl
+    import pypdf.filters
+    from defusedxml import ElementTree
+    from docx import Document
+    from pptx import Presentation
+    from PIL import Image, ImageOps, JpegImagePlugin, PngImagePlugin
+    Image.preinit()
+    return {"docx": Document(), "pptx": Presentation()}
+
+
 if __name__ == "__main__":
+    templates = preload()
     restrict()
     job = json.load(sys.stdin.buffer)
     answer = (extract(base64.b64decode(job["data"], validate=True), job["kind"])
-              if "data" in job else render(job["text"], job["kind"]))
+              if "data" in job else render(job["text"], job["kind"], templates))
     print(json.dumps(answer, ensure_ascii=False))

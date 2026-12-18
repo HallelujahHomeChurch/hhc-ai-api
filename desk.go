@@ -3,9 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,9 +12,6 @@ import (
 	"unicode/utf8"
 )
 
-//go:embed desk.html
-var deskHTML string
-
 const deskPath = "/hhc/files"
 
 type desk struct {
@@ -25,7 +19,6 @@ type desk struct {
 	store     fileStore
 	writes    sync.Mutex
 	slots     chan struct{}
-	scan      func(context.Context, []byte) error
 	client    *http.Client
 	ai, token string
 }
@@ -76,7 +69,21 @@ func (d *desk) post(ctx context.Context, url string, in, out any) error {
 func (d *desk) convert(ctx context.Context, j job) (job, error) {
 	var out job
 	e := d.post(ctx, "http://127.0.0.1:8084/convert", j, &out)
-	return out, e
+	if e != nil {
+		return job{}, e
+	}
+	if len(j.Data) != 0 {
+		// Never retain an upload if parsing failed or returned no content.
+		image := j.Kind == "png" || j.Kind == "jpg" || j.Kind == "jpeg"
+		if len(out.Data) != 0 || len(out.Text) > 120000 ||
+			(image && (out.Image == "" || out.Text != "")) ||
+			(!image && (out.Image != "" || strings.TrimSpace(out.Text) == "")) {
+			return job{}, ErrUnavailable
+		}
+	} else if len(out.Data) == 0 || len(out.Data) > maxFile || out.Text != "" || out.Image != "" {
+		return job{}, ErrUnavailable
+	}
+	return out, nil
 }
 func extension(id string) string { _, ext, _ := strings.Cut(id, "."); return ext }
 
@@ -119,7 +126,7 @@ func (d *desk) ask(ctx context.Context, user string, c command, active func() bo
 			return answer{}, ErrUnavailable
 		}
 		j, e := d.convert(ctx, job{Kind: extension(id), Data: data})
-		if e != nil || len(j.Text) > 120000 || j.Image != "" && image != "" {
+		if e != nil || j.Image != "" && image != "" {
 			return answer{}, ErrUnavailable
 		}
 		if j.Image != "" {
@@ -169,22 +176,9 @@ func (g *accessGate) documents(w http.ResponseWriter, r *http.Request, v accessS
 		denyUI(w)
 		return
 	}
-	cookie, e := r.Cookie(sid)
-	if e != nil {
-		denyUI(w)
-		return
-	}
-	digest := sha256.Sum256([]byte("desk:" + cookie.Value))
-	tab := hex.EncodeToString(digest[:])
+	tab := tabID(r)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.URL.Path == deskPath && r.Method == "GET" {
-		nonce := opaque()
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-		io.WriteString(w, strings.NewReplacer("__NONCE__", nonce, "__TAB__", tab).Replace(deskHTML))
-		return
-	}
-	if r.Method != "POST" || r.Header.Get("Origin") != g.origin || r.Header.Get("X-Document-Session") != tab || r.Header.Get("Content-Encoding") != "" {
+	if tab == "" || r.Method != "POST" || r.Header.Get("Origin") != g.origin || r.Header.Get("X-Document-Session") != tab || r.Header.Get("Content-Encoding") != "" {
 		denyUI(w)
 		return
 	}
@@ -211,6 +205,7 @@ func (g *accessGate) documents(w http.ResponseWriter, r *http.Request, v accessS
 	}
 	op := strings.TrimPrefix(r.URL.Path, deskPath+"/")
 	var result any
+	var e error
 	w.Header().Set("Content-Type", "application/json")
 	fail := func() {
 		if !active() {
@@ -222,7 +217,7 @@ func (g *accessGate) documents(w http.ResponseWriter, r *http.Request, v accessS
 	if op == "upload" {
 		kind := r.Header.Get("X-Document-Type")
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxFile))
-		if err != nil || !objectID.MatchString(opaque()+"."+kind) || len(raw) == 0 || d.scan(ctx, raw) != nil {
+		if err != nil || !objectID.MatchString(opaque()+"."+kind) || len(raw) == 0 {
 			fail()
 			return
 		}

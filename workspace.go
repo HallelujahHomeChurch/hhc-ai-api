@@ -1,0 +1,123 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+//go:embed workspace.js
+var workspaceJS []byte
+
+//go:embed agent.js
+var agentJS []byte
+
+// The fixed marker survives ACA host rewriting. It is a routing check, never
+// proof of identity. Every request still requires Account admission.
+func gatewayOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		values := r.Header.Values("X-HHC-WebUI-Origin")
+		if len(values) != 1 || values[0] != uiOrigin {
+			denyUI(w)
+			return
+		}
+		r.Header.Del("X-HHC-WebUI-Origin")
+		r.Host = strings.TrimPrefix(uiOrigin, "https://")
+		next.ServeHTTP(w, r)
+	})
+}
+func tabID(r *http.Request) string {
+	c, err := r.Cookie(sid)
+	if err != nil {
+		return ""
+	}
+	h := sha256.Sum256([]byte("desk:" + c.Value))
+	return hex.EncodeToString(h[:])
+}
+
+type workspaceKey struct{}
+type workspaceInfo struct {
+	tab          string
+	admin, files bool
+}
+
+// Attach only to the trusted SPA shell. Never inject credentials into
+// downloadable/embedded content or let an intermediary cache an account page.
+func attachWorkspace(res *http.Response) error {
+	res.Header.Set("Cache-Control", "private, no-store")
+	res.Header.Set("Referrer-Policy", "no-referrer")
+	res.Header.Set("X-Frame-Options", "DENY")
+	res.Header.Set("X-Content-Type-Options", "nosniff")
+	res.Header.Del("Set-Cookie")
+	res.Header.Del("Clear-Site-Data")
+	res.Header.Del("Service-Worker-Allowed")
+	info, ok := res.Request.Context().Value(workspaceKey{}).(workspaceInfo)
+	if !ok || len(info.tab) != 64 {
+		return ErrUnavailable
+	}
+	path := res.Request.URL.Path
+	typ, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if typ != "text/html" || res.StatusCode != 200 || res.Request.Method != "GET" {
+		return nil
+	}
+	if path != "/" && path != "/auth" && path != "/auth/" && !strings.HasPrefix(path, "/c/") {
+		return nil
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, (2<<20)+1))
+	if err != nil || len(raw) > 2<<20 || !bytes.Contains(raw, []byte("</head>")) {
+		return ErrUnavailable
+	}
+	tag := fmt.Sprintf(`<script defer src="/hhc/workspace.js" data-session="%s" data-admin="%t" data-files="%t"></script></head>`, info.tab, info.admin, info.files)
+	raw = bytes.Replace(raw, []byte("</head>"), []byte(tag), 1)
+	res.Body = io.NopCloser(bytes.NewReader(raw))
+	res.ContentLength = int64(len(raw))
+	res.Header.Set("Content-Length", strconv.Itoa(len(raw)))
+	res.Header.Del("ETag")
+	res.Header.Del("Last-Modified")
+	return nil
+}
+func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessSession) {
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		denyUI(w)
+		return
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.Method == "GET" {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		switch {
+		case r.URL.Path == "/hhc/workspace.js":
+			w.Write(workspaceJS)
+		case r.URL.Path == "/hhc/agent.js" && v.role == "admin":
+			w.Write(agentJS)
+		default:
+			denyUI(w)
+		}
+		return
+	}
+	if r.Method != "POST" || r.Header.Get("Origin") != g.origin || r.Header.Get("Content-Encoding") != "" || r.Header.Get("X-Document-Session") != tabID(r) {
+		denyUI(w)
+		return
+	}
+	switch {
+	case r.URL.Path == "/hhc/check":
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, "{}")
+	case r.URL.Path == "/hhc/logout":
+		g.session(r, true)
+		http.SetCookie(w, &http.Cookie{Name: sid, Secure: true, HttpOnly: true, Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode})
+		w.Header().Set("Clear-Site-Data", `"storage", "cache"`)
+		io.WriteString(w, "{}")
+	case v.role == "admin" && strings.HasPrefix(r.URL.Path, "/hhc/agent/"):
+		g.agent(w, r, v)
+	default:
+		denyUI(w)
+	}
+}

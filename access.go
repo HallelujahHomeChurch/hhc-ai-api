@@ -12,7 +12,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -27,13 +26,17 @@ const webuiLocal = "http://127.0.0.1:8080"
 const trustedUser = "X-Staff-Email"
 const trustedRole = "X-Staff-Role"
 
-var uiOrigin = regexp.MustCompile(`^https://hhc-webui\.[a-z0-9-]+\.ts\.net$`)
+const uiOrigin = "https://ai.alive.org.tw"
 
 type accessSession struct {
 	expiry                                          time.Time
 	state, verifier, access, user, role, localToken string
 }
 type accessGate struct {
+	seedMu         sync.Mutex
+	seeded         bool
+	polls          pollingSessions
+	proposals      agentProposals
 	desk           *desk
 	origin, secret string
 	initial        bool
@@ -51,12 +54,15 @@ func opaque() string {
 func (g *accessGate) store(w http.ResponseWriter, s accessSession) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	pending := 0
 	for k, v := range g.sessions {
 		if !v.expiry.After(time.Now()) {
 			delete(g.sessions, k)
+		} else if v.state != "" {
+			pending++
 		}
 	}
-	if len(g.sessions) >= 2048 {
+	if (s.state != "" && pending >= 512) || (s.state == "" && len(g.sessions)-pending >= 2048) {
 		return false
 	}
 	key := opaque()
@@ -147,7 +153,10 @@ func (g *accessGate) callback(w http.ResponseWriter, r *http.Request) bool {
 	}
 	// Synchronize trusted role even when an older browser WebUI token still
 	// exists. A failed downgrade must not revive the previous admin session.
-	localToken := g.syncRole(r.Context(), user, role)
+	if g.initial && !g.seedChat(r.Context()) {
+		return false
+	}
+	localToken := g.syncRole(r.Context(), user, "user")
 	if localToken == "" {
 		return false
 	}
@@ -169,18 +178,21 @@ func (g *accessGate) currentRole(ctx context.Context, v accessSession) bool {
 	req, _ := http.NewRequestWithContext(ctx, "GET", webuiLocal+"/api/v1/auths/", nil)
 	req.Header.Set("Authorization", "Bearer "+v.localToken)
 	req.Header.Set(trustedUser, v.user)
-	req.Header.Set(trustedRole, v.role)
+	req.Header.Set(trustedRole, "user")
 	var local struct{ Email, Role string }
-	return v.localToken != "" && g.read(req, &local) && local.Email == v.user && local.Role == v.role
+	return v.localToken != "" && g.read(req, &local) && local.Email == v.user && local.Role == "user"
 }
 
 // Account owns all provisioning and connection settings. Permit only
 // trusted sign-in, sign-out and the session read under the local auth router.
 func blockedManagement(method, path string) bool {
+	if strings.HasPrefix(path, "/api/v1/models") && method != "GET" && method != "HEAD" {
+		return true
+	}
 	if strings.HasPrefix(path, "/api/v1/auths") {
 		return !(method == "GET" && path == "/api/v1/auths/" || method == "POST" && (path == "/api/v1/auths/signin" || path == "/api/v1/auths/signout"))
 	}
-	for _, prefix := range []string{"/openai", "/ollama", "/tether", "/api/v1/tether", "/api/v1/configs", "/api/v1/functions", "/api/v1/tools", "/api/v1/pipelines", "/api/v1/files", "/api/v1/knowledge", "/api/v1/retrieval"} {
+	for _, prefix := range []string{"/priv", "/admin", "/workspace", "/api/v1/skills", "/api/v1/automations", "/api/v1/tool_servers", "/api/v1/terminal", "/api/v1/code", "/api/v1/notes", "/api/v1/evaluations", "/api/v1/groups", "/api/v1/channels", "/api/v1/teams", "/openai", "/ollama", "/tether", "/api/v1/tether", "/api/v1/configs", "/api/v1/functions", "/api/v1/tools", "/api/v1/pipelines", "/api/v1/files", "/api/v1/knowledge", "/api/v1/retrieval"} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
@@ -206,16 +218,13 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			denyUI(w)
 			return
 		}
-		target := "/"
-		if g.desk != nil {
-			target = deskPath
-		}
-		http.Redirect(w, r, target, 303)
+		w.Header().Set("Clear-Site-Data", `"storage", "cache"`)
+		http.Redirect(w, r, "/", 303)
 		return
 	}
 	v := g.session(r, false)
 	if v.access == "" {
-		if r.Method != "GET" || (r.URL.Path != "/" && (g.desk == nil || r.URL.Path != deskPath)) {
+		if r.Method != "GET" || r.URL.Path != "/" {
 			denyUI(w)
 			return
 		}
@@ -240,6 +249,10 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if strings.HasPrefix(r.URL.Path, "/hhc/") && !strings.HasPrefix(r.URL.Path, deskPath+"/") {
+		g.workspace(w, r, v)
+		return
+	}
 	if r.URL.Path == deskPath || strings.HasPrefix(r.URL.Path, deskPath+"/") {
 		g.documents(w, r, v)
 		return
@@ -250,7 +263,12 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Tabs share the admission cookie. Require API writes to also identify
 	// the same WebUI account, allowing a refreshed token for that identity.
-	if r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/v1/auths/signin" && r.URL.Path != "/ws/socket.io/" {
+	if strings.HasPrefix(r.URL.Path, "/ws") && (r.URL.Path != pollingPath || !g.polling(r, v)) {
+		denyUI(w)
+		return
+	}
+	write := r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/v1/auths/signin" && r.URL.Path != pollingPath
+	if write || len(r.Header.Values("Authorization")) != 0 {
 		auth := r.Header.Values("Authorization")
 		if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") {
 			denyUI(w)
@@ -263,17 +281,26 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if path := strings.TrimSuffix(r.URL.Path, "/"); path == "/api/chat/completions" || path == "/api/v1/chat/completions" {
+		if !nativeChat(r) {
+			denyUI(w)
+			return
+		}
+	}
 	if r.URL.Path == "/api/v1/auths/signout" {
 		g.session(r, true)
+		w.Header().Set("Clear-Site-Data", `"storage", "cache"`)
 	}
 	r.Header.Del(trustedUser)
 	r.Header.Del(trustedRole)
 	r.Header.Set(trustedUser, v.user)
-	r.Header.Set(trustedRole, v.role)
+	r.Header.Set(trustedRole, "user")
 	// Bind the upstream identity to the session checked above. Browser
 	// storage may still contain a different user's local WebUI credentials.
+	tab := tabID(r)
 	r.Header.Del("Cookie")
 	r.Header.Set("Authorization", "Bearer "+v.localToken)
+	r = r.WithContext(context.WithValue(r.Context(), workspaceKey{}, workspaceInfo{tab: tab, admin: v.role == "admin", files: g.desk != nil}))
 	g.backend.ServeHTTP(w, r)
 }
 func webuiAccess() error {
@@ -283,14 +310,26 @@ func webuiAccess() error {
 	if !chatOrigin.MatchString(ai) || !validToken.MatchString(token) {
 		return ErrUnavailable
 	}
-	if !uiOrigin.MatchString(origin) || len(secret) < 32 || (phase != "bootstrap" && phase != "staff") {
+	if origin != uiOrigin || len(secret) < 32 || (phase != "bootstrap" && phase != "staff") {
 		return ErrUnavailable
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	local, _ := url.Parse(webuiLocal)
-	proxy := &httputil.ReverseProxy{Transport: tr, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(pr *httputil.ProxyRequest) {
+	g := &accessGate{origin: origin, secret: secret, initial: phase == "bootstrap", client: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, sessions: map[string]accessSession{}}
+	proxy := &httputil.ReverseProxy{Transport: tr, ModifyResponse: func(res *http.Response) error {
+		if err := attachWorkspace(res); err != nil {
+			return err
+		}
+		if res.Request.URL.Path == pollingPath && !res.Request.URL.Query().Has("sid") && res.StatusCode == 200 {
+			return g.polls.register(res, res.Request.Context().Value(workspaceKey{}).(workspaceInfo).tab)
+		}
+		return nil
+	}, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(local)
+		pr.Out.Header.Set("Accept-Encoding", "identity")
+		pr.Out.Header.Del("If-None-Match")
+		pr.Out.Header.Del("If-Modified-Since")
 		pr.Out.Host = pr.In.Host
 		pr.Out.Header.Set("X-Forwarded-Proto", "https")
 		pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
@@ -298,15 +337,16 @@ func webuiAccess() error {
 		pr.Out.Header.Set(trustedRole, pr.In.Header.Get(trustedRole))
 		pr.Out.Header.Set("Authorization", pr.In.Header.Get("Authorization"))
 	}}
-	g := &accessGate{origin: origin, secret: secret, initial: phase == "bootstrap", client: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, backend: proxy, sessions: map[string]accessSession{}}
+	g.backend = proxy
 	if os.Getenv("DOCUMENT_STORAGE") != "" {
 		store, master, err := storage()
 		if err != nil {
 			return ErrUnavailable
 		}
-		g.desk = &desk{store: store, master: master, scan: scanFile, slots: make(chan struct{}, 2), client: &http.Client{Transport: tr, Timeout: 50 * time.Second, CheckRedirect: g.client.CheckRedirect}, ai: ai, token: token}
+		go store.cleanup(context.Background())
+		g.desk = &desk{store: store, master: master, slots: make(chan struct{}, 2), client: &http.Client{Transport: tr, Timeout: 50 * time.Second, CheckRedirect: g.client.CheckRedirect}, ai: ai, token: token}
 	}
-	server := http.Server{Addr: "127.0.0.1:8081", Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	server := http.Server{Addr: ":8081", Handler: gatewayOnly(g), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	bridge := http.Server{Addr: "127.0.0.1:8082", Handler: chatBridge(ai, token, tr), ReadHeaderTimeout: server.ReadHeaderTimeout, ReadTimeout: server.ReadTimeout, WriteTimeout: server.WriteTimeout, IdleTimeout: server.IdleTimeout, ErrorLog: server.ErrorLog}
 	stopped := make(chan error, 2)
 	go func() { stopped <- bridge.ListenAndServe() }()

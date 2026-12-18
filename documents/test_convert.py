@@ -9,18 +9,30 @@ import zipfile
 from convert import extract, render, restrict
 
 
+def isolated_extract(raw, kind):
+    if sys.platform != "linux":
+        return extract(raw, kind)
+    result = subprocess.run([sys.executable, "-IB", "convert.py"], check=True,
+        input=json.dumps({"kind":kind,"data":base64.b64encode(raw).decode()}).encode(), stdout=subprocess.PIPE)
+    return json.loads(result.stdout)
+
+
 class Documents(unittest.TestCase):
     def test_office_round_trip(self):
         for kind, text in [("docx", "# 聚會\n週報"), ("pptx", "聚會\n週報\n---\n下週\n安排"),
-                           ("xlsx", "聚會,人數\n一,12\n二,8"), ("chart", "聚會,人數\n一,12\n二,8")]:
+                           ("xlsx", "聚會,人數\n一,12\n二,8"), ("chart", "聚會,人數\n一,12\n二,8\n三,0")]:
             with self.subTest(kind=kind):
                 raw = base64.b64decode(render(text, kind)["data"])
-                data = extract(raw, "xlsx" if kind == "chart" else kind)["text"]
+                data = isolated_extract(raw, "xlsx" if kind == "chart" else kind)["text"]
                 self.assertIn("聚會", data)
                 if kind == "chart":
                     self.assertIn("合計 20", data)
                     with zipfile.ZipFile(io.BytesIO(raw)) as z:
                         self.assertIn("xl/charts/chart1.xml", z.namelist())
+
+    def test_csv(self):
+        raw = "聚會,人數\n一,12\n二,0".encode("utf-8-sig")
+        self.assertIn("平均 6", isolated_extract(raw, "csv")["text"])
 
     def test_formula_is_data(self):
         from openpyxl import load_workbook
@@ -43,14 +55,14 @@ class Documents(unittest.TestCase):
         page[NameObject("/Contents")] = doc._add_object(stream)
         raw = io.BytesIO()
         doc.write(raw)
-        self.assertIn("Hello", extract(raw.getvalue(), "pdf")["text"])
+        self.assertIn("Hello", isolated_extract(raw.getvalue(), "pdf")["text"])
 
     def test_images(self):
         from PIL import Image
         for kind in ("png", "jpeg"):
             raw = io.BytesIO()
             Image.new("RGB", (1300, 600)).save(raw, kind)
-            img = extract(raw.getvalue(), kind)
+            img = isolated_extract(raw.getvalue(), kind)
             self.assertTrue(base64.b64decode(img["image"]).startswith(b"\x89PNG"))
 
     def test_rejected(self):
@@ -69,11 +81,13 @@ class Documents(unittest.TestCase):
     def test_sandbox(self):
         subprocess.run([sys.executable, "-B", "-c", """
 from convert import restrict
-import socket
+import os, socket
 restrict()
-try: socket.socket()
-except PermissionError: pass
-else: raise AssertionError()
+for op in (socket.socket, socket.socketpair, lambda: open('/proc/1/environ'),
+           lambda: open('/etc/passwd'), lambda: os.open('/tmp/isolated', os.O_CREAT | os.O_WRONLY)):
+    try: op()
+    except PermissionError: pass
+    else: raise AssertionError()
 """], check=True)
         result = subprocess.run([sys.executable, "-IB", "convert.py"], check=True,
             input=json.dumps({"kind":"docx","text":"test"}).encode(), stdout=subprocess.PIPE)

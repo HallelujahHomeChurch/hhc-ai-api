@@ -20,20 +20,20 @@ type localIAM func(*http.Request) (*http.Response, error)
 func (f localIAM) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestAccountAccess(t *testing.T) {
-	const host = "hhc-webui.fixture.ts.net"
+	const host = "ai.alive.org.tw"
 	for _, tc := range []struct {
 		permission         string
 		bootstrap, allowed bool
 		role               string
 	}{
-		{"ai:webui:admin", true, true, "admin"}, {"ai:webui:use", true, false, ""}, {"ai:webui:use", false, true, "user"}, {"cms:staff-assistant:use", false, false, ""}, {"*", false, false, ""},
+		{"ai:webui:admin", true, true, "user"}, {"ai:webui:use", true, false, ""}, {"ai:webui:use", false, true, "user"}, {"cms:staff-assistant:use", false, false, ""}, {"*", false, false, ""},
 	} {
 		t.Run(tc.permission, func(t *testing.T) {
 			active := true
 			stale := false
 			challenge := ""
 			exchanges := 0
-			g := &accessGate{origin: "https://" + host, secret: opaque(), initial: tc.bootstrap, sessions: map[string]accessSession{}}
+			g := &accessGate{origin: "https://" + host, secret: opaque(), initial: tc.bootstrap, seeded: true, sessions: map[string]accessSession{}}
 			g.client = &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
 				var data string
 				switch r.URL.String() {
@@ -83,7 +83,9 @@ func TestAccountAccess(t *testing.T) {
 				if c != nil {
 					req.AddCookie(c)
 					req.AddCookie(&http.Cookie{Name: "token", Value: "previous-account"})
-					req.Header.Set("Authorization", "Bearer previous-account")
+					if path == "/api/stale" {
+						req.Header.Set("Authorization", "Bearer previous-account")
+					}
 				}
 				req.Header.Set(trustedRole, "forged")
 				req.Header.Set(trustedUser, "spoof")
@@ -116,14 +118,14 @@ func TestAccountAccess(t *testing.T) {
 			if visit(cb, session).Code != 403 || visit("/api", session).Code != 204 || exchanges != 1 {
 				t.Fatal("old callback consumed an authenticated session")
 			}
-			if visit("/api", session).Code != 204 {
+			if visit("/api/stale", session).Code != 403 || visit("/api", session).Code != 204 {
 				t.Fatal("not admitted")
 			}
 			if visit("/api/v1/auths/signout", session).Code != 403 || visit("/api", session).Code != 204 {
 				t.Error("GET signout revoked a valid session")
 			}
 			write := func(path, bearer string) int {
-				req := httptest.NewRequest("POST", path, nil)
+				req := httptest.NewRequest("POST", path, strings.NewReader(`{"model":"hhc-chat","messages":[{"role":"user","content":"hello"}],"chat_id":"temporary:fixture"}`))
 				req.Host = host
 				req.AddCookie(session)
 				req.Header.Set("Origin", g.origin)
@@ -187,10 +189,10 @@ func TestWebUIRejectsStaleAdministrator(t *testing.T) {
 }
 
 func TestWebUIOriginAndCSRF(t *testing.T) {
-	g := accessGate{origin: "https://hhc-webui.fixture.ts.net"}
+	g := accessGate{origin: "https://ai.alive.org.tw"}
 	for _, origin := range []string{"", "https://elsewhere.invalid"} {
 		req := httptest.NewRequest("POST", "/api/chat/completions", nil)
-		req.Host = "hhc-webui.fixture.ts.net"
+		req.Host = "ai.alive.org.tw"
 		req.Header.Set("Origin", origin)
 		w := httptest.NewRecorder()
 		g.ServeHTTP(w, req)

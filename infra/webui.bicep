@@ -9,7 +9,6 @@ param documents {
   storage: string
   keyVersion: pin
   workerDigest: sha
-  scannerDigest: sha
 }?
 
 param platformGroup string
@@ -18,15 +17,12 @@ param registryName string
 param vaultName string
 param imageDigest sha
 param webuiDigest sha
-param tailscaleDigest sha
-param tailnet string
 param admission 'bootstrap' | 'staff' = 'bootstrap'
 param versions {
   chat: pin
   database: pin
   session: pin
   oidc: pin
-  tailnet: pin
 }
 
 resource caller 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
@@ -37,25 +33,13 @@ resource ai 'Microsoft.App/containerApps@2025-07-01' existing = {
 }
 var vault = 'https://${vaultName}${environment().suffixes.keyvaultDns}/secrets'
 var registry = '${registryName}.azurecr.io'
-var hostname = 'hhc-webui.${tailnet}.ts.net'
-var origin = 'https://${hostname}'
-var serve = {
-  TCP: { '443': { HTTPS: true } }
-  Web: {
-    '${hostname}:443': {
-      Handlers: { '/': { Proxy: 'http://127.0.0.1:8081' } }
-    }
-  }
-}
+var origin = 'https://ai.alive.org.tw'
 
 var baseSecrets = [
   { name: 'chat', identity: caller.id, keyVaultUrl: '${vault}/hhc-ai-api-webui-token/${versions.chat}' }
   { name: 'database', identity: caller.id, keyVaultUrl: '${vault}/hhc-webui-database-url/${versions.database}' }
   { name: 'session', identity: caller.id, keyVaultUrl: '${vault}/hhc-webui-session/${versions.session}' }
   { name: 'oidc', identity: caller.id, keyVaultUrl: '${vault}/hhc-webui-oidc/${versions.oidc}' }
-  { name: 'tailnet', identity: caller.id, keyVaultUrl: '${vault}/hhc-webui-tailnet/${versions.tailnet}' }
-  // Static routing document only. No keys or credentials in this volume.
-  { name: 'routing', value: string(serve) }
 ]
 
 var baseAccountEnv = [
@@ -67,19 +51,6 @@ var baseAccountEnv = [
 ]
 
 var baseContainers = [
-  {
-    name: 'tailnet'
-    image: '${registry}/tailscale@sha256:${tailscaleDigest}'
-    resources: { cpu: json('0.25'), memory: '0.5Gi' }
-    volumeMounts: [{ volumeName: 'config', mountPath: '/etc/private' }]
-    env: [
-      { name: 'TS_AUTHKEY', secretRef: 'tailnet' }
-      { name: 'TS_USERSPACE', value: 'true' }
-      { name: 'TS_HOSTNAME', value: 'hhc-webui' }
-      { name: 'TS_SERVE_CONFIG', value: '/etc/private/serve.json' }
-      { name: 'TS_ACCEPT_DNS', value: 'false' }
-    ]
-  }
   {
     name: 'account'
     image: '${registry}/hhc-ai-api@sha256:${imageDigest}'
@@ -102,6 +73,12 @@ var baseContainers = [
     resources: { cpu: json('1.5'), memory: '3Gi' }
     env: [
       { name: 'WEBUI_URL', value: origin }
+      { name: 'HOST', value: '127.0.0.1' }
+      { name: 'ENABLE_FUNCTIONS', value: 'false' }
+      { name: 'ENABLE_TOOL_SERVERS', value: 'false' }
+      { name: 'ENABLE_AUTOMATIONS', value: 'false' }
+      { name: 'ENABLE_CODE_INTERPRETER', value: 'false' }
+      { name: 'ENABLE_CODE_EXECUTION', value: 'false' }
       { name: 'WEBUI_SECRET_KEY', secretRef: 'session' }
       { name: 'DATABASE_URL', secretRef: 'database' }
       { name: 'OPENAI_API_KEYS', value: 'local-only' }
@@ -138,6 +115,9 @@ var baseContainers = [
       { name: 'USER_PERMISSIONS_CHAT_WEB_UPLOAD', value: 'false' }
       { name: 'USER_PERMISSIONS_CHAT_PARAMS', value: 'false' }
       { name: 'USER_PERMISSIONS_CHAT_CONTINUE_RESPONSE', value: 'false' }
+      { name: 'DEFAULT_MODEL_METADATA', value: '{"capabilities":{"builtin_tools":false,"vision":false,"file_upload":false}}' }
+      { name: 'DEFAULT_MODEL_PARAMS', value: '{"function_calling":"legacy"}' }
+      { name: 'ENABLE_CHANNELS', value: 'false' }
       { name: 'DEFAULT_MODELS', value: 'hhc-chat' }
       { name: 'USER_PERMISSIONS_CHAT_SHARE', value: 'false' }
       { name: 'USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED', value: 'true' }
@@ -171,6 +151,7 @@ resource webui 'Microsoft.App/containerApps@2025-07-01' = {
     managedEnvironmentId: resourceId(platformGroup, 'Microsoft.App/managedEnvironments', environmentName)
     workloadProfileName: 'Consumption'
     configuration: {
+      ingress: { external: false, allowInsecure: false, targetPort: 8081, transport: 'http' }
       activeRevisionsMode: 'Single'
       registries: [{ server: registry, identity: caller.id }]
       secrets: concat(
@@ -188,9 +169,6 @@ resource webui 'Microsoft.App/containerApps@2025-07-01' = {
     }
     template: {
       scale: { minReplicas: 1, maxReplicas: 1 }
-      volumes: [
-        { name: 'config', storageType: 'Secret', secrets: [{ secretRef: 'routing', path: 'serve.json' }] }
-      ]
       containers: concat(
         baseContainers,
         documents == null
@@ -200,11 +178,6 @@ resource webui 'Microsoft.App/containerApps@2025-07-01' = {
                 name: 'document-worker'
                 image: '${registry}/hhc-ai-documents@sha256:${documents!.workerDigest}'
                 resources: { cpu: json('0.5'), memory: '1Gi' }
-              }
-              {
-                name: 'scanner'
-                image: '${registry}/hhc-ai-clamd@sha256:${documents!.scannerDigest}'
-                resources: { cpu: json('1.5'), memory: '3Gi' }
               }
             ]
       )

@@ -12,10 +12,9 @@ param vaultName string
 param imageDigest sha
 param modelAccount string
 param routes object
-@minValue(1)
-param openAIAllowance int
-@minValue(1)
-param azureAllowance int
+// Monthly shared ceilings in micro-USD. Changes require a reviewed release.
+var openAIAllowance = 10000000
+var azureAllowance = 5000000
 param activate bool = false
 param versions {
   migrate: pin

@@ -23,6 +23,8 @@ for template in (main,ui):
             assert "@sha256:" in (template["variables"]["image"] if container["image"] == "[variables('image')]" else container["image"])
 
 assert main["parameters"]["activate"]["defaultValue"] is False
+assert main["variables"]["openAIAllowance"] == 10_000_000
+assert main["variables"]["azureAllowance"] == 5_000_000
 api=main["resources"]["api"]
 assert "activate" in api["condition"]
 assert api["properties"]["configuration"]["ingress"] == dict(external=False,allowInsecure=False,targetPort=8080,transport="http")
@@ -39,39 +41,37 @@ assert len(job["configuration"]["secrets"])==1 and "migrate-database-url/" in jo
 assert job["template"]["containers"][0]["args"]==["migrate"]
 
 app=ui["resources"]["webui"]["properties"]
-assert "ingress" not in app["configuration"] and app["template"]["scale"]==dict(minReplicas=1,maxReplicas=1)
-assert "AllowFunnel" not in str(ui) and "127.0.0.1:8081" in str(ui)
+assert app["configuration"]["ingress"] == dict(external=False,allowInsecure=False,targetPort=8081,transport="http")
+assert app["template"]["scale"]==dict(minReplicas=1,maxReplicas=1)
+assert "https://ai.alive.org.tw" in str(ui) and not re.search("tailnet|tailscale|clamd|scanner",str(ui),re.I)
 assert "hhc-line-harness-openai" not in str(ui) and "AI_AZURE" not in str(ui)
 assert ui["parameters"]["admission"]["defaultValue"]=="bootstrap"
 assert ui["parameters"]["documents"]["nullable"] is True
 secrets=app["configuration"]["secrets"]
 containers=app["template"]["containers"]
 assert "baseSecrets" in secrets and "hhc-webui-document-key" in secrets and "keyVersion" in secrets
-assert "workerDigest" in containers and "scannerDigest" in containers
-assert containers.count("@sha256:") == containers.count("'image', format(") == 5
+assert "workerDigest" in containers
+assert containers.count("@sha256:") == containers.count("'image', format(") == 3
 assert containers.count("if(equals(parameters('documents'), null()), createArray()") == 2
 for slot in ui["variables"]["baseSecrets"]:
-    if slot["name"]=="routing":
-        assert slot["value"]=="[string(variables('serve'))]"
-    else:
-        assert "value" not in slot and "parameters('versions')" in slot["keyVaultUrl"]
+    assert "value" not in slot and "parameters('versions')" in slot["keyVaultUrl"]
 # Bicep inlines both conditional arrays because the environment references
 # live resources. Verify literal values and exact secret ownership per image.
 parts=re.split(r"createObject\('name', '([^']+)', 'image', ",containers)
-assert parts[1::2] == ["tailnet","account","chat","document-worker","scanner"]
+assert parts[1::2] == ["account","chat","document-worker"]
 env={}
 refs={"account":{"oidc","chat","document-key"},"chat":{"database","session"},
-      "tailnet":{"tailnet"},"document-worker":set(),"scanner":set()}
+      "document-worker":set()}
 for name,body in zip(parts[1::2],parts[2::2]):
     assert body.count("'secretRef'")==len(refs[name])
     assert set(re.findall(r"'secretRef', '([^']+)'",body))==refs[name]
     env[name]={k:{"value":v} for k,v in re.findall(r"'name', '([^']+)', 'value', '([^']*)'",body)}
-assert "'DOCUMENT_DATA_KEY', 'secretRef', 'document-key'" in parts[4]
-assert "'DOCUMENT_STORAGE', 'value', parameters('documents').storage" in parts[4]
+assert "'DOCUMENT_DATA_KEY', 'secretRef', 'document-key'" in parts[2]
+assert "'DOCUMENT_STORAGE', 'value', parameters('documents').storage" in parts[2]
 assert env["chat"]["USER_PERMISSIONS_CHAT_FILE_UPLOAD"]["value"]=="false"
 assert env["chat"]["OPENAI_API_BASE_URLS"]["value"]=="http://127.0.0.1:8082"
 assert env["chat"]["OPENAI_API_KEYS"]["value"]=="local-only"
-for k in ("ENABLE_TETHER","USER_PERMISSIONS_FEATURES_TETHER","ENABLE_DIRECT_CONNECTIONS","ENABLE_LOGIN_FORM","ENABLE_SIGNUP","ENABLE_INITIAL_ADMIN_SIGNUP","ENABLE_API_KEYS","ENABLE_OLLAMA_API","ENABLE_PLUGINS","ENABLE_PERSISTENT_CONFIG","ENABLE_WEBSOCKET_SUPPORT"):
+for k in ("ENABLE_CODE_EXECUTION","ENABLE_CODE_INTERPRETER","ENABLE_FUNCTIONS","ENABLE_TOOL_SERVERS","ENABLE_TOOLS","ENABLE_AUTOMATIONS","ENABLE_TETHER","USER_PERMISSIONS_FEATURES_TETHER","ENABLE_DIRECT_CONNECTIONS","ENABLE_LOGIN_FORM","ENABLE_SIGNUP","ENABLE_INITIAL_ADMIN_SIGNUP","ENABLE_API_KEYS","ENABLE_OLLAMA_API","ENABLE_PLUGINS","ENABLE_PERSISTENT_CONFIG","ENABLE_WEBSOCKET_SUPPORT"):
     assert env["chat"][k]["value"]=="false"
 assert env["chat"]["WEBUI_AUTH_TRUSTED_ROLE_HEADER"]["value"]=="X-Staff-Role"
 assert env["chat"]["WEBUI_AUTH_TRUSTED_EMAIL_HEADER"]["value"]=="X-Staff-Email"

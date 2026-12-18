@@ -1,18 +1,15 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
-	"errors"
 	"io"
-	"net"
+	"log"
 	"os"
 	"regexp"
 	"strings"
@@ -22,6 +19,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
 	"github.com/google/uuid"
 )
 
@@ -44,7 +42,31 @@ type fileStore interface {
 }
 type blobStore struct{ client *azblob.Client }
 
+var ownerPrefix = regexp.MustCompile("^[a-f0-9]{64}$")
+
+// Expiration is enforced on every read, including during cleanup outages.
+// Sweep inactive accounts too. Blob lifecycle remains the fallback if the
+// replica is down. Never log identifiers, object names or storage errors.
+func (s blobStore) cleanup(ctx context.Context) {
+	tick := time.NewTicker(5 * time.Minute)
+	defer tick.Stop()
+	for {
+		batch, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		_, err := s.list(batch, "")
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			log.Print("document expiration sweep incomplete")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
 func (s blobStore) list(ctx context.Context, prefix string) ([]object, error) {
+	var incomplete error
 	items := []object{}
 	pager := s.client.NewListBlobsFlatPager(bucket, &azblob.ListBlobsFlatOptions{Prefix: &prefix})
 	for pager.More() {
@@ -54,22 +76,29 @@ func (s blobStore) list(ctx context.Context, prefix string) ([]object, error) {
 		}
 		for _, v := range page.Segment.BlobItems {
 			if v.Name == nil || v.Properties == nil || v.Properties.CreationTime == nil || !strings.HasPrefix(*v.Name, prefix) {
-				return nil, ErrUnavailable
+				incomplete = ErrUnavailable
+				continue
 			}
-			key := strings.TrimPrefix(*v.Name, prefix)
-			if !objectID.MatchString(key) {
+			owner, key, ok := strings.Cut(*v.Name, "/")
+			if !ok || !ownerPrefix.MatchString(owner) || !objectID.MatchString(key) {
+				if prefix == "" {
+					// This object was not written by the document service.
+					continue
+				}
 				return nil, ErrUnavailable
 			}
 			if time.Since(*v.Properties.CreationTime) >= lifetime {
 				if err := s.remove(ctx, *v.Name); err != nil {
-					return nil, err
+					incomplete = err
 				}
 				continue
 			}
-			items = append(items, object{key, *v.Properties.CreationTime})
+			if prefix != "" {
+				items = append(items, object{key, *v.Properties.CreationTime})
+			}
 		}
 	}
-	return items, nil
+	return items, incomplete
 }
 func (s blobStore) put(ctx context.Context, key string, data []byte) error {
 	anyTag := azcore.ETag("*")
@@ -82,13 +111,17 @@ func (s blobStore) get(ctx context.Context, key string) ([]byte, error) {
 		return nil, e
 	}
 	defer r.Body.Close()
-	if r.CreationTime == nil || time.Since(*r.CreationTime) >= lifetime {
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxFile+64))
+	if err != nil || r.CreationTime == nil || time.Since(*r.CreationTime) >= lifetime {
 		return nil, ErrUnavailable
 	}
-	return io.ReadAll(io.LimitReader(r.Body, maxFile+64))
+	return data, nil
 }
 func (s blobStore) remove(ctx context.Context, key string) error {
 	_, e := s.client.DeleteBlob(ctx, bucket, key, nil)
+	if bloberror.HasCode(e, bloberror.BlobNotFound) {
+		return nil // Racing a sweep or a user deletion.
+	}
 	return e
 }
 
@@ -107,7 +140,7 @@ func (d *desk) aead(user string) cipher.AEAD {
 }
 func (d *desk) save(ctx context.Context, user, kind string, data []byte, active func() bool) (object, error) {
 	id := opaque() + "." + kind
-	if !objectID.MatchString(id) || len(data) == 0 || len(data) > maxFile || d.scan(ctx, data) != nil {
+	if !objectID.MatchString(id) || len(data) == 0 || len(data) > maxFile {
 		return object{}, ErrUnavailable
 	}
 	d.writes.Lock()
@@ -131,83 +164,23 @@ func (d *desk) load(ctx context.Context, user, id string) ([]byte, error) {
 		return nil, e
 	}
 	plain, e := d.aead(user).Open(nil, nil, raw, []byte(id))
-	if e != nil || len(plain) > maxFile || d.scan(ctx, plain) != nil {
+	if e != nil || len(plain) > maxFile {
 		return nil, ErrUnavailable
 	}
 	return plain, nil
 }
 
-func storage() (fileStore, []byte, error) {
+func storage() (blobStore, []byte, error) {
 	account := os.Getenv("DOCUMENT_STORAGE")
 	id, e := uuid.Parse(os.Getenv("AZURE_CLIENT_ID"))
 	secret, err := base64.StdEncoding.DecodeString(os.Getenv("DOCUMENT_DATA_KEY"))
 	if e != nil || id == uuid.Nil || err != nil || len(secret) != 32 || !regexp.MustCompile("^[a-z0-9]{3,24}$").MatchString(account) {
-		return nil, nil, ErrUnavailable
+		return blobStore{}, nil, ErrUnavailable
 	}
 	cred, e := azidentity.NewManagedIdentityCredential(&azidentity.ManagedIdentityCredentialOptions{ID: azidentity.ClientID(id.String())})
 	if e != nil {
-		return nil, nil, e
+		return blobStore{}, nil, e
 	}
 	client, e := azblob.NewClient("https://"+account+".blob.core.windows.net/", cred, nil)
 	return blobStore{client}, secret, e
-}
-
-// Check the daemon's loaded daily database, not just its on-disk files.
-func freshSignatures(version string, now time.Time) bool {
-	parts := strings.Split(strings.TrimSuffix(version, "\x00"), "/")
-	if len(parts) != 3 || !strings.HasPrefix(parts[0], "ClamAV ") || !strings.HasSuffix(version, "\x00") {
-		return false
-	}
-	at, err := time.Parse(time.ANSIC, parts[2])
-	return err == nil && !at.After(now) && now.Sub(at) < 72*time.Hour
-}
-func scannerReady(ctx context.Context) bool {
-	conn, e := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:3310")
-	if e != nil {
-		return false
-	}
-	defer conn.Close()
-	if conn.SetDeadline(time.Now().Add(3*time.Second)) != nil {
-		return false
-	}
-	if _, e = io.WriteString(conn, "zVERSION\x00"); e != nil {
-		return false
-	}
-	data, e := io.ReadAll(io.LimitReader(conn, 180))
-	return e == nil && freshSignatures(string(data), time.Now())
-}
-
-// Only clamd's exact clean result admits bytes. Never record verdict strings.
-func scanFile(ctx context.Context, data []byte) error {
-	if !scannerReady(ctx) {
-		return ErrUnavailable
-	}
-	conn, e := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:3310")
-	if e != nil {
-		return e
-	}
-	defer conn.Close()
-	if e = conn.SetDeadline(time.Now().Add(12 * time.Second)); e != nil {
-		return e
-	}
-	return scanStream(conn, data)
-}
-func scanStream(conn io.ReadWriter, data []byte) error {
-	var msg bytes.Buffer
-	msg.WriteString("zINSTREAM\x00")
-	for len(data) > 0 {
-		n := min(len(data), 65536)
-		binary.Write(&msg, binary.BigEndian, uint32(n))
-		msg.Write(data[:n])
-		data = data[n:]
-	}
-	binary.Write(&msg, binary.BigEndian, uint32(0))
-	if _, err := msg.WriteTo(conn); err != nil {
-		return err
-	}
-	answer := make([]byte, 11)
-	if _, err := io.ReadFull(conn, answer); err != nil || string(answer) != "stream: OK\x00" {
-		return errors.New("scan refused")
-	}
-	return nil
 }

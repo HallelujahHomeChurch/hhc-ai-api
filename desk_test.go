@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 )
 
 type memoryDocs map[string][]byte
@@ -49,7 +51,7 @@ func testDesk(t *testing.T) (*accessGate, *bool) {
 			data = fmt.Sprintf(`{"id":"%s","is_active":%t,"permissions":["ai:webui:use"]}`, id, active)
 		case webuiLocal + "/api/v1/auths/":
 			if r.Header.Get("Authorization") == "Bearer admin" {
-				data = fmt.Sprintf(`{"email":"%s@staff.invalid","role":"admin"}`, otherID)
+				data = fmt.Sprintf(`{"email":"%s@staff.invalid","role":"user"}`, otherID)
 				break
 			}
 			data = fmt.Sprintf(`{"email":"%s","role":"user"}`, user)
@@ -59,7 +61,7 @@ func testDesk(t *testing.T) (*accessGate, *bool) {
 			}
 			var j job
 			json.NewDecoder(r.Body).Decode(&j)
-			if j.Kind != "txt" {
+			if j.Kind != "txt" || strings.ContainsRune(string(j.Data), 0) {
 				return nil, ErrUnavailable
 			}
 			if len(j.Data) > 0 {
@@ -67,6 +69,7 @@ func testDesk(t *testing.T) (*accessGate, *bool) {
 				j.Data = nil
 			} else {
 				j.Data = []byte(j.Text)
+				j.Text = ""
 			}
 			b, _ := json.Marshal(j)
 			data = string(b)
@@ -82,8 +85,8 @@ func testDesk(t *testing.T) (*accessGate, *bool) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
 	})
 	client := &http.Client{Transport: transport}
-	d := &desk{master: []byte(opaque()), store: memoryDocs{}, slots: make(chan struct{}, 2), scan: func(context.Context, []byte) error { return nil }, client: client, ai: "https://ai.invalid", token: "fixture"}
-	g := &accessGate{origin: "https://hhc-webui.fixture.ts.net", client: client, desk: d, sessions: map[string]accessSession{"session": {expiry: time.Now().Add(time.Minute), access: "account", localToken: "local", user: user, role: "user"}}}
+	d := &desk{master: []byte(opaque()), store: memoryDocs{}, slots: make(chan struct{}, 2), client: client, ai: "https://ai.invalid", token: "fixture"}
+	g := &accessGate{origin: "https://ai.alive.org.tw", client: client, desk: d, sessions: map[string]accessSession{"session": {expiry: time.Now().Add(time.Minute), access: "account", localToken: "local", user: user, role: "user"}}}
 	g.sessions["other"] = accessSession{expiry: time.Now().Add(time.Minute), access: "second", localToken: "admin", user: otherID + "@staff.invalid", role: "admin"}
 	return g, &active
 }
@@ -109,15 +112,14 @@ func TestDeskAdmissionAndVersioning(t *testing.T) {
 		}
 		return w
 	}
-	page := call("", "", "", 200)
-	if !strings.Contains(page.Body.String(), tab) || page.Header().Get("Content-Security-Policy") == "" {
-		t.Fatal("missing tab binding")
-	}
+	call("", "", "", 403)
+	call("/check", "", tab, 200)
 	call("/upload", "fixture document", "other", 403)
-	scan := g.desk.scan
-	g.desk.scan = func(context.Context, []byte) error { return ErrUnavailable }
-	call("/upload", "fixture document", tab, 422)
-	g.desk.scan = scan
+	call("/upload", "invalid\x00document", tab, 422)
+	call("/upload", " ", tab, 422)
+	if len(g.desk.store.(memoryDocs)) != 0 {
+		t.Fatal("unparsed upload retained")
+	}
 	var orig object
 	json.Unmarshal(call("/upload", "fixture document", tab, 200).Body.Bytes(), &orig)
 	if orig.ID == "" {
@@ -192,19 +194,6 @@ func TestDocumentImage(t *testing.T) {
 		}
 	}
 }
-func TestScanProtocol(t *testing.T) {
-	for _, v := range []string{"stream: OK\x00", "stream: virus FOUND\x00", "error", ""} {
-		var out bytes.Buffer
-		rw := struct {
-			io.Reader
-			io.Writer
-		}{strings.NewReader(v), &out}
-		e := scanStream(rw, []byte("fixture"))
-		if (e == nil) != (v == "stream: OK\x00") || out.String() != "zINSTREAM\x00\x00\x00\x00\x07fixture\x00\x00\x00\x00" {
-			t.Fatal("scan protocol")
-		}
-	}
-}
 
 type revokeReader struct {
 	io.Reader
@@ -255,34 +244,78 @@ func TestDeskTwoAccountsAndRevocation(t *testing.T) {
 		}
 	}
 	count := len(g.desk.store.(memoryDocs))
-	g.desk.scan = func(context.Context, []byte) error { *active = false; return nil }
+	*active = false
 	if _, e := g.desk.save(t.Context(), "user", "txt", []byte("test"), func() bool { return *active }); e == nil || len(g.desk.store.(memoryDocs)) != count {
-		t.Fatal("revoked during scan")
+		t.Fatal("revoked before save")
 	}
 }
 
-func TestSignatureFreshnessAndOutage(t *testing.T) {
-	now := time.Now().UTC()
-	for _, days := range []int{-1, 0, 1, 2, 3, 6} {
-		v := "ClamAV 1.5/123/" + now.AddDate(0, 0, -days).Format(time.ANSIC) + "\x00"
-		if freshSignatures(v, now) != (days >= 0 && days < 3) {
-			t.Fatal("database age", days)
-		}
-	}
-	if freshSignatures("unavailable", now) {
-		t.Fatal("unknown age")
-	}
+func TestDeskConverterOutage(t *testing.T) {
 	g, _ := testDesk(t)
 	f, e := g.desk.save(t.Context(), "u", "txt", []byte("fixture document"), func() bool { return true })
 	if e != nil {
 		t.Fatal(e)
 	}
-	g.desk.scan = func(context.Context, []byte) error { return ErrUnavailable }
-	g.desk.client = &http.Client{Transport: localIAM(func(*http.Request) (*http.Response, error) {
-		t.Fatal("converter or model received data during outage")
-		return nil, nil
+	g.desk.client = &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "127.0.0.1:8084" {
+			t.Fatal("model received data during outage")
+		}
+		return nil, ErrUnavailable
 	})}
 	if _, e = g.desk.ask(t.Context(), "u", command{IDs: []string{f.ID}, Question: "compare"}, func() bool { return true }); e == nil {
-		t.Fatal("scanner outage")
+		t.Fatal("converter outage")
+	}
+}
+
+// Exercise SDK metadata parsing against synthetic Azure responses. An
+// inactive owner's expired document must be swept without a login, and
+// reads must fail even before the sweep. Unrelated objects stay intact.
+func TestDocumentExpiration(t *testing.T) {
+	prefix := strings.Repeat("a", 64) + "/"
+	old := prefix + opaque() + ".txt"
+	fresh := prefix + opaque() + ".pdf"
+	expired := time.Now().UTC().Add(-lifetime).Format(http.TimeFormat)
+	now := time.Now().UTC().Format(http.TimeFormat)
+	var removed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/documents/")
+		if r.URL.Query().Get("comp") == "list" {
+			w.Header().Set("Content-Type", "application/xml")
+			io.WriteString(w, "<EnumerationResults><Blobs>")
+			for name, date := range map[string]string{old: expired, fresh: now, "other/" + opaque() + ".txt": expired} {
+				fmt.Fprintf(w, "<Blob><Name>%s</Name><Properties><Creation-Time>%s</Creation-Time></Properties></Blob>", name, date)
+			}
+			io.WriteString(w, "</Blobs><NextMarker/></EnumerationResults>")
+			return
+		}
+		if r.Method == "DELETE" {
+			removed = append(removed, path)
+			w.WriteHeader(202)
+			return
+		}
+		if path == old {
+			w.Header().Set("x-ms-creation-time", expired)
+		} else if path == fresh {
+			w.Header().Set("x-ms-creation-time", now)
+		}
+		io.WriteString(w, "body")
+	}))
+	defer srv.Close()
+	client, err := azblob.NewClientWithNoCredential(srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := blobStore{client}
+	for _, name := range []string{old, "missing-metadata"} {
+		if _, err := store.get(t.Context(), name); err == nil {
+			t.Fatal("expired object admitted")
+		}
+	}
+	if b, err := store.get(t.Context(), fresh); err != nil || string(b) != "body" {
+		t.Fatal("fresh object rejected", err)
+	}
+	items, err := store.list(t.Context(), "")
+	if err != nil || len(items) != 0 || len(removed) != 1 || removed[0] != old {
+		t.Fatal("unexpected sweep", err, len(items), len(removed))
 	}
 }

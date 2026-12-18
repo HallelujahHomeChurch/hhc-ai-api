@@ -1,5 +1,8 @@
 name: Verify private inference
-on: [pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -38,15 +41,33 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
+      - run: node --check workspace.js && node --check agent.js
       - run: go mod verify && go vet ./... && test -z "$(gofmt -l *.go)"
       - run: go test -race -count=1 ./...
       - name: Check document conversion in a read-only, offline container
         run: |
           docker build -t hhc-ai-documents:check documents
           docker run --rm --read-only --network=none -v "$PWD/documents/test_convert.py:/worker/test_convert.py:ro" --entrypoint python hhc-ai-documents:check -B -m unittest -v
-          docker build -t hhc-clamd:check scanner
           sh documents/smoke.sh
       - run: docker build -t hhc-ai-api:check .
       - run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 hhc-ai-api:check
       - run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 hhc-ai-documents:check
-      - run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 hhc-clamd:check
+      - name: Freeze the two tested images and exact templates
+        if: github.repository_id == '1500814871' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp "$RUNNER_TEMP"/{main,webui}.json release/
+          for name in hhc-ai-api hhc-ai-documents; do
+            docker save -o "release/$name.tar" "$name:check"
+          done
+          cd release
+          printf '%s\n' "$GITHUB_SHA" > revision
+          sha256sum *.tar *.json revision > SHA256SUMS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: github.repository_id == '1500814871' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        with:
+          name: ai-${{ github.sha }}-${{ github.run_attempt }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
