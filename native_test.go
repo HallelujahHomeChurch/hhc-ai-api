@@ -70,12 +70,12 @@ func TestPollAccountIsolation(t *testing.T) {
 	if g.polls.register(res, tabID(req("one", ""))) != nil {
 		t.Fatal("handshake")
 	}
-	for _, m := range []string{`40{"token":"current"}`, "3", `42["user-join",{"auth":{"token":"current"}}]`, `42["heartbeat",{}]`} {
+	for _, m := range []string{`40{"token":"current"}`, "3", `42["user-join",{"auth":{"token":"current"}}]`, `42["heartbeat",{}]`, `420["session:refresh","22222222-2222-4222-8222-222222222222"]`} {
 		if !g.polling(req("one", m), v) || g.polling(req("two", m), v) {
 			t.Fatal(m)
 		}
 	}
-	for _, m := range []string{`40{"token":"stale"}`, `42["user-join",{"auth":{"token":"stale"}}]`, `42["other",{}]`, "3\x1e40{", `40/nsp,{}`} {
+	for _, m := range []string{`40{"token":"stale"}`, `42["user-join",{"auth":{"token":"stale"}}]`, `42["other",{}]`, `420["session:refresh","bad"]`, `420["other","22222222-2222-4222-8222-222222222222"]`, "3\x1e40{", `40/nsp,{}`} {
 		if g.polling(req("one", m), v) {
 			t.Fatalf("untrusted frame %s", m)
 		}

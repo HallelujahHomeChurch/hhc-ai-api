@@ -72,7 +72,7 @@ func TestAccountAccess(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
 			})}
 			g.backend = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !active || r.Header.Get(trustedRole) != tc.role || !strings.HasSuffix(r.Header.Get(trustedUser), "@staff.invalid") || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "Bearer local" {
+				if !active || r.Header.Get("X-Document-Session") != "" || r.Header.Get(trustedRole) != tc.role || !strings.HasSuffix(r.Header.Get(trustedUser), "@staff.invalid") || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "Bearer local" {
 					t.Error("forged or leaked identity")
 				}
 				w.WriteHeader(204)
@@ -146,6 +146,66 @@ func TestAccountAccess(t *testing.T) {
 			}
 			if write("/api/chat/completions", "refreshed") != 204 || !blockedManagement("OPTIONS", "/api/v1/auths/signout") {
 				t.Fatal("refresh or preflight policy")
+			}
+			browser := func(path, origin string, headers ...string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest("POST", path, strings.NewReader(`{"model":"hhc-chat","messages":[{"role":"user","content":"test"}],"chat_id":"temporary:fixture"}`))
+				req.Host = host
+				req.AddCookie(session)
+				req.Header.Set("Origin", origin)
+				for _, h := range headers {
+					if h == "tab" {
+						h = tabID(req)
+					}
+					if h == "previous-account" {
+						req.Header.Set("Authorization", "Bearer "+h)
+						continue
+					}
+					req.Header.Add("X-Document-Session", h)
+				}
+				w := httptest.NewRecorder()
+				g.ServeHTTP(w, req)
+				return w
+			}
+			refresh := "/api/v1/auths/sessions/refresh/browser"
+			for _, path := range []string{refresh, "/api/v1/auths/sessions/activity", "/api/chat/completions"} {
+				for _, headers := range [][]string{nil, {"stale"}, {"tab", "tab"}, {"tab", "previous-account"}} {
+					if browser(path, g.origin, headers...).Code != 403 {
+						t.Fatal("accepted mismatched session", path)
+					}
+				}
+				if browser(path, "https://other.invalid", "tab").Code != 403 {
+					t.Fatal("cross-origin")
+				}
+			}
+			for _, path := range []string{refresh + "?x", refresh + "/", "/api/v1/auths/sessions/refresh", "/api/v1/auths/signin"} {
+				if browser(path, g.origin, "tab").Code != 403 {
+					t.Fatal("auth route", path)
+				}
+			}
+			want := fmt.Sprintf("{\"expires_at\":%d}\n", g.sessions[session.Value].expiry.Unix())
+			if w := browser(refresh, g.origin, "tab"); w.Code != 200 || w.Body.String() != want || len(w.Result().Cookies()) != 0 {
+				t.Fatal("browser expiry disclosure or rotation")
+			}
+			if browser("/api/v1/auths/sessions/activity", g.origin, "tab").Code != 204 || browser("/api/chat/completions", g.origin, "tab").Code != 204 {
+				t.Fatal("bound browser action")
+			}
+			for _, key := range []string{"", "stale", "bound"} {
+				req := httptest.NewRequest("GET", pollingPath+"?EIO=4&transport=polling", nil)
+				req.Host = host
+				req.AddCookie(session)
+				want := 403
+				if key == "bound" {
+					key = tabID(req)
+					want = 204
+				}
+				if key != "" {
+					req.Header.Set("X-Document-Session", key)
+				}
+				w := httptest.NewRecorder()
+				g.ServeHTTP(w, req)
+				if w.Code != want {
+					t.Fatal("reconnect binding", w.Code)
+				}
 			}
 			original := session
 			other := httptest.NewRecorder()
@@ -229,12 +289,12 @@ func TestBridgeOnlyInjectsServerCredentialOnPrivateRoutes(t *testing.T) {
 }
 
 func TestLocalProvisioningAndProviderSettingsAreClosed(t *testing.T) {
-	for _, p := range []string{"/api/v1/files/", "/api/v1/files/test/data/content/update", "/api/v1/knowledge/create", "/api/v1/auths/add", "/api/v1/auths/signup", "/api/v1/auths/admin/config", "/api/v1/users/x/update/role", "/api/v1/auths/update/password", "/api/v1/tether", "/openai/config/update", "/api/v1/configs/import"} {
+	for _, p := range []string{"/api/v1/files/", "/api/v1/files/test/data/content/update", "/api/v1/knowledge/create", "/api/v1/auths/add", "/api/v1/auths/signin", "/api/v1/auths/signup", "/api/v1/auths/admin/config", "/api/v1/users/x/update/role", "/api/v1/auths/update/password", "/api/v1/tether", "/openai/config/update", "/api/v1/configs/import"} {
 		if !blockedManagement("POST", p) {
 			t.Error(p)
 		}
 	}
-	for _, p := range []string{"/api/v1/auths/signin", "/api/v1/auths/signout", "/api/chat/completions"} {
+	for _, p := range []string{"/api/v1/auths/signout", "/api/chat/completions"} {
 		if blockedManagement("POST", p) {
 			t.Error(p)
 		}

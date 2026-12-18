@@ -6,3 +6,4 @@
 *_test.go
 !workspace.js
 !agent.js
+!session.js

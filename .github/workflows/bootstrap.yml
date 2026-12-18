@@ -8,7 +8,7 @@ on:
         required: true
       stage:
         type: choice
-        options: [migrate, inference, webui]
+        options: [migrate, inference, webui, webui-account, webui-rollback]
         required: true
       migration_execution:
         description: Exact verified execution name from the migration stage, required for inference
@@ -16,7 +16,7 @@ on:
         required: false
       reviewed:
         type: string
-        description: Leave empty for preview. To create, copy the exact reviewed preview digest.
+        description: Leave empty for preview. To apply, copy the exact reviewed preview digest.
         required: false
 permissions:
   contents: read
@@ -75,7 +75,15 @@ jobs:
           client-id: ${{ vars.AZURE_DEPLOY_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Review or change only the WebUI admission image
+        if: inputs.stage == 'webui-account' || inputs.stage == 'webui-rollback'
+        env:
+          STAGE: ${{ inputs.stage }}
+          REVIEWED: ${{ inputs.reviewed }}
+          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: python3 infra/webui_account.py
       - name: Review or create a single new private workload
+        if: inputs.stage != 'webui-account' && inputs.stage != 'webui-rollback'
         env:
           STAGE: ${{ inputs.stage }}
           REVIEWED: ${{ inputs.reviewed }}
