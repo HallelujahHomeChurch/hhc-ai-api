@@ -123,3 +123,24 @@ func TestClientScopes(t *testing.T) {
 		t.Errorf("missing %s", b)
 	}
 }
+func TestNativeSecondTurnAndAlternateEntry(t *testing.T) {
+	const raw = `{"model":"hhc-chat","chat_id":"temporary:fixture","messages":[{"role":"user","content":"one"},{"role":"assistant","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello "},{"type":"output_text","text":"world"}]}]},{"role":"user","content":"two"}]}`
+	r := httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(raw))
+	if !nativeChat(r) {
+		t.Fatal("second turn rejected")
+	}
+	b, _ := io.ReadAll(r.Body)
+	if !strings.Contains(string(b), "hello world") || strings.Contains(string(b), "output_text") {
+		t.Fatal("wrong history")
+	}
+	for _, k := range []string{"function_call", "image_url"} {
+		if nativeChat(httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(strings.Replace(raw, "output_text", k, 1)))) {
+			t.Fatal(k)
+		}
+	}
+	for _, p := range []string{"/api/v1/chats/new", "/api/v1/chats/import", "/api/message", "/api/v1/messages", "/api/embeddings", "/api/v1/users/user/settings/update", "/api/v1/chat/completions/", "/api/chat/actions/exec"} {
+		if !blockedManagement("POST", p) {
+			t.Fatal(p)
+		}
+	}
+}

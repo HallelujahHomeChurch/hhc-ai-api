@@ -72,6 +72,12 @@ func nativeChat(r *http.Request) bool {
 		v, _ := entry.(map[string]any)
 		role, _ := v["role"].(string)
 		content, _ := v["content"].(string)
+		if items, has := v["output"]; has {
+			if role != "assistant" || content != "" {
+				return false
+			}
+			content = assistantText(items)
+		}
 		if role != "assistant" && role != "user" && role != "system" || content == "" {
 			return false
 		}
@@ -130,4 +136,30 @@ func nativeChat(r *http.Request) bool {
 	r.Header.Set("Content-Length", strconv.Itoa(len(b)))
 	r.Header.Set("Content-Type", "application/json")
 	return true
+}
+
+// WebUI serializes previous streamed answers as output items on the next turn.
+// Reconstruct text only, dropping item metadata, annotations and model IDs.
+func assistantText(items any) string {
+	list, _ := items.([]any)
+	var b strings.Builder
+	for _, entry := range list {
+		m, _ := entry.(map[string]any)
+		if m["type"] != "message" || m["role"] != "assistant" {
+			return ""
+		}
+		parts, _ := m["content"].([]any)
+		if len(parts) == 0 {
+			return ""
+		}
+		for _, part := range parts {
+			p, _ := part.(map[string]any)
+			t, ok := p["text"].(string)
+			if !ok || p["type"] != "output_text" {
+				return ""
+			}
+			b.WriteString(t)
+		}
+	}
+	return b.String()
 }

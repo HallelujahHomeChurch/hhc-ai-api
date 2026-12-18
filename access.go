@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -185,19 +186,29 @@ func (g *accessGate) currentRole(ctx context.Context, v accessSession) bool {
 
 // Account owns all provisioning and connection settings. Permit only
 // trusted sign-in, sign-out and the session read under the local auth router.
+var ephemeralRun = regexp.MustCompile(`^/api/v1/(?:runs/[0-9a-zA-Z_-]+/cancel|chats/(?:temporary|local):[a-zA-Z0-9_-]+(?::[a-f0-9-]+)?/runs/(?:cancel|resume))$`)
+
 func blockedManagement(method, path string) bool {
-	if strings.HasPrefix(path, "/api/v1/models") && method != "GET" && method != "HEAD" {
-		return true
+	if method != "GET" && method != "HEAD" {
+		if method != "POST" {
+			return true
+		}
+		switch path {
+		case "/api/v1/auths/signin", "/api/v1/auths/signout", pollingPath, "/api/chat/completions", "/api/v1/chat/completions":
+			return false
+		default:
+			return !ephemeralRun.MatchString(path)
+		}
 	}
 	if strings.HasPrefix(path, "/api/v1/auths") {
-		return !(method == "GET" && path == "/api/v1/auths/" || method == "POST" && (path == "/api/v1/auths/signin" || path == "/api/v1/auths/signout"))
+		return method != "GET" || path != "/api/v1/auths/"
 	}
 	for _, prefix := range []string{"/priv", "/admin", "/workspace", "/api/v1/skills", "/api/v1/automations", "/api/v1/tool_servers", "/api/v1/terminal", "/api/v1/code", "/api/v1/notes", "/api/v1/evaluations", "/api/v1/groups", "/api/v1/channels", "/api/v1/teams", "/openai", "/ollama", "/tether", "/api/v1/tether", "/api/v1/configs", "/api/v1/functions", "/api/v1/tools", "/api/v1/pipelines", "/api/v1/files", "/api/v1/knowledge", "/api/v1/retrieval"} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
 	}
-	return strings.HasPrefix(path, "/api/v1/users") && method != "GET" && method != "HEAD" && path != "/api/v1/users/user/settings/update"
+	return false
 }
 
 func denyUI(w http.ResponseWriter) { http.Error(w, "Access denied", 403) }
