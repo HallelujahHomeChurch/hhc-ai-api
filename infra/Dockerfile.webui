@@ -1,0 +1,12 @@
+# Open WebUI v0.14.2-slim, linux/amd64. Keep upstream branding and startup.
+FROM ghcr.io/open-webui/open-webui@sha256:65cef902285a0f1354f591c322d6f8c987327981b0b5372ef14e8cf03dce5932
+USER 0:0
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --only-upgrade -y \
+        libc6 libc-bin libssl3t64 login.defs openssl openssl-provider-legacy passwd \
+    && rm -rf /var/lib/apt/lists/* \
+    && echo 'cryptography==50.0.0 --hash=sha256:82148ec5bddac30b51a5b3c1945075f896fa022cb93f8e4a01e9f6ee95292c5f' | \
+       python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /dev/stdin \
+    && python -c 'from cryptography.hazmat.primitives import hashes; assert hashes.SHA256().digest_size == 32' \
+    && chown -R 10001:10001 /app/backend/data
+ENV HOME=/app/backend/data PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
