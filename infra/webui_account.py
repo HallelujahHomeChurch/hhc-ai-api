@@ -12,11 +12,11 @@ from bootstrap import API, az, images, require, resource_id, wait
 
 # Immutable baseline of the previous verified private release, also used for rollback.
 BASELINE = {
-    "account": "febe9a474617b04e49b6362439257b78d908cb35d753ed740b734251d2217f7c",
+    "account": "ebc0e16bceefd78c688b26ba83cdd3dc3a5a2de85764c9487dd03125712bc2ab",
     "chat": "e7b26cf32ea8da300350b606927c69861aa91177a99bea4541ef02238370e220",
     "document-worker": "4214b622dfa745e258514c4cee3e1bd355f4e929573c22a9c7a3aaf043b82e1d",
 }
-INFERENCE = "febe9a474617b04e49b6362439257b78d908cb35d753ed740b734251d2217f7c"
+INFERENCE = "ebc0e16bceefd78c688b26ba83cdd3dc3a5a2de85764c9487dd03125712bc2ab"
 CHAT_STAGES = ("chat-models", "chat-rollback")
 KINDS = {
     "inference": "api",
