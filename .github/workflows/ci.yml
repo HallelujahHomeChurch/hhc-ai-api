@@ -15,7 +15,7 @@ jobs:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
-        options: --health-cmd "pg_isready -U fixture" --health-interval 5s --health-timeout 5s --health-retries 10
+        options: --health-cmd "pg_isready -U fixture -d ai_test" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       AI_TEST_DATABASE_URL: postgres://fixture@localhost:5432/ai_test?sslmode=disable
     steps:
