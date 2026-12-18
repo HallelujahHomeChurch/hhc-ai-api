@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -66,6 +67,10 @@ func (j *agentJob) media(t, verb string) agentPreview {
 			break
 		}
 		c := agentChange{Method: "POST", Path: "/admin/studio/broadcasts", Body: agentRow{"sourceId": id, "expectedSourceRevision": source.num("revision"), "title": title, "description": v["description"], "scheduledAt": scheduled.UTC().Format(time.RFC3339), "cover": agentRow{"mode": "auto"}, "operationKey": j.proposal.operation}, Expected: agentRow{"sourceId": id, "mode": "scheduled"}}
+		// Gateway limits the complete JSON body, including escaping, to 16 KiB.
+		if raw, err := json.Marshal(c.Body); err != nil || len(raw) > 16<<10 {
+			break
+		}
 		return agentWrite(c, nil, title, v["description"], source.str("name")+" · "+id, "台北時間 "+v["time"], "建立私人草稿，自動擷取縮圖。請至控制室公告與開播。正常停止串流後會自動結束，回放處理完成後自動發布。")
 	case "notifications":
 		if len(v["name"]) > 120 || len(v["body"]) > 20000 {

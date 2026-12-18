@@ -254,3 +254,21 @@ func TestAgentOperationsOutageKeepsIndependentTools(t *testing.T) {
 	}
 	a.preview(agentInput{Tool: "news.create", Values: map[string]string{"date": "2026-12-18", "title": "測試", "body": "內容"}})
 }
+
+func TestLivePreviewFitsGateway(t *testing.T) {
+	a := agentSetup(t, "cms:recordings:read", "cms:recordings:write", "cms:recordings:publish")
+	a.handle = func(r *http.Request) string {
+		if r.Method != "GET" || r.URL.Path != "/api/admin/broadcast-sources" {
+			t.Fatal("unexpected action")
+		}
+		return `{"data":[{"id":"fixture","configured":true,"revision":1,"name":"test"}]}`
+	}
+	j := agentJob{g: a.g, r: httptest.NewRequest("POST", "/", nil), v: a.g.sessions["one"], values: map[string]string{"id": "fixture", "time": "2099-02-01T12:00", "title": "fixture", "description": "test"}}
+	if j.media("live", "create").Change.Method != "POST" {
+		t.Fatal("valid draft rejected")
+	}
+	j.values["description"] = strings.Repeat("🎵", 4700)
+	if j.media("live", "create").Change.Method != "" {
+		t.Fatal("oversized draft offered for confirmation")
+	}
+}
