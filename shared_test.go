@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -78,6 +79,56 @@ func TestPublisherFixedGrantAndCleanup(t *testing.T) {
 		g.workspace(w, publishFixture(examplePublish), accessSession{role: "admin"})
 		if (w.Code == 200) == fail || !reflect.DeepEqual(roles, []string{"admin", "user"}) || strings.Contains(w.Body.String(), "fixture-only") {
 			t.Fatal(w.Code, roles)
+		}
+	}
+}
+
+func TestRetireRevokesHistoryBeforeDeactivation(t *testing.T) {
+	const id = "hhc-shared-abcdefghijklmnopqrstuvwx"
+	for _, fail := range []bool{true, false} {
+		r := publishFixture(`{"id":"` + id + `","version":"v1","action":"retire","confirm":true,"name":"範例","content":"hello"}`)
+		ctx, cancel := context.WithCancel(r.Context())
+		r = r.WithContext(ctx)
+		revoked, updated := false, false
+		g := accessGate{origin: uiOrigin, client: &http.Client{Transport: localIAM(func(req *http.Request) (*http.Response, error) {
+			raw := ""
+			switch req.URL.Path {
+			case "/api/v1/auths/signin":
+				raw = `{"email":"` + sharedOwner + `","role":"user","token":"fixture"}`
+			case skillsPath + "/id/" + id:
+				raw = `{"write_access":true,"is_active":true,"version_id":"v1"}`
+			case skillsPath + "/id/" + id + "/access/update":
+				if fail {
+					return nil, ErrUnavailable
+				}
+				revoked = true
+				cancel()
+				raw = `{"id":"` + id + `","access_grants":[]}`
+			case skillsPath + "/id/" + id + "/update":
+				if !revoked || req.Context().Err() != nil {
+					t.Fatal("unsafe retire")
+				}
+				updated = true
+				raw = `{"id":"` + id + `","is_active":false,"access_grants":[],"version_id":"v2"}`
+			default:
+				t.Fatal(req.URL.Path)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
+		})}}
+		w := httptest.NewRecorder()
+		g.workspace(w, r, accessSession{role: "admin"})
+		cancel()
+		if updated == fail || (w.Code == 200) == fail {
+			t.Fatal(updated, w.Code)
+		}
+	}
+}
+
+func TestSharedOnlyCurrentVersion(t *testing.T) {
+	const path = skillsPath + "/id/hhc-shared-abcdefghijklmnopqrstuvwx"
+	for _, suffix := range []string{"", "?version_id=old", "/history", "/files/content", "/history/old"} {
+		if skillRequest(httptest.NewRequest("GET", path+suffix, nil), true) != (suffix == "") {
+			t.Fatal(suffix)
 		}
 	}
 }

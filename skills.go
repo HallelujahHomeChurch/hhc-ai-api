@@ -34,6 +34,9 @@ func skillRequest(r *http.Request, bound bool) bool {
 		return false
 	}
 	if r.Method == "GET" {
+		if strings.HasPrefix(path, "/id/"+sharedPrefix) {
+			return sharedID.MatchString(strings.TrimPrefix(path, "/id/")) && r.URL.RawQuery == "" && !r.URL.ForceQuery
+		}
 		return path == "/" || path == "/list" || skillRead.MatchString(path)
 	}
 	if r.URL.RawQuery != "" || r.URL.ForceQuery {

@@ -115,6 +115,26 @@ func (g *accessGate) publishSkill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Revoke first. Inactive records alone still expose native version history.
+	// Finish the bounded cleanup even if the browser closes after confirmation.
+	if token != "" && p.Action == "retire" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		revoke, _ := http.NewRequestWithContext(ctx, "POST", webuiLocal+skillsPath+"/id/"+p.ID+"/access/update", strings.NewReader(`{"access_grants":[]}`))
+		revoke.Header.Set("Authorization", "Bearer "+token)
+		revoke.Header.Set(trustedUser, sharedOwner)
+		revoke.Header.Set(trustedRole, role)
+		revoke.Header.Set("Content-Type", "application/json")
+		var result struct {
+			ID     string
+			Grants []any `json:"access_grants"`
+		}
+		if !g.read(revoke, &result) || result.ID != p.ID || result.Grants == nil || len(result.Grants) != 0 {
+			http.Error(w, "check access", 503)
+			return
+		}
+	}
 	if token != "" {
 		req, _ := http.NewRequestWithContext(ctx, "POST", webuiLocal+skillsPath+path, bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
@@ -133,24 +153,13 @@ func (g *accessGate) publishSkill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !ok || saved.ID != p.ID || saved.Active != (p.Action != "retire") || len(saved.Grants) != 1 || saved.Grants[0].Principal != "*" || saved.Grants[0].Type != "user" || saved.Grants[0].Permission != "read" {
+	granted := len(saved.Grants) == 1 && saved.Grants[0].Principal == "*" && saved.Grants[0].Type == "user" && saved.Grants[0].Permission == "read"
+	if p.Action == "retire" {
+		granted = saved.Grants != nil && len(saved.Grants) == 0
+	}
+	if !ok || saved.ID != p.ID || saved.Active != (p.Action != "retire") || !granted {
 		http.Error(w, "check current version", 409)
 		return
-	}
-	if p.Action == "retire" {
-		revoke, _ := http.NewRequestWithContext(ctx, "POST", webuiLocal+skillsPath+"/id/"+p.ID+"/access/update", strings.NewReader(`{"access_grants":[]}`))
-		revoke.Header.Set("Authorization", "Bearer "+token)
-		revoke.Header.Set(trustedUser, sharedOwner)
-		revoke.Header.Set(trustedRole, role)
-		revoke.Header.Set("Content-Type", "application/json")
-		var result struct {
-			ID     string
-			Grants []any `json:"access_grants"`
-		}
-		if !g.read(revoke, &result) || result.ID != p.ID || len(result.Grants) != 0 {
-			http.Error(w, "check access", 503)
-			return
-		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"id": p.ID, "version": saved.Version})
