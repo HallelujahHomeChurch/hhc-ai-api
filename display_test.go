@@ -78,3 +78,17 @@ func TestAccountDisplayBoundToCurrentSession(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayFieldsRemovedBeforeChat(t *testing.T) {
+	for _, tier := range chatTiers {
+		raw := fmt.Sprintf(`{"model":%q,"chat_id":"temporary:test","messages":[{"role":"user","content":"hi","name":"private-name"}],"variables":{"{{USER_EMAIL}}":"private-email@example.invalid","{{USER_NAME}}":"private-name"},"user_message":{"role":"user","content":"hi","user":{"email":"private-email@example.invalid"}}}`, tier.ID)
+		r := httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(raw))
+		if !nativeChat(r) {
+			t.Fatal(tier.ID)
+		}
+		b, e := io.ReadAll(r.Body)
+		if e != nil || strings.Contains(string(b), "private-") || strings.Contains(string(b), "variables") {
+			t.Fatal("profile metadata forwarded")
+		}
+	}
+}
