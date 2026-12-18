@@ -41,7 +41,7 @@ func skillRequest(r *http.Request, bound bool) bool {
 	}
 	match := skillWrite.FindStringSubmatch(path)
 	if match != nil && (match[2] == "delete" || match[2] == "toggle") {
-		return r.ContentLength == 0 && ((r.Method == "DELETE" && match[2] == "delete") || (r.Method == "POST" && match[2] == "toggle"))
+		return !strings.HasPrefix(match[1], sharedPrefix) && r.ContentLength == 0 && ((r.Method == "DELETE" && match[2] == "delete") || (r.Method == "POST" && match[2] == "toggle"))
 	}
 	kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if r.Method != "POST" || kind != "application/json" || r.Body == nil || (path != "/create" && match == nil) {
@@ -55,7 +55,7 @@ func skillRequest(r *http.Request, bound bool) bool {
 	}
 	id, _ := m["id"].(string)
 	name, _ := m["name"].(string)
-	if !skillSlug.MatchString(id) || strings.TrimSpace(name) == "" || len(name) > 256 || match != nil && id != match[1] {
+	if strings.HasPrefix(id, sharedPrefix) || strings.HasPrefix(strings.TrimSpace(name), "共用 ·") || !skillSlug.MatchString(id) || strings.TrimSpace(name) == "" || len(name) > 256 || match != nil && id != match[1] {
 		return false
 	}
 	for k, v := range m {

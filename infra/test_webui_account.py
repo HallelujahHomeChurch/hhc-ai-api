@@ -36,7 +36,7 @@ class TestAdmissionRelease(unittest.TestCase):
         }
         self.p["template"]["containers"][1]["env"] = [
             {"name": "ENABLE_PERSISTENT_CONFIG", "value": "false"},
-            w.SINGLE.copy(),
+            w.SINGLE.copy(), w.SKILLS.copy(),
         ]
         self.app = {"id": self.rid, "properties": self.p, "identity": {}}
 
@@ -65,7 +65,7 @@ class TestAdmissionRelease(unittest.TestCase):
             with patch.dict(p, {key: value}), self.assertRaises(ValueError):
                 w.serving({"properties": p}, self.target, True, True)
 
-    def test_inference_only_chat_changes_and_three_tiers_rollback(self):
+    def test_inference_image_only_preserves_routes_and_rollback(self):
         rid = w.resource_id("fixture", "inference")
         self.app["id"] = rid
         rev = "hhc-ai-api--fixture"
@@ -75,7 +75,7 @@ class TestAdmissionRelease(unittest.TestCase):
         tiers = json.loads(w.Path(w.__file__).with_name("chat_routes.json").read_text())
         other = {"line": {"fixture": True}}
         previous = dict(other, **tiers)
-        del previous["webui_terra"]
+
         container = {
             "name": "inference",
             "image": w.image("inference", w.INFERENCE),
@@ -109,12 +109,12 @@ class TestAdmissionRelease(unittest.TestCase):
             self.assertEqual(back["image"], container["image"])
             self.assertEqual(json.loads(back["env"][0]["value"]), previous)
 
-    def test_only_image_and_skill_access_change_and_rollback_is_exact(self):
+    def test_account_image_only_preserves_permissions_and_rollback(self):
         start = deepcopy(self.app)
         digest, body, *_ = self.plan()
         self.assertEqual(self.app, start)
         self.p["template"]["containers"][0]["image"] = w.image("account", self.target)
-        self.p["template"]["containers"][1]["env"].append(w.SKILLS.copy())
+
         self.assertEqual(body, {"properties": {"template": self.p["template"]}})
         other, undo, *_ = self.plan("webui-rollback")
         self.assertNotEqual(digest, other)

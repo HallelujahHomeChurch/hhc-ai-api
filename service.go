@@ -196,7 +196,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reject(w, 400)
 			return
 		}
-		a := attempt{id, provider, work, price.Model, price.reserve(int64(len(payload))+4096, out), s.caps[provider], binding}
+		a := attempt{id, provider, work, price.Model, price.reserve(reserveInput(work, rt.OpenAI.Model, m, len(payload)), out), s.caps[provider], binding}
 		switch err := s.ledger.reserve(ctx, a); err {
 		case nil:
 		case errCap:

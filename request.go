@@ -170,3 +170,43 @@ func validate(raw []byte, work string, maxOutput int64) (map[string]any, int64) 
 	m["max_output_tokens"] = n
 	return m, n
 }
+
+// A PNG data URI is a transport encoding. Only the validated recognition
+// request for the pinned Terra revision has this reservation policy. Keep
+// every non-image byte, the envelope allowance, peak tariff and output cap.
+// The Vision guide rejects above 30,000 patches before multipliers. Reserve
+// 262,144 units for a large image (over 8 per patch), not a billing estimate.
+// https://developers.openai.com/api/docs/guides/images-vision
+func reserveInput(work, revision string, m map[string]any, size int) int64 {
+	full := int64(size) + 4096
+	if work != "recognition" || revision != "gpt-6.1-terra-2026-10-26" {
+		return full
+	}
+	const budget = 262144
+	const prefix = "data:image/png;base64,"
+	items, _ := m["input"].([]any)
+	for _, entry := range items {
+		item, _ := entry.(map[string]any)
+		blocks, _ := item["content"].([]any)
+		for _, part := range blocks {
+			block, _ := part.(map[string]any)
+			if block["type"] != "input_image" {
+				continue
+			}
+			u, _ := block["image_url"].(string)
+			if len(block) != 2 || !strings.HasPrefix(u, prefix) {
+				return full
+			}
+			// inputAllowed already checked the PNG header and the one-image rule.
+			data := u[len(prefix):]
+			if len(data) <= budget || len(data) > size || strings.ContainsAny(data, "\r\n") {
+				return full
+			}
+			if _, err := base64.StdEncoding.Strict().DecodeString(data); err != nil {
+				return full
+			}
+			return full - int64(len(data)-budget)
+		}
+	}
+	return full
+}
