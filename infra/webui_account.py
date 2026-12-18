@@ -10,9 +10,9 @@ import subprocess
 
 from bootstrap import API, az, images, require, resource_id, wait
 
-# Immutable baseline of the verified private bootstrap, also used for rollback.
+# Immutable baseline of the previous verified private release, also used for rollback.
 BASELINE = {
-    "account": "8eeb99f66c66b353118408c8f9d0bd9ec121b553e941522c335e18b89dac5e4b",
+    "account": "548c7bcc5a4e72eb1656349b9bc2ad392ae14effe41fd6da99a8276ac0114f75",
     "chat": "e7b26cf32ea8da300350b606927c69861aa91177a99bea4541ef02238370e220",
     "document-worker": "4214b622dfa745e258514c4cee3e1bd355f4e929573c22a9c7a3aaf043b82e1d",
 }

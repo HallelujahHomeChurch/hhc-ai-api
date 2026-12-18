@@ -118,7 +118,7 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 	case r.URL.Path == "/hhc/logout":
 		g.session(r, true)
 		http.SetCookie(w, &http.Cookie{Name: sid, Secure: true, HttpOnly: true, Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode})
-		w.Header().Set("Clear-Site-Data", `"storage", "cache"`)
+		clearBrowserStorage(w)
 		io.WriteString(w, "{}")
 	case v.role == "admin" && strings.HasPrefix(r.URL.Path, "/hhc/agent/"):
 		g.agent(w, r, v)

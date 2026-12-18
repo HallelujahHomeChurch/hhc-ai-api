@@ -114,6 +114,14 @@ func TestAccountAccess(t *testing.T) {
 			if !tc.allowed {
 				return
 			}
+			checkReset := func(w *httptest.ResponseRecorder) {
+				t.Helper()
+				resets := w.Header().Values("Clear-Site-Data")
+				if len(resets) != 1 || resets[0] != `"storage"` || w.Header().Get("Cache-Control") != "private, no-store" {
+					t.Fatal("keep storage isolation without a blocking HTTP cache purge")
+				}
+			}
+			checkReset(done)
 			session := done.Result().Cookies()[0]
 			if visit(cb, session).Code != 403 || visit("/api", session).Code != 204 || exchanges != 1 {
 				t.Fatal("old callback consumed an authenticated session")
@@ -215,8 +223,21 @@ func TestAccountAccess(t *testing.T) {
 				t.Fatal("second session")
 			}
 			session = other.Result().Cookies()[0]
-			if write("/api/v1/auths/signout", "local") != 204 || visit("/api", session).Code != 403 || visit("/api", original).Code != 204 {
+			logout := browser("/api/v1/auths/signout", g.origin, "tab")
+			checkReset(logout)
+			if logout.Code != 204 || visit("/api", session).Code != 403 || visit("/api", original).Code != 204 {
 				t.Fatal("logout did not revoke exactly one session")
+			}
+			session = original
+			duplicate := httptest.NewRecorder()
+			if !g.store(duplicate, g.session(lookup, false)) {
+				t.Fatal("new session")
+			}
+			session = duplicate.Result().Cookies()[0]
+			signout := browser("/hhc/logout", g.origin, "tab")
+			checkReset(signout)
+			if signout.Code != 200 || visit("/api", session).Code != 403 {
+				t.Fatal("workspace logout")
 			}
 			session = original
 			if visit("/openai/config", session).Code != 403 {

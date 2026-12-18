@@ -36,6 +36,6 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 ### 聊天室登入元件修補
 
-使用既有 Bootstrap private AI 的 webui-account 階段。限同一份 main 的成功發布收據，原有三個映像須與首版收據一致。只更換 hhc-webui 的 account 容器映像，保留 chat 與 document-worker。先留空 reviewed，核對現行健康修訂版、來源和目的摘要後，使用相同收據與預覽 SHA256 重跑。完成後核對 100% 流量、未登入阻擋、登入及兩輪暫時聊天。
+使用既有 Bootstrap private AI 的 webui-account 階段。限同一份 main 的成功發布收據，原有三個映像須與前次驗證的正式版本一致。只更換 hhc-webui 的 account 容器映像，保留 chat 與 document-worker。先留空 reviewed，核對現行健康修訂版、來源和目的摘要後，使用相同收據與預覽 SHA256 重跑。完成後核對 100% 流量、未登入阻擋、登入及兩輪暫時聊天。
 
 若新版就緒後驗收失敗，在同一 main 與收據有效期間，以 webui-rollback 重新預演及核准還原。若新版尚未就緒，流程會檢查原版是否仍健康且承接 100% 流量並停止，不覆蓋進行中的變更。主線更動或收據過期後，須另以經審查的修補 PR 重新建立發布證據。這兩階段不影響原有的首次建立流程。
