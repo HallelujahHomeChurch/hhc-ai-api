@@ -185,7 +185,7 @@ func (g *accessGate) currentRole(ctx context.Context, v accessSession) bool {
 }
 
 // Account owns all provisioning and connection settings. Permit only
-// trusted sign-in, sign-out and the session read under the local auth router.
+// sign-out and the session read under the local auth router.
 var ephemeralRun = regexp.MustCompile(`^/api/v1/(?:runs/[0-9a-zA-Z_-]+/cancel|chats/(?:temporary|local):[a-zA-Z0-9_-]+(?::[a-f0-9-]+)?/runs/(?:cancel|resume))$`)
 
 func blockedManagement(method, path string) bool {
@@ -194,7 +194,7 @@ func blockedManagement(method, path string) bool {
 			return true
 		}
 		switch path {
-		case "/api/v1/auths/signin", "/api/v1/auths/signout", pollingPath, "/api/chat/completions", "/api/v1/chat/completions":
+		case "/api/v1/auths/signout", pollingPath, "/api/chat/completions", "/api/v1/chat/completions":
 			return false
 		default:
 			return !ephemeralRun.MatchString(path)
@@ -268,18 +268,41 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.documents(w, r, v)
 		return
 	}
+	binding := r.Header.Values("X-Document-Session")
+	bound := len(binding) == 1 && binding[0] == tabID(r)
+	if len(binding) > 0 && !bound {
+		denyUI(w)
+		return
+	}
+	r.Header.Del("X-Document-Session")
+	// WebUI browser mode asks for an expiry, not a bearer. Only Account
+	// can issue a new session. Never rotate or extend the checked one here.
+	const refresh = "/api/v1/auths/sessions/refresh/browser"
+	if r.URL.Path == refresh || r.URL.Path == "/api/v1/auths/sessions/activity" {
+		if !bound || r.Method != http.MethodPost || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Authorization")) != 0 || r.Header.Get("Content-Encoding") != "" {
+			denyUI(w)
+			return
+		}
+		if r.URL.Path == refresh {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]int64{"expires_at": v.expiry.Unix()})
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
 	if blockedManagement(r.Method, r.URL.Path) {
 		denyUI(w)
 		return
 	}
 	// Tabs share the admission cookie. Require API writes to also identify
 	// the same WebUI account, allowing a refreshed token for that identity.
-	if strings.HasPrefix(r.URL.Path, "/ws") && (r.URL.Path != pollingPath || !g.polling(r, v)) {
+	if strings.HasPrefix(r.URL.Path, "/ws") && (r.URL.Path != pollingPath || !bound || !g.polling(r, v)) {
 		denyUI(w)
 		return
 	}
-	write := r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/v1/auths/signin" && r.URL.Path != pollingPath
-	if write || len(r.Header.Values("Authorization")) != 0 {
+	write := r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != pollingPath
+	if (write && !bound) || len(r.Header.Values("Authorization")) != 0 {
 		auth := r.Header.Values("Authorization")
 		if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") {
 			denyUI(w)

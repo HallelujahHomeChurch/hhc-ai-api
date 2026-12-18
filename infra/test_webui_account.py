@@ -1,0 +1,160 @@
+import unittest
+from copy import deepcopy
+from unittest.mock import patch
+import os
+import json
+
+import webui_account as w
+
+
+class TestAdmissionRelease(unittest.TestCase):
+    def setUp(self):
+        self.rid = w.resource_id("fixture", "webui")
+        self.rev = "hhc-webui--fixture"
+        self.target = "a" * 64
+        self.p = {
+            "configuration": {
+                "activeRevisionsMode": "Single",
+                "ingress": {
+                    "external": False,
+                    "allowInsecure": False,
+                    "targetPort": 8081,
+                    "traffic": [{"latestRevision": True, "weight": 100}],
+                },
+            },
+            "template": {
+                "scale": {"minReplicas": 1, "maxReplicas": 1},
+                "containers": [
+                    {"name": k, "image": w.image(k, v), "args": ["webui-auth"]}
+                    for k, v in w.BASELINE.items()
+                ],
+            },
+            "latestReadyRevisionName": self.rev,
+            "latestRevisionName": self.rev,
+            "provisioningState": "Succeeded",
+            "runningStatus": "Running",
+        }
+        self.app = {"id": self.rid, "properties": self.p, "identity": {}}
+
+    def plan(self, stage="webui-account", commit="main"):
+        return w.preview(self.app, self.rid, stage, commit, self.target)
+
+    def test_only_image_changes_and_rollback_is_exact(self):
+        start = deepcopy(self.app)
+        digest, body, *_ = self.plan()
+        self.assertEqual(self.app, start)
+        self.p["template"]["containers"][0]["image"] = w.image("account", self.target)
+        self.assertEqual(body, {"properties": {"template": self.p["template"]}})
+        other, undo, *_ = self.plan("webui-rollback")
+        self.assertNotEqual(digest, other)
+        self.assertEqual(
+            undo, {"properties": {"template": start["properties"]["template"]}}
+        )
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_digest_binds_inputs_and_live_state(self):
+        digest = self.plan()[0]
+        self.assertNotEqual(digest, self.plan(commit="other")[0])
+        self.p["template"]["containers"][2]["env"] = [{"name": "fixture"}]
+        self.assertNotEqual(digest, self.plan()[0])
+        self.app["identity"]["type"] = "fixture"
+        self.assertNotEqual(digest, self.plan()[0])
+
+    def test_drift_and_wrong_direction_rejected(self):
+        for stage in ("webui", "webui-rollback"):
+            with self.assertRaises(ValueError):
+                self.plan(stage)
+        for key, field, invalid in (
+            (self.p, "latestRevisionName", "hhc-webui--pending"),
+            (self.p["configuration"]["ingress"], "external", True),
+            (self.p["configuration"]["ingress"], "traffic", []),
+            (self.p["template"]["scale"], "maxReplicas", 2),
+            (self.p["template"]["containers"][1], "image", "other"),
+            (self.app, "id", "other"),
+        ):
+            with patch.dict(key, {field: invalid}), self.assertRaises(ValueError):
+                self.plan()
+
+    def test_no_write_before_exact_approval(self):
+        for reviewed in ("", "mismatch", self.plan()[0]):
+            writes = []
+
+            def fake(*args):
+                if args[0] == "account":
+                    return {"id": "fixture"}
+                if "/revisions/" in args[4]:
+                    return {
+                        "properties": {
+                            "healthState": "Healthy",
+                            "active": True,
+                            "trafficWeight": 100,
+                            "template": self.p["template"],
+                        }
+                    }
+                return self.app
+
+            def apply(args, **kwargs):
+                writes.append(args)
+                self.p["template"] = json.loads(args[args.index("--body") + 1])[
+                    "properties"
+                ]["template"]
+                self.p.update(
+                    latestRevisionName="hhc-webui--new",
+                    latestReadyRevisionName="hhc-webui--new",
+                )
+
+            with patch.object(w.subprocess, "run", apply), patch.dict(
+                os.environ,
+                SUBSCRIPTION="fixture",
+                STAGE="webui-account",
+                GITHUB_SHA="main",
+                REVIEWED=reviewed,
+            ), patch.object(w.Path, "read_text", return_value="main"), patch.object(
+                w, "images", return_value={"api": self.target}
+            ), patch.object(
+                w, "az", fake
+            ):
+                if reviewed == "mismatch":
+                    with self.assertRaises(ValueError):
+                        w.main()
+                else:
+                    w.main()
+                self.assertEqual(len(writes), int(len(reviewed) == 64))
+
+    def test_failed_candidate_stops_and_proves_previous_traffic(self):
+        prior = {
+            "properties": {
+                "healthState": "Healthy",
+                "trafficWeight": 100,
+                "active": True,
+                "template": deepcopy(self.p["template"]),
+            }
+        }
+        self.p.update(
+            latestRevisionName="hhc-webui--failed", provisioningState="Failed"
+        )
+        self.p["template"]["containers"][0]["image"] = w.image("account", self.target)
+        with patch.dict(
+            os.environ,
+            SUBSCRIPTION="fixture",
+            STAGE="webui-rollback",
+            GITHUB_SHA="main",
+            REVIEWED="invalid",
+        ), patch.object(w.Path, "read_text", return_value="main"), patch.object(
+            w, "images", return_value={"api": self.target}
+        ), patch.object(
+            w, "az", side_effect=[{"id": "fixture"}, self.app, prior]
+        ), patch.object(
+            w, "patch_template"
+        ) as write:
+            with self.assertRaisesRegex(ValueError, "unsuccessful candidate"):
+                w.main()
+            write.assert_not_called()
+        prior["properties"]["trafficWeight"] = 50
+        with self.assertRaises(ValueError):
+            w.serving(prior, w.BASELINE["account"])
+
+
+if __name__ == "__main__":
+    unittest.main()

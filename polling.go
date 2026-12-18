@@ -26,6 +26,9 @@ type pollOwner struct {
 
 var engineID = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,128}$`)
 
+// A native browser refresh can acknowledge only a UUID request on this socket.
+var refreshAck = regexp.MustCompile(`^42[0-9]{1,9}\["session:refresh","[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"\]$`)
+
 const pollingPath = "/ws/socket.io/"
 
 func (p *pollingSessions) register(res *http.Response, tab string) error {
@@ -98,7 +101,7 @@ func (g *accessGate) polling(r *http.Request, v accessSession) bool {
 		return false
 	}
 	for i, m := range packets {
-		if m == "1" || m == "3" || m == "41" {
+		if m == "1" || m == "3" || m == "41" || refreshAck.MatchString(m) {
 			continue
 		}
 		var token string
