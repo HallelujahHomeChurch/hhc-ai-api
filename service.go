@@ -141,6 +141,8 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	max := int64(1 << 20)
 	timeout := 40 * time.Second
 	switch work {
+	case "webui":
+		max = 2 << 20
 	case "assistant":
 		max = 32 << 10
 		timeout = 6 * time.Second

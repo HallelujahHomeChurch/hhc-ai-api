@@ -1,0 +1,84 @@
+import base64
+import io
+import json
+import subprocess
+import sys
+import unittest
+import zipfile
+
+from convert import extract, render, restrict
+
+
+class Documents(unittest.TestCase):
+    def test_office_round_trip(self):
+        for kind, text in [("docx", "# 聚會\n週報"), ("pptx", "聚會\n週報\n---\n下週\n安排"),
+                           ("xlsx", "聚會,人數\n一,12\n二,8"), ("chart", "聚會,人數\n一,12\n二,8")]:
+            with self.subTest(kind=kind):
+                raw = base64.b64decode(render(text, kind)["data"])
+                data = extract(raw, "xlsx" if kind == "chart" else kind)["text"]
+                self.assertIn("聚會", data)
+                if kind == "chart":
+                    self.assertIn("合計 20", data)
+                    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                        self.assertIn("xl/charts/chart1.xml", z.namelist())
+
+    def test_formula_is_data(self):
+        from openpyxl import load_workbook
+        raw = base64.b64decode(render("A,B\n=2+2,42", "xlsx")["data"])
+        cell = load_workbook(io.BytesIO(raw)).active["A2"]
+        self.assertEqual(cell.data_type, "s")
+        self.assertEqual(cell.value, "=2+2")
+
+    def test_pdf(self):
+        from pypdf import PdfWriter
+        from pypdf.generic import NameObject, DecodedStreamObject, DictionaryObject
+        doc = PdfWriter()
+        page = doc.add_blank_page(200, 200)
+        font = DictionaryObject({NameObject(k): NameObject(v) for k,v in
+                                 [("/Type","/Font"),("/Subtype","/Type1"),("/BaseFont","/Helvetica")]})
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"):font})})
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 12 Tf 10 80 Td (Hello) Tj ET")
+        page[NameObject("/Contents")] = doc._add_object(stream)
+        raw = io.BytesIO()
+        doc.write(raw)
+        self.assertIn("Hello", extract(raw.getvalue(), "pdf")["text"])
+
+    def test_images(self):
+        from PIL import Image
+        for kind in ("png", "jpeg"):
+            raw = io.BytesIO()
+            Image.new("RGB", (1300, 600)).save(raw, kind)
+            img = extract(raw.getvalue(), kind)
+            self.assertTrue(base64.b64decode(img["image"]).startswith(b"\x89PNG"))
+
+    def test_rejected(self):
+        for raw, kind in [(b"\0", "txt"), (b"x"*120001, "txt"), (b"no", "pdf"), (b"raw", "exe")]:
+            with self.assertRaises(ValueError):
+                extract(raw, kind)
+        for name in ("word/vbaProject.bin", "../escape", "word/activeX/file", "word/_rels/a.rels"):
+            raw = io.BytesIO()
+            with zipfile.ZipFile(raw, "w") as z:
+                z.writestr("word/document.xml", "<doc/>")
+                z.writestr(name, '<R><rel TargetMode="External"/></R>')
+            with self.assertRaises(ValueError):
+                extract(raw.getvalue(), "docx")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux worker")
+    def test_sandbox(self):
+        subprocess.run([sys.executable, "-B", "-c", """
+from convert import restrict
+import socket
+restrict()
+try: socket.socket()
+except PermissionError: pass
+else: raise AssertionError()
+"""], check=True)
+        result = subprocess.run([sys.executable, "-IB", "convert.py"], check=True,
+            input=json.dumps({"kind":"docx","text":"test"}).encode(), stdout=subprocess.PIPE)
+        self.assertTrue(json.loads(result.stdout)["data"])
+
+
+if __name__ == "__main__":
+    unittest.main()

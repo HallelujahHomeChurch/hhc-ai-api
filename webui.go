@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"net/http"
 	"time"
 	"unicode/utf8"
@@ -16,6 +18,7 @@ const alias = "hhc-chat"
 // metadata, or the arbitrary URLs accepted by broader compatible APIs.
 func chatRequest(raw []byte, limit int64) ([]byte, bool) {
 	var v struct {
+		PNG      string `json:"document_png"`
 		Model    string `json:"model"`
 		Messages []struct {
 			Role    string `json:"role"`
@@ -41,7 +44,27 @@ func chatRequest(raw []byte, limit int64) ([]byte, bool) {
 	if n := max(v.Max, v.MaxCompletion); n > 0 {
 		limit = n
 	}
-	b, _ := json.Marshal(map[string]any{"store": false, "max_output_tokens": limit, "input": v.Messages})
+	var input any = v.Messages
+	if v.PNG != "" {
+		raw, e := base64.StdEncoding.Strict().DecodeString(v.PNG)
+		if e != nil || len(raw) > 700000 || v.Messages[len(v.Messages)-1].Role != "user" {
+			return nil, false
+		}
+		cfg, e := png.DecodeConfig(bytes.NewReader(raw))
+		if e != nil || cfg.Width > 768 || cfg.Height > 768 {
+			return nil, false
+		}
+		var items []any
+		for i, m := range v.Messages {
+			if i < len(v.Messages)-1 {
+				items = append(items, m)
+				continue
+			}
+			items = append(items, map[string]any{"role": "user", "content": []any{map[string]string{"type": "input_text", "text": m.Content}, map[string]string{"type": "input_image", "image_url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)}}})
+		}
+		input = items
+	}
+	b, _ := json.Marshal(map[string]any{"store": false, "max_output_tokens": limit, "input": input})
 	return b, v.Stream
 }
 

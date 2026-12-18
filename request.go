@@ -90,7 +90,7 @@ func inputAllowed(input any, work string) bool {
 				images++
 				u, _ := block["image_url"].(string)
 				const prefix = "data:image/png;base64,"
-				if (work != "recognition" && work != "evaluation") || images > 1 || !strings.HasPrefix(u, prefix) || block["file_id"] != nil {
+				if (work != "recognition" && work != "evaluation" && work != "webui") || images > 1 || !strings.HasPrefix(u, prefix) || block["file_id"] != nil {
 					return false
 				}
 				cfg, err := png.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(u[len(prefix):])))

@@ -34,6 +34,7 @@ type accessSession struct {
 	state, verifier, access, user, role, localToken string
 }
 type accessGate struct {
+	desk           *desk
 	origin, secret string
 	initial        bool
 	client         *http.Client
@@ -205,12 +206,16 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			denyUI(w)
 			return
 		}
-		http.Redirect(w, r, "/", 303)
+		target := "/"
+		if g.desk != nil {
+			target = deskPath
+		}
+		http.Redirect(w, r, target, 303)
 		return
 	}
 	v := g.session(r, false)
 	if v.access == "" {
-		if r.Method != "GET" || r.URL.Path != "/" {
+		if r.Method != "GET" || (r.URL.Path != "/" && (g.desk == nil || r.URL.Path != deskPath)) {
 			denyUI(w)
 			return
 		}
@@ -234,6 +239,10 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			denyUI(w)
 			return
 		}
+	}
+	if r.URL.Path == deskPath || strings.HasPrefix(r.URL.Path, deskPath+"/") {
+		g.documents(w, r, v)
+		return
 	}
 	if blockedManagement(r.Method, r.URL.Path) {
 		denyUI(w)
@@ -290,6 +299,13 @@ func webuiAccess() error {
 		pr.Out.Header.Set("Authorization", pr.In.Header.Get("Authorization"))
 	}}
 	g := &accessGate{origin: origin, secret: secret, initial: phase == "bootstrap", client: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, backend: proxy, sessions: map[string]accessSession{}}
+	if os.Getenv("DOCUMENT_STORAGE") != "" {
+		store, master, err := storage()
+		if err != nil {
+			return ErrUnavailable
+		}
+		g.desk = &desk{store: store, master: master, scan: scanFile, slots: make(chan struct{}, 2), client: &http.Client{Transport: tr, Timeout: 50 * time.Second, CheckRedirect: g.client.CheckRedirect}, ai: ai, token: token}
+	}
 	server := http.Server{Addr: "127.0.0.1:8081", Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	bridge := http.Server{Addr: "127.0.0.1:8082", Handler: chatBridge(ai, token, tr), ReadHeaderTimeout: server.ReadHeaderTimeout, ReadTimeout: server.ReadTimeout, WriteTimeout: server.WriteTimeout, IdleTimeout: server.IdleTimeout, ErrorLog: server.ErrorLog}
 	stopped := make(chan error, 2)

@@ -10,3 +10,5 @@ hhc-ai-api
 secrets/
 *.env
 *.env.*
+__pycache__/
+*.pyc

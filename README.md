@@ -12,7 +12,7 @@
 
 由受控的內部 HTTPS 入口終止 TLS。應用程式只在隔離網段以 HTTP 監聽 PORT，預設 8080。禁止建立公開路由或記錄請求內容、授權標頭、回應及查詢參數。健康檢查使用 GET /healthz，資料庫就緒檢查使用 GET /readyz。兩者都不做推論。
 
-呼叫端送 POST `/priv/v1/{workload}/responses`，使用 JSON、各用途的 Bearer 服務憑證和每次新請求獨立的 UUID v4 `X-Request-ID`。成功時讀取 `X-AI-Provider` 及 `X-AI-Model`，兩者代表路由與設定的模型或部署。上游回傳的修訂版另見 Responses 的 model。只收非串流、store=false、無背景處理的請求。只允許 LINE 本地函式定義和 PDF 辨識的單張內嵌 PNG。權限、實際工具、結果驗證及發布都由來源服務處理。
+呼叫端送 POST `/priv/v1/{workload}/responses`，使用 JSON、各用途的 Bearer 服務憑證和每次新請求獨立的 UUID v4 `X-Request-ID`。成功時讀取 `X-AI-Provider` 及 `X-AI-Model`，兩者代表路由與設定的模型或部署。上游回傳的修訂版另見 Responses 的 model。只收非串流、store=false、無背景處理的請求。只允許 LINE 本地函式定義，以及 PDF 辨識、評估和私人文件的單張內嵌 PNG。權限、實際工具、結果驗證及發布都由來源服務處理。
 
 | workload | 來源 | 服務憑證 | 最大輸出 tokens | 期限 |
 | --- | --- | --- | ---: | ---: |
@@ -24,11 +24,11 @@
 | line | LINE 群組與預約 | AI_LINE_TOKEN | 2048 | 40 秒 |
 | embedding | LINE 索引和查詢 | AI_EMBEDDING_TOKEN | 0 | 40 秒 |
 | evaluation | 週報離線評估 | AI_EVAL_TOKEN | 16384 | 90 秒 |
-| webui | 同工文字對話 | AI_WEBUI_TOKEN | 4096 | 40 秒 |
+| webui | 同工對話與文件 | AI_WEBUI_TOKEN | 4096 | 40 秒 |
 
 評估須攜帶 X-AI-Expected-Revision，指定的完整模型修訂須同時符合路由設定和提供者回應。向量只收 POST /priv/v1/embedding/embeddings，兩端固定 text-embedding-3-small 與 1536 維，兩端輸入費率必須與 LINE v1 的每百萬 tokens 20,000 微美元相同，輸出費率設為 0。這是內部估算契約，若核定費率不同，須同步更新兩端並驗證後才能啟用。X-AI-Embedding-Version 必須是 shared-text-embedding-3-small-v1，沿用下方 LINE 續行規則。先驗證兩邊向量空間和費率，再以新索引回填及評估。
 
-WebUI 只能呼叫 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions。固定 hhc-chat 別名，支援純文字訊息。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。拒絕指定其他模型、工具、檔案與自訂上游參數。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
+WebUI 只能呼叫 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions。固定 hhc-chat 別名，支援文字訊息及文件模式的一張受限 PNG。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。拒絕指定其他模型、工具、檔案與自訂上游參數。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
 
 所有新請求先透過固定的 CONNECT Proxy 和官方 OpenAI Go SDK 呼叫 Responses 或 Embeddings。只接受明確的 429 餘額、配額或強制支出上限錯誤，最多轉 Azure 一次。不因一般限流、超時、5xx、驗證失敗、無法連線、未判明的錯誤或本地預算不足切換。新請求會再試 OpenAI，補值無須重啟。詳見 [支出限制](https://developers.openai.com/api/docs/guides/spend-limits) 與 [預付點數說明](https://help.openai.com/en/articles/8264644-how-can-i-set-up-prepaid-billing)。
 
@@ -65,3 +65,11 @@ docker build -t hhc-ai-api:check .
 ```
 
 啟用前依序驗證服務、CMS 文字、後台助理、LINE、PDF。各來源僅在完整設定且通過驗收後切入，發生異常時停用該功能或恢復已核准的上一版設定。禁止在單次請求失敗後繞過本服務直連供應商。
+
+## 私人文件工作區
+
+使用者從 HHC Account 私有入口選擇一般聊天或文件工作區。AI 使用者和 AI 管理員都能處理自己的文件。管理員另可使用後台助理，仍須通過每項業務授權。文件處理不會建立網站資產。網站正式檔案需經原本的 CMS 及 Asset API 流程。
+
+支援 UTF-8 TXT、Markdown、CSV、一般 DOCX、XLSX、PPTX、文字型 PDF、JPG、PNG。最多四件，含一張圖片。以固定程式擷取文字與表格、計算數值欄合計及平均、縮小並重編圖片。超過 80 頁、單份擷取文字超過 120000 位元組、合計提問內容超過 220000 位元組、密碼保護、巨集與外部關聯等情況會拒絕。無法擷取無文字的掃描 PDF，工作簿只讀快取數值。原檔名稱只在分頁記憶體保留。
+
+選擇 Word、簡報、Excel、長條圖或純文字可將回答另存新版，輸出受 4096 tokens 限制，不保留原版式、公式或全部嵌入物件。模型僅取得同工送出的問題、最近五輪文字及所選內容。無任意程式執行、檔案工具或網址抓取權限。模型回覆只當文字資料處理。試算表輸出禁止公式與自動連結。若輸出不符合選定格式或空間不足，保留回答並提示未存檔。上線條件見 [私有入口](infra/README.md)。
