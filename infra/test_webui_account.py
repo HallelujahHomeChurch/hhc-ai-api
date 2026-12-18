@@ -39,6 +39,28 @@ class TestAdmissionRelease(unittest.TestCase):
     def plan(self, stage="webui-account", commit="main"):
         return w.preview(self.app, self.rid, stage, commit, self.target)
 
+    def test_unhealthy_revision_can_only_be_rollback_source(self):
+        p = {
+            "healthState": "Unhealthy",
+            "trafficWeight": 100,
+            "active": True,
+            "template": {
+                "containers": [
+                    {"name": "inference", "image": w.image("inference", self.target)}
+                ]
+            },
+        }
+        w.serving({"properties": p}, self.target, True, True)
+        with self.assertRaises(ValueError):
+            w.serving({"properties": p}, self.target, True)
+        for key, value in (
+            ("active", False),
+            ("healthState", "None"),
+            ("trafficWeight", 0),
+        ):
+            with patch.dict(p, {key: value}), self.assertRaises(ValueError):
+                w.serving({"properties": p}, self.target, True, True)
+
     def test_inference_only_chat_changes_and_single_luna_rollback(self):
         rid = w.resource_id("fixture", "inference")
         self.app["id"] = rid

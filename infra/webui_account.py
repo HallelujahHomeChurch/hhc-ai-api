@@ -124,10 +124,14 @@ def preview(app, rid, stage, commit, published):
     return digest, body, rev, old, new
 
 
-def serving(revision, digest, inference=False):
+def serving(revision, digest, inference=False, rollback_source=False):
     p = revision["properties"]
     require(
-        p["healthState"] == "Healthy"
+        (
+            p["healthState"] == "Healthy"
+            or rollback_source
+            and p["healthState"] == "Unhealthy"
+        )
         and p["active"] is True
         and p["trafficWeight"] == 100
     )
@@ -182,14 +186,14 @@ def main():
     def read(path=""):
         return az("rest", "--method", "get", "--url", url + path + suffix)
 
-    def verify_revision(rev, digest):
+    def verify_revision(rev, digest, rollback_source=False):
         require(
             re.fullmatch(
                 r"hhc-ai-api--[a-z0-9-]+" if inference else r"hhc-webui--[a-z0-9-]+",
                 rev,
             )
         )
-        serving(read("/revisions/" + rev), digest, inference)
+        serving(read("/revisions/" + rev), digest, inference, rollback_source)
 
     app = read()
     p = app["properties"]
@@ -204,7 +208,9 @@ def main():
         print("Original revision healthy at 100%, no update applied", flush=True)
         raise ValueError("pending or unsuccessful candidate")
     digest, body, rev, old, new = preview(app, rid, stage, commit, published)
-    verify_revision(rev, old)
+    # Retain the exact active image and traffic checks even when reverting
+    # a revision that became unhealthy after it took traffic.
+    verify_revision(rev, old, stage in ("chat-rollback", "webui-rollback"))
     print(
         "Inference image and chat routes" if inference else "Account image only",
         rev,
