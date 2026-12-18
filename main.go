@@ -94,7 +94,7 @@ func configureWithCredential(env func(string) string, l ledger, cred azcore.Toke
 	}
 	for key, cfg := range plans {
 		work := key
-		if key == "webui_sol" || key == "webui_astra" {
+		if key == "webui_terra" || key == "webui_sol" || key == "webui_astra" {
 			work = "webui"
 		}
 		caller := owner[work]

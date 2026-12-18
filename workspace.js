@@ -41,6 +41,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 </style>
 <button id="launcher" aria-expanded="false" aria-controls="actions">同工工具</button>
 <nav id="actions" hidden aria-label="同工工具">
+<button id="skills">我的 Skills</button>
 <button id="documents">私人文件</button>
 <button id="agent">後台操作</button><button id="exit">登出 AI</button></nav>
 <dialog aria-label="私人文件"><header><strong>HHC</strong><button id="close">關閉</button></header>
@@ -245,6 +246,10 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   const toggle = (show) => {
     el("actions").hidden = !show;
     el("launcher").setAttribute("aria-expanded", String(show));
+  };
+  el("skills").onclick = () => {
+    toggle(false);
+    window.open("/workspace/skills", "_blank", "noopener,noreferrer");
   };
   el("launcher").onclick = () => toggle(el("actions").hidden);
   el("actions").onclick = () => toggle(false);

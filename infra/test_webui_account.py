@@ -35,7 +35,8 @@ class TestAdmissionRelease(unittest.TestCase):
             "runningStatus": "Running",
         }
         self.p["template"]["containers"][1]["env"] = [
-            {"name": "ENABLE_PERSISTENT_CONFIG", "value": "false"}
+            {"name": "ENABLE_PERSISTENT_CONFIG", "value": "false"},
+            w.SINGLE.copy(),
         ]
         self.app = {"id": self.rid, "properties": self.p, "identity": {}}
 
@@ -64,7 +65,7 @@ class TestAdmissionRelease(unittest.TestCase):
             with patch.dict(p, {key: value}), self.assertRaises(ValueError):
                 w.serving({"properties": p}, self.target, True, True)
 
-    def test_inference_only_chat_changes_and_single_luna_rollback(self):
+    def test_inference_only_chat_changes_and_three_tiers_rollback(self):
         rid = w.resource_id("fixture", "inference")
         self.app["id"] = rid
         rev = "hhc-ai-api--fixture"
@@ -73,13 +74,8 @@ class TestAdmissionRelease(unittest.TestCase):
         self.p["template"]["scale"]["maxReplicas"] = 2
         tiers = json.loads(w.Path(w.__file__).with_name("chat_routes.json").read_text())
         other = {"line": {"fixture": True}}
-        previous = dict(
-            other,
-            webui={
-                "OpenAI": {"Model": "gpt-4.1-mini-2025-04-14"},
-                "Azure": {"Model": "hhc-cms-translation-gpt41mini"},
-            },
-        )
+        previous = dict(other, **tiers)
+        del previous["webui_terra"]
         container = {
             "name": "inference",
             "image": w.image("inference", w.INFERENCE),
@@ -111,16 +107,14 @@ class TestAdmissionRelease(unittest.TestCase):
                 preview()
             back = preview("chat-rollback")["containers"][0]
             self.assertEqual(back["image"], container["image"])
-            self.assertEqual(
-                json.loads(back["env"][0]["value"]), dict(other, webui=tiers["webui"])
-            )
+            self.assertEqual(json.loads(back["env"][0]["value"]), previous)
 
-    def test_only_image_and_single_model_change_and_rollback_is_exact(self):
+    def test_only_image_and_skill_access_change_and_rollback_is_exact(self):
         start = deepcopy(self.app)
         digest, body, *_ = self.plan()
         self.assertEqual(self.app, start)
         self.p["template"]["containers"][0]["image"] = w.image("account", self.target)
-        self.p["template"]["containers"][1]["env"].append(w.SINGLE.copy())
+        self.p["template"]["containers"][1]["env"].append(w.SKILLS.copy())
         self.assertEqual(body, {"properties": {"template": self.p["template"]}})
         other, undo, *_ = self.plan("webui-rollback")
         self.assertNotEqual(digest, other)

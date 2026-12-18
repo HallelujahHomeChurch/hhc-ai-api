@@ -97,7 +97,7 @@ func nativeChat(r *http.Request) bool {
 		}
 		messages[i] = map[string]any{"role": role, "content": content}
 	}
-	for _, k := range []string{"files", "tools", "tool_ids", "skill_ids", "filter_ids", "tool_servers", "machine_id", "terminal_id", "model_item", "agent_id"} {
+	for _, k := range []string{"files", "tools", "tool_ids", "filter_ids", "tool_servers", "machine_id", "terminal_id", "model_item", "agent_id"} {
 		if v := m[k]; v != nil {
 			if list, ok := v.([]any); !ok || len(list) != 0 {
 				return false
@@ -105,6 +105,11 @@ func nativeChat(r *http.Request) bool {
 		}
 	}
 	out := map[string]any{"model": model, "messages": messages, "params": map[string]string{"function_calling": "legacy"}}
+	if ids, ok := selectedSkills(m["skill_ids"]); !ok || !validMentions(ids, messages, m["user_message"]) {
+		return false
+	} else if len(ids) > 0 {
+		out["skill_ids"] = ids
+	}
 	for _, key := range []string{"stream", "chat_id", "session_id", "id", "parent_id", "assistant_message_id", "regeneration_message_id"} {
 		if v, ok := m[key]; ok {
 			if v != nil {
