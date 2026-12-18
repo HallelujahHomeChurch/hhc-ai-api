@@ -20,7 +20,7 @@ func TestRecognitionReserve(t *testing.T) {
 		t.Fatal(err)
 	}
 	uri := base64.StdEncoding.EncodeToString(b.Bytes())
-	block := map[string]any{"type": "input_image", "image_url": "data:image/png;base64," + uri}
+	block := map[string]any{"type": "input_image", "detail": "high", "image_url": "data:image/png;base64," + uri}
 	m := map[string]any{"instructions": strings.Repeat("t", 9000), "input": []any{map[string]any{"role": "user", "content": []any{block}}}}
 	body, _ := json.Marshal(m)
 	if !inputAllowed(m["input"], "recognition") {
@@ -34,6 +34,15 @@ func TestRecognitionReserve(t *testing.T) {
 	}
 	if reserveInput("webui", terra, m, len(body)) != full || reserveInput("recognition", "other", m, len(body)) != full {
 		t.Fatal("unrelated route changed")
+	}
+	block["unknown"] = true
+	if reserveInput("recognition", terra, m, len(body)) != full {
+		t.Fatal("unexpected field")
+	}
+	delete(block, "unknown")
+	delete(block, "detail")
+	if reserveInput("recognition", terra, m, len(body)) != full {
+		t.Fatal("unspecified detail")
 	}
 	block["detail"] = "original"
 	if reserveInput("recognition", terra, m, len(body)) != full {

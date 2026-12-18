@@ -194,7 +194,7 @@ func reserveInput(work, revision string, m map[string]any, size int) int64 {
 				continue
 			}
 			u, _ := block["image_url"].(string)
-			if len(block) != 2 || !strings.HasPrefix(u, prefix) {
+			if len(block) != 3 || block["detail"] != "high" || !strings.HasPrefix(u, prefix) {
 				return full
 			}
 			// inputAllowed already checked the PNG header and the one-image rule.
