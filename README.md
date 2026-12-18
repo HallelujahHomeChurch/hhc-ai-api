@@ -26,7 +26,7 @@
 | evaluation | 週報離線評估 | AI_EVAL_TOKEN | 16384 | 90 秒 |
 | webui | 同工文字對話 | AI_WEBUI_TOKEN | 4096 | 40 秒 |
 
-評估須攜帶 X-AI-Expected-Revision，指定的完整模型修訂須同時符合路由設定和提供者回應。向量只收 POST /priv/v1/embedding/embeddings，兩端固定 text-embedding-3-small 與 1536 維，輸出費率設為 0。X-AI-Embedding-Version 必須是 shared-text-embedding-3-small-v1，沿用下方 LINE 續行規則。先驗證兩邊向量空間和費率，再以新索引回填及評估。
+評估須攜帶 X-AI-Expected-Revision，指定的完整模型修訂須同時符合路由設定和提供者回應。向量只收 POST /priv/v1/embedding/embeddings，兩端固定 text-embedding-3-small 與 1536 維，兩端輸入費率必須與 LINE v1 的每百萬 tokens 20,000 微美元相同，輸出費率設為 0。這是內部估算契約，若核定費率不同，須同步更新兩端並驗證後才能啟用。X-AI-Embedding-Version 必須是 shared-text-embedding-3-small-v1，沿用下方 LINE 續行規則。先驗證兩邊向量空間和費率，再以新索引回填及評估。
 
 WebUI 只能呼叫 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions。固定 hhc-chat 別名，支援純文字訊息。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。拒絕指定其他模型、工具、檔案與自訂上游參數。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
 

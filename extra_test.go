@@ -49,3 +49,11 @@ func TestEmbeddingValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddingTariffMatchesLINEV1(t *testing.T) {
+	for _, price := range []int64{19999, 20000, 20001} {
+		if (tariff{Model: embeddingModel, InputMicrosPerMillion: price}).valid("embedding") != (price == 20000) {
+			t.Fatalf("mismatched LINE v1 accounting rate %d", price)
+		}
+	}
+}

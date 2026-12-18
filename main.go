@@ -30,7 +30,8 @@ var validToken = regexp.MustCompile(`^[a-zA-Z0-9_.~-]{32,256}$`)
 
 func (t tariff) valid(work string) bool {
 	if work == "embedding" {
-		return t.Model == embeddingModel && t.InputMicrosPerMillion > 0 && t.InputMicrosPerMillion <= 1e9 && t.OutputMicrosPerMillion == 0 && t.CachedInputMicrosPerMillion == nil && t.CacheWriteMicrosPerMillion == 0 && t.CacheWriteLongMicrosPerMillion == 0
+		// LINE reserves the same rate on both providers for the v1 embedding contract.
+		return t.Model == embeddingModel && t.InputMicrosPerMillion == 20_000 && t.OutputMicrosPerMillion == 0 && t.CachedInputMicrosPerMillion == nil && t.CacheWriteMicrosPerMillion == 0 && t.CacheWriteLongMicrosPerMillion == 0
 	}
 	for _, v := range []*int64{t.CachedInputMicrosPerMillion, &t.CacheWriteMicrosPerMillion, &t.CacheWriteLongMicrosPerMillion} {
 		if v != nil && (*v < 0 || *v > 1e9) {

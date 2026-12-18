@@ -179,7 +179,7 @@ func blockedManagement(method, path string) bool {
 	if strings.HasPrefix(path, "/api/v1/auths") {
 		return !(method == "GET" && path == "/api/v1/auths/" || method == "POST" && (path == "/api/v1/auths/signin" || path == "/api/v1/auths/signout"))
 	}
-	for _, prefix := range []string{"/openai", "/ollama", "/tether", "/api/v1/tether", "/api/v1/configs", "/api/v1/functions", "/api/v1/tools", "/api/v1/pipelines"} {
+	for _, prefix := range []string{"/openai", "/ollama", "/tether", "/api/v1/tether", "/api/v1/configs", "/api/v1/functions", "/api/v1/tools", "/api/v1/pipelines", "/api/v1/files", "/api/v1/knowledge", "/api/v1/retrieval"} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
