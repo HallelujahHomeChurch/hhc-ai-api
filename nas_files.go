@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -16,6 +18,30 @@ import (
 	"unicode"
 	"unicode/utf8"
 )
+
+const nasFilesURL = "https://" + relayName + ":15443/webapi/entry.cgi"
+
+// The readiness identity never carries a personal request. Missing file
+// credentials or an unset dedicated address fail closed without fallback.
+func newNASFileTransport() (http.RoundTripper, error) {
+	tr, err := nasRelayTransport(os.Getenv("NAS_FILES_RELAY_IP"), "/run/secrets/nas-files-relay", (&net.Dialer{Timeout: 3 * time.Second}).DialContext)
+	if err != nil {
+		return nil, err
+	}
+	return nasFileTransport{tr}, nil
+}
+
+type nasFileTransport struct{ transport *http.Transport }
+
+func (t nasFileTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodPost || req.URL.String() != nasFilesURL || req.Host != relayName+":15443" || req.RequestURI != "" || req.URL.Opaque != "" || req.URL.RawPath != "" {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, ErrUnavailable
+	}
+	return t.transport.RoundTrip(req)
+}
 
 // Only trusted server code supplies the pinned mTLS transport, configured
 // root, authenticated user+tab binding, deadline and revocation check.
@@ -117,8 +143,8 @@ func (s *nasSession) close() error {
 	s.cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.files = nil
 	if s.sid != "" {
+		s.files = nil
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_, s.logoutErr = s.call(ctx, "Auth", "logout", map[string]any{"session": nasApp})
@@ -151,7 +177,7 @@ func (s *nasSession) post(ctx context.Context, api, method string, args map[stri
 			form.Set(k, string(b))
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+relayName+":15443/webapi/entry.cgi", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, nasFilesURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, ErrUnavailable
 	}

@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -24,31 +23,61 @@ func checkNASRelay() error {
 	return probeNAS(context.Background(), os.Getenv("NAS_RELAY_IP"), dir, (&net.Dialer{Timeout: 3 * time.Second}).DialContext)
 }
 
-// No browser input, ambient proxy, public trust store or DSM session.
-func probeNAS(ctx context.Context, ip, dir string, dial func(context.Context, string, string) (net.Conn, error)) error {
+// Each connection must complete the private TLS handshake and receive a
+// CertificateRequest before net/http gets a socket for any request bytes.
+// Identity directories are selected separately by the two callers.
+func nasRelayTransport(ip, dir string, dial func(context.Context, string, string) (net.Conn, error)) (*http.Transport, error) {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil || !addr.Is4() || !addr.IsPrivate() {
-		return ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	root, err := os.ReadFile(filepath.Join(dir, "server-ca.pem"))
 	pool := x509.NewCertPool()
 	if err != nil || !pool.AppendCertsFromPEM(root) {
-		return ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "client.pem"), filepath.Join(dir, "client.key"))
 	if err != nil {
-		return ErrUnavailable
+		return nil, ErrUnavailable
 	}
-	var requested atomic.Bool
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dial(ctx, "tcp", net.JoinHostPort(addr.String(), "15443"))
+
+	return &http.Transport{
+		DialTLSContext: func(ctx context.Context, network, dest string) (net.Conn, error) {
+			if network != "tcp" || dest != relayName+":15443" {
+				return nil, ErrUnavailable
+			}
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			conn, err := dial(ctx, "tcp", net.JoinHostPort(addr.String(), "15443"))
+			if err != nil {
+				return nil, ErrUnavailable
+			}
+			requested := false
+			secure := tls.Client(conn, &tls.Config{
+				MinVersion: tls.VersionTLS12, ServerName: relayName, RootCAs: pool,
+				GetClientCertificate: func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					if info.SupportsCertificate(&cert) != nil {
+						return nil, ErrUnavailable
+					}
+					requested = true
+					return &cert, nil
+				},
+			})
+			if secure.HandshakeContext(ctx) != nil || !requested {
+				conn.Close()
+				return nil, ErrUnavailable
+			}
+			return secure, nil
 		},
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: relayName, RootCAs: pool, GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			requested.Store(true)
-			return &cert, nil
-		}},
 		DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 8192,
+	}, nil
+}
+
+// No browser input, ambient proxy, public trust store or DSM session.
+func probeNAS(ctx context.Context, ip, dir string, dial func(context.Context, string, string) (net.Conn, error)) error {
+	tr, err := nasRelayTransport(ip, dir, dial)
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -63,7 +92,7 @@ func probeNAS(ctx context.Context, ip, dir string, dial func(context.Context, st
 	}
 	defer res.Body.Close()
 	mt, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	if err != nil || !requested.Load() || mt != "application/json" || res.StatusCode != http.StatusOK {
+	if err != nil || mt != "application/json" || res.StatusCode != http.StatusOK {
 		return ErrUnavailable
 	}
 	const limit = 16 << 10
