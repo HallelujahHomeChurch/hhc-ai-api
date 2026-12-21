@@ -44,6 +44,29 @@ class Probe(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preview(plan, "test", args, "first", arm)
 
+    def test_masked_plan_only(self):
+        plan = fixture()
+        job = plan["changes"][0]["after"]
+        props = job["properties"]
+        secrets = props["configuration"]["secrets"]
+        for item in secrets:
+            item["name"] = "*******"
+        paths = props["template"]["volumes"][0]["secrets"]
+        for item in paths:
+            item.update(path="*******", secretRef="*******")
+        preview(plan, "test", args, "first", arm)
+        with self.assertRaises(ValueError):
+            nas_probe.verify_job(job, "test", args)
+        with self.assertRaises(ValueError):
+            preview(plan, "test", args, "first", dict(arm, modified=True))
+        paths[0]["path"] = "other"
+        with self.assertRaises(ValueError):
+            preview(plan, "test", args, "first", arm)
+        paths[0]["path"] = "*******"
+        secrets[0]["keyVaultUrl"] += "other"
+        with self.assertRaises(ValueError):
+            preview(plan, "test", args, "first", arm)
+
     def test_drift(self):
         for mutate in (
             lambda cfg, t: cfg.update(triggerType="Schedule"),
