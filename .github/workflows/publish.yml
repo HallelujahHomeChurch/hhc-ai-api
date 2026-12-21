@@ -65,7 +65,7 @@ jobs:
           az keyvault secret show --vault-name alive-vault --name hhc-ai-acr-publish --query value -o tsv --only-show-errors |
             docker login alive.azurecr.io --username hhc-ai-publish --password-stdin
           mkdir receipt
-          cp release/{main.json,webui.json,revision} receipt/
+          cp release/{main.json,webui.json,nas.json,revision} receipt/
           for name in hhc-ai-api hhc-ai-documents hhc-ai-webui; do
             repo="alive.azurecr.io/$name"
             tag="$repo:main-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
