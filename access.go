@@ -39,6 +39,7 @@ type accessGate struct {
 	polls          pollingSessions
 	proposals      agentProposals
 	desk           *desk
+	nas            *nasWorkspace
 	origin, secret string
 	initial        bool
 	client         *http.Client
@@ -81,6 +82,9 @@ func (g *accessGate) session(r *http.Request, consume bool) accessSession {
 	v := g.sessions[c.Value]
 	if consume || !v.expiry.After(time.Now()) {
 		delete(g.sessions, c.Value)
+		if g.nas != nil {
+			g.nas.revoke(c.Value)
+		}
 	}
 	if !v.expiry.After(time.Now()) {
 		return accessSession{}
@@ -291,6 +295,10 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if strings.HasPrefix(r.URL.Path, nasPrefix) {
+		g.nasAPI(w, r, v)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/hhc/") && !strings.HasPrefix(r.URL.Path, deskPath+"/") {
 		g.workspace(w, r, v)
 		return
@@ -376,7 +384,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tab := tabID(r)
 	r.Header.Del("Cookie")
 	r.Header.Set("Authorization", "Bearer "+v.localToken)
-	r = r.WithContext(context.WithValue(r.Context(), workspaceKey{}, workspaceInfo{tab: tab, admin: v.role == "admin", files: g.desk != nil}))
+	r = r.WithContext(context.WithValue(r.Context(), workspaceKey{}, workspaceInfo{tab: tab, admin: v.role == "admin", files: g.desk != nil, nas: g.nas != nil}))
 	g.backend.ServeHTTP(w, r)
 }
 func webuiAccess() error {
@@ -421,6 +429,9 @@ func webuiAccess() error {
 		}
 		go store.cleanup(context.Background())
 		g.desk = &desk{store: store, master: master, slots: make(chan struct{}, 2), client: &http.Client{Transport: tr, Timeout: 50 * time.Second, CheckRedirect: g.client.CheckRedirect}, ai: ai, token: token}
+	}
+	if err := g.initNAS(); err != nil {
+		return err
 	}
 	server := http.Server{Addr: ":8081", Handler: gatewayOnly(g), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	bridge := http.Server{Addr: "127.0.0.1:8082", Handler: chatBridge(ai, token, tr), ReadHeaderTimeout: server.ReadHeaderTimeout, ReadTimeout: server.ReadTimeout, WriteTimeout: server.WriteTimeout, IdleTimeout: server.IdleTimeout, ErrorLog: server.ErrorLog}

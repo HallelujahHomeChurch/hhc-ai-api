@@ -47,8 +47,8 @@ func tabID(r *http.Request) string {
 
 type workspaceKey struct{}
 type workspaceInfo struct {
-	tab          string
-	admin, files bool
+	tab               string
+	admin, files, nas bool
 }
 
 // Attach only to the trusted SPA shell. Never inject credentials into

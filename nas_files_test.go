@@ -23,7 +23,7 @@ type fakeNAS struct {
 }
 
 func (f *fakeNAS) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.String() != "https://nas-relay.internal:15443/webapi/entry.cgi" || req.Method != "POST" || req.GetBody != nil || req.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || req.Context().Err() != nil {
+	if req.URL.String() != "https://nas-files.internal:15444/webapi/entry.cgi" || req.Method != "POST" || req.GetBody != nil || req.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || req.Context().Err() != nil {
 		f.t.Error("bad request")
 	}
 	defer req.Body.Close()
