@@ -19,12 +19,13 @@ import (
 	"unicode/utf8"
 )
 
-const nasFilesURL = "https://" + relayName + ":15443/webapi/entry.cgi"
+const nasFilesName = "nas-files.internal"
+const nasFilesURL = "https://" + nasFilesName + ":15444/webapi/entry.cgi"
 
 // The readiness identity never carries a personal request. Missing file
 // credentials or an unset dedicated address fail closed without fallback.
 func newNASFileTransport() (http.RoundTripper, error) {
-	tr, err := nasRelayTransport(os.Getenv("NAS_FILES_RELAY_IP"), "/run/secrets/nas-files-relay", (&net.Dialer{Timeout: 3 * time.Second}).DialContext)
+	tr, err := nasRelayTransport(nasFilesName, os.Getenv("NAS_FILES_RELAY_IP"), "/run/secrets/nas-files-relay", (&net.Dialer{Timeout: 3 * time.Second}).DialContext)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +35,7 @@ func newNASFileTransport() (http.RoundTripper, error) {
 type nasFileTransport struct{ transport *http.Transport }
 
 func (t nasFileTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method != http.MethodPost || req.URL.String() != nasFilesURL || req.Host != relayName+":15443" || req.RequestURI != "" || req.URL.Opaque != "" || req.URL.RawPath != "" {
+	if req.Method != http.MethodPost || req.URL.String() != nasFilesURL || req.Host != nasFilesName+":15444" || req.RequestURI != "" || req.URL.Opaque != "" || req.URL.RawPath != "" {
 		if req.Body != nil {
 			req.Body.Close()
 		}
@@ -86,7 +87,7 @@ var nasToken = regexp.MustCompile(`^[A-Za-z0-9_.~-]{1,512}$`)
 var nasVolume = regexp.MustCompile(`^/volume[0-9]+$`)
 
 func nasPath(p string) bool {
-	if len(p) > 4096 || !utf8.ValidString(p) || !strings.HasPrefix(p, "/") || path.Clean(p) != p || strings.Contains(p, "/.") || strings.ContainsAny(p, "*?\\%") {
+	if len(p) > 4096 || !utf8.ValidString(p) || !strings.HasPrefix(p, "/") || path.Clean(p) != p || strings.Contains(p, "/.") || strings.ContainsAny(p, ",*?\\%") {
 		return false
 	}
 	for _, r := range p {

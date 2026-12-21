@@ -26,7 +26,13 @@ func checkNASRelay() error {
 // Each connection must complete the private TLS handshake and receive a
 // CertificateRequest before net/http gets a socket for any request bytes.
 // Identity directories are selected separately by the two callers.
-func nasRelayTransport(ip, dir string, dial func(context.Context, string, string) (net.Conn, error)) (*http.Transport, error) {
+func nasRelayTransport(name, ip, dir string, dial func(context.Context, string, string) (net.Conn, error)) (*http.Transport, error) {
+	port := "15443"
+	if name == nasFilesName {
+		port = "15444"
+	} else if name != relayName {
+		return nil, ErrUnavailable
+	}
 	addr, err := netip.ParseAddr(ip)
 	if err != nil || !addr.Is4() || !addr.IsPrivate() {
 		return nil, ErrUnavailable
@@ -37,24 +43,24 @@ func nasRelayTransport(ip, dir string, dial func(context.Context, string, string
 		return nil, ErrUnavailable
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "client.pem"), filepath.Join(dir, "client.key"))
-	if err != nil {
+	if err != nil || (name == nasFilesName && (cert.Leaf == nil || cert.Leaf.Subject.CommonName != "hhc-nas-files")) {
 		return nil, ErrUnavailable
 	}
 
 	return &http.Transport{
 		DialTLSContext: func(ctx context.Context, network, dest string) (net.Conn, error) {
-			if network != "tcp" || dest != relayName+":15443" {
+			if network != "tcp" || dest != name+":"+port {
 				return nil, ErrUnavailable
 			}
 			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			conn, err := dial(ctx, "tcp", net.JoinHostPort(addr.String(), "15443"))
+			conn, err := dial(ctx, "tcp", net.JoinHostPort(addr.String(), port))
 			if err != nil {
 				return nil, ErrUnavailable
 			}
 			requested := false
 			secure := tls.Client(conn, &tls.Config{
-				MinVersion: tls.VersionTLS12, ServerName: relayName, RootCAs: pool,
+				MinVersion: tls.VersionTLS12, ServerName: name, RootCAs: pool,
 				GetClientCertificate: func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 					if info.SupportsCertificate(&cert) != nil {
 						return nil, ErrUnavailable
@@ -75,7 +81,7 @@ func nasRelayTransport(ip, dir string, dial func(context.Context, string, string
 
 // No browser input, ambient proxy, public trust store or DSM session.
 func probeNAS(ctx context.Context, ip, dir string, dial func(context.Context, string, string) (net.Conn, error)) error {
-	tr, err := nasRelayTransport(ip, dir, dial)
+	tr, err := nasRelayTransport(relayName, ip, dir, dial)
 	if err != nil {
 		return err
 	}

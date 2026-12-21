@@ -45,7 +45,7 @@ func TestSeparateChallengeBudget(t *testing.T) {
 func TestAuthenticatedShell(t *testing.T) {
 	for _, path := range []string{"/", "/auth", "/c/test", "/api/html", "/static/logo"} {
 		req := httptest.NewRequest("GET", path, nil)
-		req = req.WithContext(context.WithValue(req.Context(), workspaceKey{}, workspaceInfo{strings.Repeat("a", 64), true, true}))
+		req = req.WithContext(context.WithValue(req.Context(), workspaceKey{}, workspaceInfo{tab: strings.Repeat("a", 64), admin: true, files: true}))
 		resp := &http.Response{Request: req, StatusCode: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}, "Set-Cookie": {"token=local"}}, Body: io.NopCloser(strings.NewReader("<html><head></head><body>Open WebUI</body></html>"))}
 		if err := attachWorkspace(resp); err != nil {
 			t.Fatal(err)

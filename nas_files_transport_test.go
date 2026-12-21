@@ -22,8 +22,8 @@ func TestNASFilesHandshakeBeforeForm(t *testing.T) {
 	if tr, err := newNASFileTransport(); tr != nil || err == nil {
 		t.Fatal("fell back to readiness endpoint")
 	}
-	server, ca, _ := relayFixture(t, relayName)
-	_, client, key := relayFixture(t, "files.invalid")
+	server, ca, _ := relayFixture(t, nasFilesName)
+	_, client, key := relayFixture(t, "hhc-nas-files")
 	dir := t.TempDir()
 	for name, content := range map[string][]byte{"server-ca.pem": ca, "client.pem": client, "client.key": key} {
 		if err := os.WriteFile(filepath.Join(dir, name), content, 0600); err != nil {
@@ -38,7 +38,7 @@ func TestNASFilesHandshakeBeforeForm(t *testing.T) {
 	start := func(mode tls.ClientAuthType) *httptest.Server {
 		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			hits.Add(1)
-			if len(r.TLS.VerifiedChains) == 0 || r.Method != "POST" || r.RequestURI != "/webapi/entry.cgi" || r.Host != relayName+":15443" || r.FormValue("method") != "login" {
+			if len(r.TLS.VerifiedChains) == 0 || r.Method != "POST" || r.RequestURI != "/webapi/entry.cgi" || r.Host != nasFilesName+":15444" || r.FormValue("method") != "login" {
 				t.Error("unexpected form")
 			}
 			w.Header().Set("Location", "/redirect")
@@ -51,8 +51,8 @@ func TestNASFilesHandshakeBeforeForm(t *testing.T) {
 	}
 	oneWay := start(tls.NoClientCert)
 	mutual := start(tls.RequireAndVerifyClientCert)
-	tr, err := nasRelayTransport("10.0.0.9", dir, func(ctx context.Context, network, address string) (net.Conn, error) {
-		if network != "tcp" || address != "10.0.0.9:15443" {
+	tr, err := nasRelayTransport(nasFilesName, "10.0.0.9", dir, func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" || address != "10.0.0.9:15444" {
 			t.Error("unexpected destination")
 		}
 		dest := oneWay
@@ -65,7 +65,7 @@ func TestNASFilesHandshakeBeforeForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := nasFileTransport{tr}
-	for _, target := range []string{nasFilesURL + "?q=x", nasFilesURL + "/other", strings.Replace(nasFilesURL, relayName, "other.invalid", 1), strings.Replace(nasFilesURL, "https", "http", 1), "https://" + relayName + ":15443/ready", "method", "host"} {
+	for _, target := range []string{nasFilesURL + "?q=x", nasFilesURL + "/other", strings.Replace(nasFilesURL, nasFilesName, "other.invalid", 1), strings.Replace(nasFilesURL, "https", "http", 1), "https://" + nasFilesName + ":15444/ready", "method", "host"} {
 		req, _ := http.NewRequestWithContext(t.Context(), "POST", nasFilesURL, strings.NewReader("dummy"))
 		switch target {
 		case "method":
