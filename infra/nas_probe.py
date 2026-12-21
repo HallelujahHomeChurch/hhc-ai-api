@@ -1,4 +1,5 @@
 """Create one reviewed manual discovery job. No DSM credentials or WebUI changes."""
+import copy
 import hashlib
 import ipaddress
 import json
@@ -78,7 +79,22 @@ def preview(plan, sub, args, revision, template):
     (change,) = [c for c in plan["changes"] if c["changeType"] not in ("Ignore", "NoChange")]
     require(change["changeType"] == "Create" and not change.get("before"))
     require(change["resourceId"].lower() == job_id(sub).lower())
-    verify_job(change["after"], sub, args)
+    # ARM what-if masks the three names and their volume mappings. Only
+    # reconstruct this exact shape from the independently pinned CI template.
+    # The raw response remains part of the digest. Live GETs never use this.
+    job = copy.deepcopy(change["after"])
+    cfg = job["properties"]["configuration"]
+    if any(s["name"] == "*******" for s in cfg["secrets"]):
+        require(hashlib.sha256(json.dumps(template, sort_keys=True).encode()).hexdigest() ==
+                "36c52a838e1fbde75f325bd62d4ecc274ea6ab0c1cad1ce2c0bf3f110d0d749b")
+        bindings = template["variables"]["bindings"]
+        (volume,) = job["properties"]["template"]["volumes"]
+        require(volume["secrets"] == [dict(secretRef="*******", path="*******")] * len(bindings))
+        require([s["name"] for s in cfg["secrets"]] == ["*******"] * len(bindings))
+        for secret, binding in zip(cfg["secrets"], bindings):
+            secret["name"] = binding["name"]
+        volume["secrets"] = [dict(secretRef=b["name"], path=b["path"]) for b in bindings]
+    verify_job(job, sub, args)
     return hashlib.sha256(json.dumps([revision, template, args, change], sort_keys=True).encode()).hexdigest()
 
 
