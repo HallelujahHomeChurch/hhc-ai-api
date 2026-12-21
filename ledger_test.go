@@ -44,7 +44,7 @@ func testDB(t *testing.T) database {
 	if _, e = scoped.Exec(schema); e != nil {
 		t.Fatal(e)
 	}
-	return database{scoped}
+	return database{DB: scoped}
 }
 func TestMultiReplica(t *testing.T) {
 	db := testDB(t)

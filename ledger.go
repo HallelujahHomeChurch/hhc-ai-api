@@ -24,12 +24,15 @@ type ledger interface {
 	reserve(context.Context, attempt) error
 	finish(context.Context, attempt, string, int64, int64, int64, int) error
 }
-type database struct{ *sql.DB }
+type database struct {
+	*sql.DB
+	budget *budgetPolicy
+}
 
 // An attempt is committed before contacting either upstream. Never keep row
 // locks across HTTP. Unknown outcomes stay reserved until reconciled.
 func (d database) reserve(ctx context.Context, a attempt) error {
-	tx, err := d.BeginTx(ctx, nil)
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -54,6 +57,13 @@ func (d database) reserve(ctx context.Context, a attempt) error {
 	if err = tx.QueryRowContext(ctx, `select to_char(now() at time zone 'Asia/Taipei','YYYY-MM-01')`).Scan(&period); err != nil {
 		return err
 	}
+	if d.budget != nil {
+		// Serialize admissions across providers. The next READ COMMITTED
+		// statement sees all earlier holds, even after waiting on this lock.
+		if _, err = tx.ExecContext(ctx, `select pg_advisory_xact_lock(hashtext('hhc-ai-budget'),hashtext($1))`, period); err != nil {
+			return err
+		}
+	}
 	_, err = tx.ExecContext(ctx, `insert into ai_budget(period,provider) values($1,$2) on conflict do nothing`, period, a.Provider)
 	if err != nil {
 		return err
@@ -72,6 +82,11 @@ func (d database) reserve(ctx context.Context, a attempt) error {
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return errCap
+	}
+	if d.budget != nil {
+		if err := d.budget.check(ctx, tx, period, a); err != nil {
+			return err
+		}
 	}
 	// A continuation can expire while waiting on the monthly budget row.
 	// Recheck against the database clock after the final blocking write.
