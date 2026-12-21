@@ -127,6 +127,9 @@ func configureWithCredential(env func(string) string, l ledger, cred azcore.Toke
 	return &service{routes, l, caps}, nil
 }
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "nas-ready" {
+		return checkNASRelay()
+	}
 	if len(os.Args) == 2 && os.Args[1] == "webui-auth" {
 		return webuiAccess()
 	}
