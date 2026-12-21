@@ -52,7 +52,7 @@ def images(lines):
     return result
 
 
-def parameters(stage, pins, routes, builds):
+def parameters(stage, pins, routes, builds, budget=""):
     require(stage in NAMES)
     require(
         isinstance(pins, dict)
@@ -62,6 +62,9 @@ def parameters(stage, pins, routes, builds):
         )
     )
     args = dict(BASE, imageDigest=builds["api"])
+    if budget:
+        require(stage == "inference" and isinstance(budget, str))
+        args["budgetJson"] = budget
     if stage == "webui":
         require(set(pins) == {"chat", "database", "session", "oidc", "document"})
         args.update(
@@ -91,6 +94,14 @@ def resource_id(subscription, stage):
     return f"/subscriptions/{subscription}/resourceGroups/{GROUP}/providers/Microsoft.App/{kind}/{NAMES[stage]}"
 
 
+def verify_budget(props, args):
+    (container,) = props["template"]["containers"]
+    require(container["name"] == "inference")
+    expected = args.get("budgetJson", {}).get("value", "")
+    entries = [e for e in container["env"] if e["name"] == "AI_BUDGET_JSON"]
+    require(entries == ([{"name": "AI_BUDGET_JSON", "value": expected}] if expected else []))
+
+
 def preview(stage, subscription, plan, template, args, revision):
     require(plan.get("status") == "Succeeded" and not plan.get("error"))
     changes = [
@@ -112,6 +123,8 @@ def preview(stage, subscription, plan, template, args, revision):
         ingress = cfg["ingress"]
         require(ingress["external"] is False and ingress["allowInsecure"] is False)
         require(ingress["targetPort"] == (8081 if stage == "webui" else 8080))
+    if stage == "inference":
+        verify_budget(props, args)
     data = [stage, subscription, revision, template, args, change]
     return hashlib.sha256(
         json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
@@ -203,7 +216,7 @@ def main():
         ui = json.loads(env["WEBUI_PINS"])
         require(pins["webui"] == ui["chat"])
         pins = ui
-    args = parameters(stage, pins, json.loads(env["ROUTES"] or "{}"), builds)
+    args = parameters(stage, pins, json.loads(env["ROUTES"] or "{}"), builds, env.get("BOOTSTRAP_BUDGET", ""))
     evidence = [env["GITHUB_SHA"], builds]
     template = receipt / ("webui.json" if stage == "webui" else "main.json")
     arm = "https://management.azure.com"
@@ -221,6 +234,8 @@ def main():
             return False
         ingress = p["configuration"]["ingress"]
         require(ingress["external"] is False and ingress["allowInsecure"] is False)
+        if s == stage == "inference":
+            verify_budget(p, args)
         actual = {c["image"] for c in p["template"]["containers"]}
         needed = ["api"] if s == "inference" else ["api", "documents", "webui"]
         require(

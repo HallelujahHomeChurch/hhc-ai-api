@@ -57,3 +57,11 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 受保護的 Bootstrap 工作流程選擇 `nas-probe`。先完成專屬身分、映像拉取、三個 Key Vault 項目與私網中繼審查。環境變數 `AI_NAS_RELAY_IP` 指定已核准的私網 IPv4，`AI_NAS_VERSION_PINS` 是以 server-ca、client-cert、client-key 為鍵的 JSON，每個值為 32 位小寫十六進位版本號。切勿填入憑證內容。
 
 選取同一 main 的發布收據，留空 reviewed 先預覽。核對發布摘要、私網目標、版本和唯一新增的 Job 後，經核准才可帶入摘要重跑。只執行一次 nas-ready，無重試、無 DSM 登入、不更新 WebUI。成功只代表該次 API 探測通過。若已建立但失敗，保留執行狀態查明原因，禁止覆蓋既有 Job。Job 定義會保留，撤銷身分授權與移除定義須另行審查。
+
+## 推論預算預覽
+
+預設不設定 AI_BUDGET_JSON。既有供應商上限不變，無需新增帳本或祕密。設定格式見[預算說明](../README.md)。兩種作業都以編譯後的上限、實際路由及服務原有 Go 設定檢查為準。
+
+- 新建環境僅 inference 階段讀取 ai-bootstrap 的 AI_BUDGET_JSON 變數。空值省略 budgetJson 參數與容器環境變數。非空值先通過 Go 預檢，再以原字串納入 what-if 和審核摘要，核對建立預覽與就緒版本的環境變數。原流程仍僅准建立，不能更新既有 App。
+- 既有推論 App 使用離線預覽。從已核准 main 的乾淨 checkout 執行，先備妥該提交的受信任發布收據 receipt/ 及已驗證的 Go 相依。由受控環境提供 SUBSCRIPTION 和 BOOTSTRAP_BUDGET，將既有 App 的 ARM JSON 經標準輸入傳給 `python3 -B infra/budget_preview.py`。不輸入任何憑證，不將資源快照寫檔或輸出至日誌。只需 id、name、properties 的 latestRevisionName、latestReadyRevisionName、configuration（activeRevisionsMode 與 ingress）及 template（initContainers、containers 的 name、image、env，環境僅保留路由、兩個供應商上限與既有預算）。
+- 先檢查收據來源、資源身分、流量與上限。腳本核對收據版本、環境欄位和新舊設定，輸出步驟與摘要，不呼叫 Azure，也不會部署。image-only 代表先保留原政策，另審映像升級並在完成後重做預覽。drain-before-policy 代表映像已相同，須核對月中帳務、峰值延遲、完整回復方案及實際變更差異，排空所有接單版本後才可另審單獨變更政策。unchanged 表示目標映像與設定已相同。摘要不可作為部署授權。禁止以空字串預覽移除上限。回復需先排空並套用先前核准的原始政策。
