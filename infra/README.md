@@ -65,3 +65,12 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 - 新建環境僅 inference 階段讀取 ai-bootstrap 的 AI_BUDGET_JSON 變數。空值省略 budgetJson 參數與容器環境變數。非空值先通過 Go 預檢，再以原字串納入 what-if 和審核摘要，核對建立預覽與就緒版本的環境變數。原流程仍僅准建立，不能更新既有 App。
 - 既有推論 App 使用離線預覽。從已核准 main 的乾淨 checkout 執行，先備妥該提交的受信任發布收據 receipt/ 及已驗證的 Go 相依。由受控環境提供 SUBSCRIPTION 和 BOOTSTRAP_BUDGET，將既有 App 的 ARM JSON 經標準輸入傳給 `python3 -B infra/budget_preview.py`。不輸入任何憑證，不將資源快照寫檔或輸出至日誌。只需 id、name、properties 的 latestRevisionName、latestReadyRevisionName、configuration（activeRevisionsMode 與 ingress）及 template（initContainers、containers 的 name、image、env，環境僅保留路由、兩個供應商上限與既有預算）。
 - 先檢查收據來源、資源身分、流量與上限。腳本核對收據版本、環境欄位和新舊設定，輸出步驟與摘要，不呼叫 Azure，也不會部署。image-only 代表先保留原政策，另審映像升級並在完成後重做預覽。drain-before-policy 代表映像已相同，須核對月中帳務、峰值延遲、完整回復方案及實際變更差異，排空所有接單版本後才可另審單獨變更政策。unchanged 表示目標映像與設定已相同。摘要不可作為部署授權。禁止以空字串預覽移除上限。回復需先排空並套用先前核准的原始政策。
+
+## 個人文件功能的發布與回復
+
+本流程只操作 WebUI。先確認已驗收 N2 應用程式和中繼，使用獨立雙向 TLS 發行鏈，檢查 client CN、server SAN 與 CA，不可重用探測工作憑證。由具備讀取角色指派權限的維運者核對 hhc-ai-api-nas-files 僅具備三個 hhc-webui-nas-files-{server-ca,client-cert,client-key} 各自的 Key Vault Secrets User 權限，另驗三個版本可用。部署身分只能核對 UAMI 身分與版本參照，不能驗證憑證內容或盤點整個訂閱的角色。
+
+1. 核對 main 發布收據及 account 的變更清單。在受保護的 ai-bootstrap 環境建立 secret AI_NAS_FILES_BINDING，JSON 包含 accountDigest（已核准 API 映像的 64 位小寫十六進位摘要）、clientId、principalId（專屬 UAMI 的兩個 UUID）、relay（私網 IPv4）、root（核准的 DSM 絕對路徑）及 versions（server-ca、client-cert、client-key 三個 32 位小寫十六進位版本）。不可放入憑證或 NAS 帳密。位址與路徑只交付給 account，會出現在 Azure 資源管理平面，勿公開輸出範本或原始回應。
+2. 受保護 Bootstrap 選 nas-files，選本次 main 成功發布 run。先留空 reviewed。確認僅 account 換映像、增加 NAS_FILES_ENABLED、NAS_FILES_RELAY_IP、NAS_FILES_ROOT 與專屬掛載，既有 secret refs 及其他容器保持不變。新 UAMI 僅供平台解析 Key Vault，lifecycle 為 None。經核准後以同一組輸入和預覽摘要重新執行。流程於寫入前重讀版本、設定、身分和流量，ARM 沒有 ETag 時仍須避免其他操作者同時寫入。
+3. 發布後核對新版本健康、流量與掛載，再由本人驗收。回復時保留原綁定及原本的 accountDigest，以當前 main 的發布收據選 nas-files-rollback，先預覽及核准才回到固定的舊 account 映像並移除新掛載與環境設定。驗證舊映像健康並承接 100% 流量後，再以 nas-files-cleanup 單獨預覽和核准移除專屬秘密參照與 UAMI，不刪除 Key Vault 或 Azure 身分。
+4. 若更新中、候選版未接手、來源不符或清理遭歷史版本引用阻擋，流程停下。確認原服務流量、健康及 App 層設定後另行審查，禁止自動再次套用。復原前不要刪除版本、角色或綁定。
