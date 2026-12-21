@@ -401,6 +401,11 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     try {
       await post("/hhc/logout");
       expire();
+      if ("BroadcastChannel" in window) {
+        const changes = new BroadcastChannel("hhc-session-ended");
+        changes.postMessage("logout");
+        changes.close();
+      }
     } catch {
       if (!expired) window.alert("尚未完成登出，請再試一次。");
     }

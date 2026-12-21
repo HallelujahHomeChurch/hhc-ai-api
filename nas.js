@@ -177,10 +177,22 @@
   $("leave").onclick = () => reset("已清除此分頁的 NAS 登入與預覽。");
   async function verify() {
     const epoch = ++visibility, s = current;
-    if (document.hidden) {
-      $("reader").hidden = true;
-      $("password").value = $("otp").value = "";
+    if (document.hidden || !document.hasFocus()) return conceal();
+    if (closed) {
+      $("reader").hidden = false;
       return;
+    }
+    if (!s && $("reader").hidden) {
+      try {
+        const r = await fetch("/hhc/check", {
+          method:"POST", mode:"same-origin", credentials:"same-origin", cache:"no-store",
+          redirect:"error", headers:{"Content-Type":"application/json","X-Document-Session":binding},
+          body:"{}", signal:AbortSignal.timeout(10000)
+        });
+        if (!r.ok) throw Error();
+      } catch {
+        if (epoch === visibility) reset("請回聊天室重新登入。", true);
+      }
     }
     if (s?.expires) {
       try {
@@ -191,7 +203,23 @@
           reset("無法確認登入狀態，已清除內容。請重新登入。", code === 403);
       }
     }
-    if (epoch === visibility && !document.hidden) $("reader").hidden = false;
+    if (epoch === visibility && !document.hidden && document.hasFocus()) $("reader").hidden = false;
+  }
+  function conceal() {
+    ++visibility;
+    $("reader").hidden = true;
+    $("login").reset();
+    if (current && !current.expires) reset("已取消尚未完成的登入，請重新登入。");
+  }
+  window.addEventListener("blur", conceal);
+  window.addEventListener("focus", verify);
+  if ("BroadcastChannel" in window) {
+    const changes = new BroadcastChannel("hhc-session-ended");
+    changes.onmessage = () => {
+      ++visibility;
+      reset("同工登入狀態已變更，請回聊天室重新登入。", true);
+      if (!document.hidden && document.hasFocus()) $("reader").hidden = false;
+    };
   }
   document.addEventListener("visibilitychange", verify);
   window.addEventListener("pagehide", () => {
