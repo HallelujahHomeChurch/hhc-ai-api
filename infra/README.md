@@ -45,3 +45,9 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 在 Azure 同款部署就緒後，用 `chat_routes.json` 核對 AI_ROUTES_JSON 的四個聊天項目及其餘工作路由均不變，保留所有其他用途。兩端均採長上下文費率保守估算，實際收費以供應商為準。變更費率須一起修改 Go 驗證及設定檔。由已通過主線驗證及發布的收據，先執行 chat-models，再執行 webui-account，每一步分別預演、審查摘要、套用及驗證。本次兩步分別僅更新推論及登入側車映像，必須保留既有的私人 Skills 權限。原有 hhc-chat 在過渡期間可繼續使用。
 
 需要回復時先 webui-rollback，後 chat-rollback。兩者只回復映像，保留四款模型，不依賴已退役的舊部署。兩者皆重新審核預演，不需調整帳號、金鑰或網路。若只回復登入側車，既有授權仍須透過入口的模型檢查。
+
+## NAS 轉送驗證
+
+在經核准的 WebUI 工作負載中執行一次 `/hhc-ai-api nas-ready`。設定 NAS_RELAY_IP 為指定的私網 IPv4，將專用伺服器信任根 server-ca.pem、用戶端憑證鏈 client.pem 和 client.key 以唯讀檔案掛載在 /run/secrets/nas-relay。不要把金鑰放入映像、命令列或原始碼。只有持有這些掛載的工作負載可測試。
+
+命令以 mTLS 驗證 nas-relay.internal，固定 TCP 15443 與 GET /ready，不使用環境代理或重導。限時八秒。結束碼 0 表示收到相容的 Auth v6 與 File Station List、Search、Download v2 探索結果。其他結果為非零，不輸出來源資料。失敗時依序核對掛載、憑證有效期與主機名、來源規則、轉送及上游版本。此命令不接受登入資訊，不連資料庫，不會自動執行，不改既有健康檢查。正式轉送、個人授權及檔案讀取須另驗。
