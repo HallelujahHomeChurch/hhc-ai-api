@@ -34,12 +34,13 @@ jobs:
       - name: Check private deployment templates offline
         run: |
           az bicep install --version v0.45.6
-          for template in main webui; do
+          for template in main webui nas; do
             "$HOME/.azure/bin/bicep" build "infra/$template.bicep" --outfile "$RUNNER_TEMP/$template.json"
           done
           python3 infra/check.py "$RUNNER_TEMP/main.json" "$RUNNER_TEMP/webui.json"
           python3 -B infra/test_bootstrap.py
           python3 -B infra/test_webui_account.py
+          python3 -B infra/test_nas_probe.py "$RUNNER_TEMP/nas.json"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
@@ -76,7 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir release
-          cp "$RUNNER_TEMP"/{main,webui}.json release/
+          cp "$RUNNER_TEMP"/{main,webui,nas}.json release/
           for name in hhc-ai-api hhc-ai-documents hhc-ai-webui; do
             docker save -o "release/$name.tar" "$name:check"
           done

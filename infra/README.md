@@ -52,6 +52,12 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 命令以 mTLS 驗證 nas-relay.internal，固定 TCP 15443 與 GET /ready，不使用環境代理或重導。限時八秒。結束碼 0 表示收到相容的 Auth v6 與 File Station List、Search、Download v2 探索結果。其他結果為非零，不輸出來源資料。失敗時依序核對掛載、憑證有效期與主機名、來源規則、轉送及上游版本。此命令不接受登入資訊，不連資料庫，不會自動執行，不改既有健康檢查。正式轉送、個人授權及檔案讀取須另驗。
 
+### 隔離的 NAS 探測
+
+受保護的 Bootstrap 工作流程選擇 `nas-probe`。先完成專屬身分、映像拉取、三個 Key Vault 項目與私網中繼審查。環境變數 `AI_NAS_RELAY_IP` 指定已核准的私網 IPv4，`AI_NAS_VERSION_PINS` 是以 server-ca、client-cert、client-key 為鍵的 JSON，每個值為 32 位小寫十六進位版本號。切勿填入憑證內容。
+
+選取同一 main 的發布收據，留空 reviewed 先預覽。核對發布摘要、私網目標、版本和唯一新增的 Job 後，經核准才可帶入摘要重跑。只執行一次 nas-ready，無重試、無 DSM 登入、不更新 WebUI。成功只代表該次 API 探測通過。若已建立但失敗，保留執行狀態查明原因，禁止覆蓋既有 Job。Job 定義會保留，撤銷身分授權與移除定義須另行審查。
+
 ## 推論預算預覽
 
 預設不設定 AI_BUDGET_JSON。既有供應商上限不變，無需新增帳本或祕密。設定格式見[預算說明](../README.md)。兩種作業都以編譯後的上限、實際路由及服務原有 Go 設定檢查為準。

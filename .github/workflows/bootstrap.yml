@@ -8,7 +8,7 @@ on:
         required: true
       stage:
         type: choice
-        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback]
+        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe]
         required: true
       migration_execution:
         description: Exact verified execution name from the migration stage, required for inference
@@ -97,3 +97,11 @@ jobs:
           ROUTES: ${{ vars.AI_ROUTES_JSON }}
           SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: python3 infra/bootstrap.py
+      - name: Review or create and run one isolated discovery job
+        if: inputs.stage == 'nas-probe'
+        env:
+          RELAY: ${{ vars.AI_NAS_RELAY_IP }}
+          NAS_PINS: ${{ vars.AI_NAS_VERSION_PINS }}
+          REVIEWED: ${{ inputs.reviewed }}
+          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: python3 infra/nas_probe.py
