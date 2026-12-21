@@ -50,7 +50,8 @@ func (g *accessGate) initNAS() error {
 		return ErrUnavailable
 	}
 	root := os.Getenv("NAS_FILES_ROOT")
-	if !nasPath(root) || g.desk == nil || g.initial {
+	// Account admission already limits bootstrap to administrators.
+	if !nasPath(root) || g.desk == nil {
 		return ErrUnavailable
 	}
 	tr, err := newNASFileTransport()

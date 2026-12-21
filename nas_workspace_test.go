@@ -118,9 +118,20 @@ func (f *nasFixture) loggedOut() {
 	}
 }
 func TestNASPersonalPreview(t *testing.T) {
-	for _, role := range []string{"user", "admin"} {
-		t.Run(role, func(t *testing.T) {
-			f := setupNAS(t, role)
+	for _, tc := range []struct {
+		mode, role string
+		allowed    bool
+	}{
+		{"staff", "user", true}, {"staff", "admin", true}, {"bootstrap", "admin", true}, {"bootstrap", "user", false},
+	} {
+		t.Run(tc.mode+"/"+tc.role, func(t *testing.T) {
+			f := setupNAS(t, tc.role)
+			f.g.initial = tc.mode == "bootstrap"
+			if !tc.allowed {
+				f.send(f.request("login", nasTestLogin), 403)
+				f.provider.check("")
+				return
+			}
 			handle := f.selectFile()
 			r := f.request("read", handle)
 			r.Header.Set("Cookie", sid+"=another")
