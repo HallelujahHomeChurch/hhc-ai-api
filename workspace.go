@@ -86,7 +86,7 @@ func attachWorkspace(res *http.Response) error {
 	if err != nil || len(raw) > 2<<20 || !bytes.Contains(raw, []byte("</head>")) {
 		return ErrUnavailable
 	}
-	tag := fmt.Sprintf(`<script src="/hhc/session.js" data-session="%s"></script><script defer src="/hhc/workspace.js" data-session="%s" data-admin="%t" data-files="%t"></script></head>`, info.tab, info.tab, info.admin, info.files)
+	tag := fmt.Sprintf(`<script src="/hhc/session.js" data-session="%s"></script><script defer src="/hhc/workspace.js" data-session="%s" data-admin="%t" data-files="%t" data-nas="%t"></script></head>`, info.tab, info.tab, info.admin, info.files, info.nas)
 	raw = bytes.Replace(raw, []byte("</head>"), []byte(tag), 1)
 	res.Body = io.NopCloser(bytes.NewReader(raw))
 	res.ContentLength = int64(len(raw))
@@ -104,6 +104,8 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 	if r.Method == "GET" {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		switch {
+		case r.URL.Path == "/hhc/nas" && g.nas != nil:
+			serveNASPage(w, r)
 		case r.URL.Path == "/hhc/session.js":
 			w.Write(sessionJS)
 		case r.URL.Path == "/hhc/workspace.js":

@@ -1,0 +1,233 @@
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const binding = document.currentScript.dataset.session;
+  document.currentScript.remove();
+  const status = (text, error = false) => {
+    $("status").textContent = text;
+    $("status").classList.toggle("error", error);
+  };
+  if (self !== top || !window.isSecureContext || !crypto.randomUUID ||
+      navigator.serviceWorker?.controller || !/^[a-f0-9]{64}$/.test(binding)) {
+    status("此環境無法安全登入，請在獨立的安全瀏覽器視窗重新開啟。", true);
+    return;
+  }
+
+  let current = null, closed = false, visibility = 0;
+  const request = async (s, op, data = {}) => {
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), op === "read" ? 95000 : 30000);
+    const stop = () => timeout.abort();
+    if (op !== "logout") s.controller.signal.addEventListener("abort", stop);
+    try {
+      const r = await fetch("/hhc/nas/" + op, {
+        method:"POST", mode:"same-origin", credentials:"same-origin", cache:"no-store",
+        redirect:"error", referrerPolicy:"no-referrer", signal:timeout.signal,
+        keepalive:op === "logout",
+        headers:{"Content-Type":"application/json", "X-Document-Session":binding},
+        body:JSON.stringify({tab:s.tab, ...data}),
+      });
+      if (!r.ok) throw r.status;
+      return await r.json();
+    } finally {
+      clearTimeout(timer);
+      s.controller.signal.removeEventListener("abort", stop);
+    }
+  };
+  function clearText() {
+    $("preview").hidden = true;
+    $("title").textContent = $("content").textContent = "";
+  }
+  function clearFiles() {
+    clearText();
+    $("results").replaceChildren();
+  }
+  function reset(message, fatal = false) {
+    const s = current;
+    current = null;
+    if (s) {
+      clearTimeout(s.timer);
+      s.controller.abort();
+    }
+    clearFiles();
+    $("search").reset();
+    $("login").reset();
+    $("session").textContent = "";
+    $("reader").classList.add("login");
+    $("welcome").hidden = false;
+    $("library").hidden = true;
+    $("login").hidden = fatal;
+    $("find").disabled = $("query").disabled = false;
+    $("enter").disabled = false;
+    closed = fatal;
+    status(message, fatal);
+    const stamp = visibility;
+    if (s) request(s, "logout").catch(() => {
+      if (!current && !closed && stamp === visibility)
+        status("已清除此頁內容，未能確認伺服器登出。請勿共用此裝置。", true);
+    });
+  }
+  function fail(s, code) {
+    if (s !== current) return;
+    if (code === 403) return reset("同工登入已失效，請回聊天室重新登入。", true);
+    if (!s.expires || code === 401) {
+      reset("");
+      status(code === 429 ? "嘗試次數過多，請稍後再試。" :
+        s.expires ? "NAS 登入已失效，請重新登入。" :
+        "NAS 登入未完成。請確認帳號、密碼、驗證碼及連線。", true);
+      return;
+    }
+    clearFiles();
+    status(code === 429 ? "目前忙碌，請稍後重新搜尋。" :
+      code === 400 ? "請確認關鍵字或重新搜尋。" :
+      "無法完成操作。請重新搜尋並確認檔案權限與格式。", true);
+  }
+  function setExpiry(s, expires) {
+    if (!Number.isSafeInteger(expires)) throw Error();
+    const remaining = Math.min(600000, expires * 1000 - Date.now());
+    if (remaining <= 0) throw 401;
+    s.expires = expires;
+    s.timer = setTimeout(() => {
+      if (current === s) reset("本次 NAS 登入已到期，請重新登入。");
+    }, remaining);
+    $("session").textContent = "本次登入將於 " +
+      new Date(expires * 1000).toLocaleTimeString("zh-TW") + " 結束。";
+  }
+  $("login").onsubmit = async e => {
+    e.preventDefault();
+    if (current || closed || document.hidden) return;
+    const s = current = {tab:crypto.randomUUID(), controller:new AbortController()};
+    $("enter").disabled = true;
+    status("正在登入 NAS…");
+    try {
+      const login = request(s, "login", {
+        account:$("account").value.trim(), password:$("password").value, otp:$("otp").value.trim(),
+      });
+      $("password").value = $("otp").value = "";
+      const response = await login;
+      if (current !== s) return;
+      setExpiry(s, response.expires);
+      $("login").reset();
+      $("welcome").hidden = true;
+      $("reader").classList.remove("login");
+      $("library").hidden = false;
+      status("已登入。預覽內容只顯示在此分頁。");
+      $("query").focus();
+    } catch (code) { fail(s, code); }
+  };
+  async function run(op, args, show) {
+    const s = current;
+    if (!s?.expires || s.busy || document.hidden) return;
+    s.busy = true;
+    $("find").disabled = $("query").disabled = true;
+    for (const b of $("results").querySelectorAll("button")) b.disabled = true;
+    clearText();
+    status(op === "read" ? "正在讀取並擷取文字…" : "正在搜尋…");
+    try {
+      const response = await request(s, op, args);
+      if (s !== current) return;
+      if (s.expires * 1000 <= Date.now()) throw 401;
+      show(response);
+    } catch (code) { fail(s, code); }
+    finally {
+      s.busy = false;
+      if (!current || current === s) {
+        $("find").disabled = $("query").disabled = false;
+        for (const b of $("results").querySelectorAll("button")) b.disabled = false;
+      }
+    }
+  }
+  $("search").onsubmit = e => {
+    e.preventDefault();
+    const query = $("query").value.trim();
+    if (current?.busy) return;
+    clearFiles();
+    if (!query) return status("請輸入檔名關鍵字。", true);
+    run("search", {query}, ({files}) => {
+      if (!Array.isArray(files) || files.length > 50) throw Error();
+      for (const file of files) {
+        const row = document.createElement("li"), button = document.createElement("button");
+        const meta = document.createElement("small");
+        button.type = "button";
+        button.textContent = file.name;
+        meta.textContent = Math.ceil(file.size / 1024) + " KiB · " +
+          new Date(file.modified * 1000).toLocaleString("zh-TW") + " · 讀取文字";
+        button.append(meta);
+        button.onclick = () => {
+          button.onclick = null;
+          meta.textContent = "已選取，再次讀取請重新搜尋";
+          button.setAttribute("aria-disabled","true");
+          run("read", {handle:file.handle}, ({text}) => {
+            if (typeof text !== "string" || !text.trim()) throw Error();
+            $("title").textContent = file.name;
+            $("content").textContent = text;
+            $("preview").hidden = false;
+            status("文字擷取完成。");
+            $("title").focus();
+          });
+        };
+        row.append(button);
+        $("results").append(row);
+      }
+      status(files.length ? "找到 " + files.length + " 份可預覽文件。點選檔案讀取。" :
+        "沒有符合的文件。可改用較短的關鍵字，或確認檔案格式和權限。");
+    });
+  };
+  $("dismiss").onclick = () => { clearText(); status(""); $("query").focus(); };
+  $("leave").onclick = () => reset("已清除此分頁的 NAS 登入與預覽。");
+  async function verify() {
+    const epoch = ++visibility, s = current;
+    if (document.hidden || !document.hasFocus()) return conceal();
+    if (closed) {
+      $("reader").hidden = false;
+      return;
+    }
+    if (!s && $("reader").hidden) {
+      try {
+        const r = await fetch("/hhc/check", {
+          method:"POST", mode:"same-origin", credentials:"same-origin", cache:"no-store",
+          redirect:"error", headers:{"Content-Type":"application/json","X-Document-Session":binding},
+          body:"{}", signal:AbortSignal.timeout(10000)
+        });
+        if (!r.ok) throw Error();
+      } catch {
+        if (epoch === visibility) reset("請回聊天室重新登入。", true);
+      }
+    }
+    if (s?.expires) {
+      try {
+        const r = await request(s, "check");
+        if (r.expires !== s.expires || Date.now() >= 1000 * s.expires) throw 401;
+      } catch (code) {
+        if (s === current && epoch === visibility)
+          reset("無法確認登入狀態，已清除內容。請重新登入。", code === 403);
+      }
+    }
+    if (epoch === visibility && !document.hidden && document.hasFocus()) $("reader").hidden = false;
+  }
+  function conceal() {
+    ++visibility;
+    $("reader").hidden = true;
+    $("login").reset();
+    if (current && !current.expires) reset("已取消尚未完成的登入，請重新登入。");
+  }
+  window.addEventListener("blur", conceal);
+  window.addEventListener("focus", verify);
+  if ("BroadcastChannel" in window) {
+    const changes = new BroadcastChannel("hhc-session-ended");
+    changes.onmessage = () => {
+      ++visibility;
+      reset("同工登入狀態已變更，請回聊天室重新登入。", true);
+      if (!document.hidden && document.hasFocus()) $("reader").hidden = false;
+    };
+  }
+  document.addEventListener("visibilitychange", verify);
+  window.addEventListener("pagehide", () => {
+    $("reader").hidden = true;
+    reset("", true);
+  });
+  window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+  setInterval(() => { if (!document.hidden && current?.expires && !$("reader").hidden) verify(); }, 30000);
+  $("login").hidden = false;
+  status("");
+})();
