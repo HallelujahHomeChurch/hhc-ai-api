@@ -124,6 +124,18 @@ func configureWithCredential(env func(string) string, l ledger, cred azcore.Toke
 		}
 		routes[key] = route{cfg, token, send, slots}
 	}
+	budget, err := parseBudget(env("AI_BUDGET_JSON"), caps, plans)
+	if err != nil {
+		return nil, err
+	}
+	if budget != nil {
+		db, ok := l.(database)
+		if !ok {
+			return nil, ErrUnavailable
+		}
+		db.budget = budget
+		l = db
+	}
 	return &service{routes, l, caps}, nil
 }
 func run() error {
@@ -144,7 +156,7 @@ func run() error {
 	defer db.Close()
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(1)
-	d := database{db}
+	d := database{DB: db}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if len(os.Args) > 1 {
