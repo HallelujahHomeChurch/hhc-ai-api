@@ -12,6 +12,8 @@ param vaultName string
 param imageDigest sha
 param modelAccount string
 param routes object
+// Raw validated JSON keeps workload keys intact. Empty omits the setting entirely.
+param budgetJson string = ''
 // Monthly shared ceilings in micro-USD. Changes require a reviewed release.
 var openAIAllowance = 10000000
 var azureAllowance = 5000000
@@ -123,7 +125,7 @@ resource api 'Microsoft.App/containerApps@2025-07-01' = if (activate) {
             { name: 'AI_ROUTES_JSON', value: string(routes) }
             { name: 'AI_OPENAI_MONTHLY_MICROS', value: string(openAIAllowance) }
             { name: 'AI_AZURE_MONTHLY_MICROS', value: string(azureAllowance) }
-          ])
+          ], empty(budgetJson) ? [] : [{ name: 'AI_BUDGET_JSON', value: budgetJson }])
           probes: [
             { type: 'Liveness', httpGet: { path: '/healthz', port: 8080 }, periodSeconds: 15 }
             { type: 'Readiness', httpGet: { path: '/readyz', port: 8080 }, periodSeconds: 5, timeoutSeconds: 3 }

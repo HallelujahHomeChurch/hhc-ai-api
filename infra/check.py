@@ -27,6 +27,10 @@ assert main["variables"]["openAIAllowance"] == 10_000_000
 assert main["variables"]["azureAllowance"] == 5_000_000
 api=main["resources"]["api"]
 assert "activate" in api["condition"]
+assert main["parameters"]["budgetJson"]["defaultValue"] == ""
+inference_env = api["properties"]["template"]["containers"][0]["env"]
+assert "if(empty(parameters('budgetJson')), createArray(), createArray(createObject('name', 'AI_BUDGET_JSON', 'value', parameters('budgetJson'))))" in inference_env
+assert str(main).count("AI_BUDGET_JSON") == 1 and "AI_BUDGET_JSON" not in str(ui)
 assert api["properties"]["configuration"]["ingress"] == dict(external=False,allowInsecure=False,targetPort=8080,transport="http")
 assert api["properties"]["template"]["scale"]["maxReplicas"] == 2
 assert "AI_AZURE_API_KEY" not in str(main)

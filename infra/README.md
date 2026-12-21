@@ -51,3 +51,11 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 在經核准的 WebUI 工作負載中執行一次 `/hhc-ai-api nas-ready`。設定 NAS_RELAY_IP 為指定的私網 IPv4，將專用伺服器信任根 server-ca.pem、用戶端憑證鏈 client.pem 和 client.key 以唯讀檔案掛載在 /run/secrets/nas-relay。不要把金鑰放入映像、命令列或原始碼。只有持有這些掛載的工作負載可測試。
 
 命令以 mTLS 驗證 nas-relay.internal，固定 TCP 15443 與 GET /ready，不使用環境代理或重導。限時八秒。結束碼 0 表示收到相容的 Auth v6 與 File Station List、Search、Download v2 探索結果。其他結果為非零，不輸出來源資料。失敗時依序核對掛載、憑證有效期與主機名、來源規則、轉送及上游版本。此命令不接受登入資訊，不連資料庫，不會自動執行，不改既有健康檢查。正式轉送、個人授權及檔案讀取須另驗。
+
+## 推論預算預覽
+
+預設不設定 AI_BUDGET_JSON。既有供應商上限不變，無需新增帳本或祕密。設定格式見[預算說明](../README.md)。兩種作業都以編譯後的上限、實際路由及服務原有 Go 設定檢查為準。
+
+- 新建環境僅 inference 階段讀取 ai-bootstrap 的 AI_BUDGET_JSON 變數。空值省略 budgetJson 參數與容器環境變數。非空值先通過 Go 預檢，再以原字串納入 what-if 和審核摘要，核對建立預覽與就緒版本的環境變數。原流程仍僅准建立，不能更新既有 App。
+- 既有推論 App 使用離線預覽。從已核准 main 的乾淨 checkout 執行，先備妥該提交的受信任發布收據 receipt/ 及已驗證的 Go 相依。由受控環境提供 SUBSCRIPTION 和 BOOTSTRAP_BUDGET，將既有 App 的 ARM JSON 經標準輸入傳給 `python3 -B infra/budget_preview.py`。不輸入任何憑證，不將資源快照寫檔或輸出至日誌。只需 id、name、properties 的 latestRevisionName、latestReadyRevisionName、configuration（activeRevisionsMode 與 ingress）及 template（initContainers、containers 的 name、image、env，環境僅保留路由、兩個供應商上限與既有預算）。
+- 先檢查收據來源、資源身分、流量與上限。腳本核對收據版本、環境欄位和新舊設定，輸出步驟與摘要，不呼叫 Azure，也不會部署。image-only 代表先保留原政策，另審映像升級並在完成後重做預覽。drain-before-policy 代表映像已相同，須核對月中帳務、峰值延遲、完整回復方案及實際變更差異，排空所有接單版本後才可另審單獨變更政策。unchanged 表示目標映像與設定已相同。摘要不可作為部署授權。禁止以空字串預覽移除上限。回復需先排空並套用先前核准的原始政策。

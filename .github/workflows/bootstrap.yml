@@ -68,6 +68,8 @@ jobs:
       - name: Reject invalid tariffs and routes before preview
         if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-')
         env:
+          BOOTSTRAP_BUDGET: ${{ inputs.stage == 'inference' && vars.AI_BUDGET_JSON || '' }}
+          BOOTSTRAP_TEMPLATE: receipt/main.json
           BOOTSTRAP_ROUTES: ${{ vars.AI_ROUTES_JSON }}
         run: go mod verify && go test -count=1 -run '^TestBootstrapRoutes$' .
       - uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43
@@ -88,6 +90,7 @@ jobs:
         env:
           STAGE: ${{ inputs.stage }}
           REVIEWED: ${{ inputs.reviewed }}
+          BOOTSTRAP_BUDGET: ${{ inputs.stage == 'inference' && vars.AI_BUDGET_JSON || '' }}
           MIGRATION_EXECUTION: ${{ inputs.migration_execution }}
           WEBUI_PINS: ${{ vars.AI_WEBUI_VERSION_PINS }}
           PINS: ${{ vars.AI_VERSION_PINS }}
