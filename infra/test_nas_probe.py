@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
+import nas_probe
 
 from nas_probe import FILES, NAME, job_id, parameters, preview, verify_template
 
@@ -70,6 +72,26 @@ class Probe(unittest.TestCase):
         template["containers"][0]["args"] = ["migrate"]
         with self.assertRaises(ValueError):
             verify_template(template, args, True)
+
+    def test_empty_start_response_and_late_drift(self):
+        plan = fixture()
+        job = plan["changes"][0]["after"]
+        run = dict(name=NAME + "-test", properties=dict(status="Succeeded", endTime="done",
+                   template=job["properties"]["template"]))
+        drift = copy.deepcopy(job)
+        drift["properties"]["configuration"]["identitySettings"][0]["lifecycle"] = "All"
+        builds = "\n".join(f"alive.azurecr.io/hhc-ai-{name}@sha256:{letter * 64}"
+                           for name, letter in zip(("api", "documents", "webui"), "abc"))
+        env = dict(SUBSCRIPTION="test", GITHUB_SHA="first", RELAY="10.1.2.3", NAS_PINS=json.dumps(pins),
+                   REVIEWED=preview(plan, "test", args, "first", arm))
+        replies = [dict(id="test"), plan, dict(properties=dict(provisioningState="Succeeded")),
+                   job, dict(value=[]), dict(value=[run]), drift]
+        with patch.dict(nas_probe.os.environ, env), patch.object(Path, "read_text", side_effect=[
+                "first", builds, json.dumps(arm)]), patch.object(nas_probe, "az", side_effect=replies),                 patch.object(nas_probe.subprocess, "run", return_value=None) as start:
+            with self.assertRaises(ValueError):
+                nas_probe.main()
+            start.assert_called_once()
+            self.assertIn("/start?", " ".join(start.call_args.args[0]))
 
     def test_parameters(self):
         for ip, versions in [("127.0.0.1", pins), ("169.254.169.254", pins), ("8.8.8.8", pins),
