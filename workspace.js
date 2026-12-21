@@ -2,7 +2,7 @@
 // browser storage, provider key or business bearer is exposed by this module.
 (() => {
   "use strict";
-  const { session: tab, admin, files } = document.currentScript.dataset;
+  const { session: tab, admin, files, nas } = document.currentScript.dataset;
   if (!tab || window.top !== window.self) return;
   const session = new AbortController();
   let expired = false,
@@ -49,6 +49,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <button id="library">共用 Skills</button>
 <button id="skills">我的 Skills</button>
 <button id="documents">私人文件</button>
+<button id="nas" hidden>NAS 文件</button>
 <button id="agent">後台操作</button><button id="exit">登出 AI</button></nav>
 <dialog aria-label="私人文件"><header><strong>HHC</strong><button id="close">關閉</button></header>
 <main>
@@ -361,6 +362,12 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   el("launcher").onclick = () => toggle(el("actions").hidden);
   el("actions").onclick = () => toggle(false);
   el("close").onclick = () => dialog.close();
+  if (nas === "true") {
+    el("nas").hidden = false;
+    el("nas").onclick = () => {
+      if (!expired) window.open("/hhc/nas", "_blank", "noopener,noreferrer");
+    };
+  }
   if (files === "true") {
     el("documents").onclick = () => {
       dialog.showModal();

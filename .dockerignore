@@ -7,3 +7,6 @@
 !workspace.js
 !agent.js
 !session.js
+
+!nas.html
+!nas.js

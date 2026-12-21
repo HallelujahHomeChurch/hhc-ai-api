@@ -45,7 +45,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
-      - run: node --test session.test.js && node --check workspace.js && node --check agent.js
+      - run: node --test session.test.js && node --check workspace.js && node --check agent.js && node --check nas.js
       - run: go mod verify && go vet ./... && test -z "$(gofmt -l *.go)"
       - run: go test -race -count=1 ./...
       - name: Check document conversion in a read-only, offline container
