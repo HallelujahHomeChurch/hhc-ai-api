@@ -244,8 +244,12 @@ func (s *nasSession) begin(ctx context.Context, owner string) (context.Context, 
 }
 
 func (s *nasSession) valid(f nasFile) bool {
+	return s.candidate(f) && (!s.service || f.Additional.Mount != nil)
+}
+
+func (s *nasSession) candidate(f nasFile) bool {
 	a := f.Additional
-	if s.service && (!nasROPath(f.Path) || a.Mount == nil || *a.Mount != "" || a.Real != "/volume1"+f.Path) {
+	if s.service && (!nasROPath(f.Path) || (a.Mount != nil && *a.Mount != "") || a.Real != "/volume1"+f.Path) {
 		return false
 	}
 	ext := strings.ToLower(path.Ext(f.Path))
@@ -276,15 +280,21 @@ func (s *nasSession) search(ctx context.Context, owner, query string) ([]nasChoi
 		return nil, ErrUnavailable
 	}
 	out := []nasChoice{}
-	s.files = map[string]nasFile{}
+	verified := map[string]nasFile{}
 	for _, f := range files {
-		if !s.valid(f) {
+		if !s.candidate(f) {
 			continue
 		}
+		// DSM Search.list omits mount_point_type. Require a positive List.getinfo
+		// check before revealing even a filename, as well as around download.
+		if s.service && !s.unchanged(ctx, f) {
+			return nil, ErrUnavailable
+		}
 		h := rand.Text()
-		s.files[h] = f
+		verified[h] = f
 		out = append(out, nasChoice{h, strings.TrimPrefix(f.Path, s.root+"/"), f.Additional.Size, f.Additional.Time.Mtime})
 	}
+	s.files = verified
 	return out, nil
 }
 

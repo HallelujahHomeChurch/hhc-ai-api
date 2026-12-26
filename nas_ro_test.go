@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -114,5 +116,24 @@ func TestNASROService(t *testing.T) {
 			f.send(f.request("check", ""), 403)
 			f.loggedOut()
 		})
+	}
+}
+
+func TestNASRORequiresVerifiedMetadataBeforeDisclosure(t *testing.T) {
+	for _, mount := range []string{"", `"mount_point_type":null,`, `"mount_point_type":"remote",`} {
+		f := serviceFixture(t, "user")
+		f.provider.override = func(_ *http.Request, form url.Values, body string) (string, error) {
+			if form.Get("method") == "getinfo" {
+				body = strings.Replace(body, `"mount_point_type":"",`, mount, 1)
+			}
+			return body, nil
+		}
+		f.send(f.request("login", `,"root":"/docs"`), 200)
+		if body := f.send(f.request("search", `,"query":"Item"`), 503); strings.Contains(body, "Item") {
+			t.Fatal("unverified name disclosed")
+		}
+		f.provider.check("login,start,list,clean,getinfo")
+		f.send(f.request("logout", ""), 200)
+		f.loggedOut()
 	}
 }

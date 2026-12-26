@@ -73,6 +73,9 @@ func (f *fakeNAS) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if method == "list" {
 			body = strings.ReplaceAll(nasFakeList, "/docs/", root+"/")
+			if f.service {
+				body = strings.ReplaceAll(body, `"mount_point_type":"",`, "")
+			}
 		}
 	case "getinfo", "download":
 		if v.Get("path") != `["`+root+`/sub/Item.PDF"]` {

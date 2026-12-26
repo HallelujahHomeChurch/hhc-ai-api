@@ -73,7 +73,7 @@ func TestNASROTwoStaff(t *testing.T) {
 	secondHandle := selectFile("another", "/archive")
 	send(nasTestCookie, "read", secondHandle, 503)
 	send("another", "read", firstHandle, 503)
-	const searched = "login,start,list,clean"
+	const searched = "login,start,list,clean,getinfo"
 	f.provider.check(searched)
 	second.check(searched)
 

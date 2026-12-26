@@ -82,6 +82,7 @@
     clearFiles();
     status(code === 429 ? "目前忙碌，請稍後重新搜尋。" :
       code === 400 ? "請確認關鍵字或重新搜尋。" :
+      root && code === 503 ? "無法確認檔案資訊或讀取文件。請稍後重新搜尋。" :
       "無法完成操作。請重新搜尋並確認檔案權限與格式。", true);
   }
   function setExpiry(s, expires) {

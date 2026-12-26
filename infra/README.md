@@ -85,4 +85,6 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 4. 只為第三步設定環境 secret `AI_NAS_RO_BINDING`。JSON 僅含 prefix（指定 RO 密碼的完整 Key Vault secret URI，含結尾斜線、不含版本）、version（32 位小寫十六進位版本）和 roots（15 個已核准的絕對共用根目錄陣列）。流程核對 URI 和目錄清冊摘要。不可填帳密或使用者名單，不公開範本與原始回應。
 5. 核對 `nas-ro` 僅增加該版本參照與 account 專用的 `/run/secrets/nas-ro/password` 掛載，以 NAS_SERVICE_RO_ENABLED 和 NAS_SERVICE_RO_ROOTS 取代 NAS_FILES_ROOT。保留 mTLS 與中繼設定，身分 lifecycle 維持 None。驗收兩種角色僅能搜尋及讀取核准目錄，跨帳號重用結果、撤權後重讀、存取排除目錄與寫入都必須拒絕。
 
+切換中繼期間先停止 NAS 呼叫並排空現有工作階段。依 azure-infra 的 tools/nas-files 手冊，以原 N2 成品回復命令移除個人中繼，再用已審核的清冊及成品以 `--service-ro` 預演、安裝、驗收。兩種模式不可同時運作。DSM 搜尋不帶掛載欄位，故列出檔名及讀取前後均須成功核對 List.getinfo。若回到個人模式，保持 NAS 呼叫停止，先以 `--service-ro` 回復，再重裝原 N2 二進位檔及服務單元。確認原個人中繼、ACA 掛載與入口皆一致後才恢復呼叫。
+
 復原時自實際到達的階段倒序執行，每步重新預覽與核准。先以 `nas-ro-rollback` 退回原個人 NAS 掛載，確認新版本健康後才用 `nas-ro-cleanup` 移除 App 層 RO 參照，再另行撤銷專用密碼讀權。視需要以 `webui-staff-rollback` 限回全域管理員，再用 `webui-global-rollback` 回到原 N2 映像。候選版未接手、歷史修訂仍引用秘密、main 或收據改變時，保留現場與最後健康版本，另行審查，不可跳階或改用舊 webui-rollback。
