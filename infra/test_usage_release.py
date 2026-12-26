@@ -126,6 +126,61 @@ class Usage(unittest.TestCase):
         with patch.dict(c, env=c["env"]+[dict(name="AI_BUDGET_JSON", value="{}")]), self.assertRaises(ValueError):
             self.preview("usage-inference")
 
+    def worker_plan(self, stage, usage=TARGET, version=PIN, new="e"*64):
+        change = u.worker.Transition(stage, SUB, new, json.dumps(dict(usageDigest=usage, version=version)))
+        return u.preview(self.apps, SUB, stage, SHA, new, self.bindings, None, change)
+
+    def test_worker_requires_completed_usage_release_and_exact_binding(self):
+        for raw in ("{}", '{"version":"1","version":"1"}',
+                    json.dumps(dict(usageDigest=TARGET, version="latest")),
+                    json.dumps(dict(usageDigest="e"*64, version=PIN)),
+                    json.dumps(dict(usageDigest=TARGET, version=PIN, vault="foreign"))):
+            with self.assertRaises(ValueError):
+                u.worker.Transition(u.worker.DEPLOY, SUB, "e"*64, raw)
+        for stage in ("usage-inference", "usage-webui"):
+            with self.assertRaises(ValueError):
+                self.worker_plan(u.worker.DEPLOY)
+            _, patch_body = self.preview(stage)
+            self.apps[u.STAGES[stage][0]]["properties"].update(patch_body["properties"])
+        with self.assertRaises(ValueError):
+            self.worker_plan(u.worker.DEPLOY, usage="a"*64)
+        review, _ = self.worker_plan(u.worker.DEPLOY)
+        self.assertNotEqual(review, self.worker_plan(u.worker.DEPLOY, version="b"*32)[0])
+
+    def test_worker_delta_rejects_shared_credentials_and_restores_exact_usage_state(self):
+        for stage in ("usage-inference", "usage-webui"):
+            _, body = self.preview(stage)
+            self.apps[u.STAGES[stage][0]]["properties"].update(body["properties"])
+        before = deepcopy(self.apps)
+        p = self.apps["webui"]["properties"]
+        def apply(stage):
+            _, body = self.worker_plan(stage)
+            delta = body["properties"]
+            p["configuration"].update(delta.get("configuration", {}))
+            if "template" in delta:
+                p["template"] = delta["template"]
+            return set(delta)
+        self.assertEqual(apply(u.worker.DEPLOY), {"configuration", "template"})
+        secret = p["configuration"]["secrets"][-1]
+        self.assertEqual(secret, dict(name="worker-token", identity=u.files.identity(SUB, "caller-webui"),
+                                     keyVaultUrl=u.files.VAULT+"hhc-webui-worker-token/"+PIN))
+        account, chat, documents = p["template"]["containers"]
+        self.assertEqual(account["env"][-1], u.worker.ENV)
+        self.assertEqual([chat, documents], before["webui"]["properties"]["template"]["containers"][1:])
+        for container in (chat, documents, account):
+            for entry in (dict(name="ALIAS", secretRef="worker-token"), dict(name="HHC_WORKER_TOKEN", value="unsafe")):
+                with patch.dict(container, env=container.get("env", [])+[entry]), self.assertRaises(ValueError):
+                    self.worker_plan(u.worker.ROLLBACK)
+        for wrong in (dict(identity="wrong"), dict(keyVaultUrl="wrong"), dict(value="inline")):
+            with patch.dict(secret, wrong), self.assertRaises(ValueError):
+                self.worker_plan(u.worker.ROLLBACK)
+        with self.assertRaises(ValueError):
+            self.worker_plan(u.worker.CLEANUP)
+        self.assertEqual(apply(u.worker.ROLLBACK), {"template"})
+        self.assertEqual(p["template"], before["webui"]["properties"]["template"])
+        self.assertEqual(apply(u.worker.CLEANUP), {"configuration"})
+        self.assertEqual(self.apps, before)
+
     def test_enforce_preview_and_exact_execution(self):
         base, ro = self.bindings
         env = dict(SUBSCRIPTION=SUB, GITHUB_SHA=SHA, PINS=json.dumps(dict.fromkeys(u.b.PINS, PIN)),
@@ -182,6 +237,34 @@ class Usage(unittest.TestCase):
             change.side_effect=replace
             invoke()
             change.assert_called_once()
+
+            # The worker publication follows P1, never touching inference again.
+            web = self.apps["webui"]["properties"]
+            def update_web(url, body):
+                self.assertIn("hhc-webui", url)
+                delta = body["properties"]
+                web["configuration"].update(delta.get("configuration", {}))
+                if "template" in delta:
+                    rev = "hhc-webui--next" + str(change.call_count)
+                    web.update(template=delta["template"], latestReadyRevisionName=rev, latestRevisionName=rev)
+            change.side_effect = update_web
+            env.update(REVIEWED="", STAGE="usage-webui", MIGRATION_EXECUTION="")
+            env["REVIEWED"] = invoke()
+            invoke()
+            before = deepcopy(self.apps)
+            receipt = receipt.replace(TARGET, "e"*64)
+            for stage in u.worker.STATES:
+                prior = change.call_count
+                env.update(REVIEWED="", STAGE=stage, WORKER_BINDING=json.dumps(dict(usageDigest=TARGET, version=PIN)))
+                env["REVIEWED"] = invoke()
+                with patch.dict(env, REVIEWED="stale"), self.assertRaises(ValueError):
+                    invoke()
+                self.assertEqual(change.call_count, prior)
+                invoke()
+                self.assertEqual(change.call_count, prior+1)
+                self.assertEqual(self.apps["inference"], before["inference"])
+            for key in ("configuration", "template"):
+                self.assertEqual(web[key], before["webui"]["properties"][key])
 
 
 if __name__ == "__main__":

@@ -105,3 +105,15 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 2. `usage-inference` 須附上一步驗證成功的 migration_execution。只替換 inference 映像，保留供應商上限與路由。驗證 /readyz 及健康版本完全接手。
 3. `usage-webui` 只替換 account 映像及新增 chat 的 ENABLE_FORWARD_USER_INFO_HEADERS=true。維持 chat 僅連回環代理，禁止外部模型直通。上版前排空 WebUI，既有分頁可能需要重新登入。上版後核對管理員與一般同工隔離、撤權、分頁與用量歸戶。
 4. 如需回復，先以 `usage-webui-rollback` 還原 account 並移除轉送設定，再以 `usage-inference-rollback` 還原 inference。尚未切換的階段不必回復。原有 writer 可繼續寫入，新欄位允許空值且不得逆向刪除。若候選版失敗而舊版仍承接 100%，核實健康狀態和設定，請勿覆蓋進行中的變更。
+
+## Laptop-audio 工作機發布
+
+前提是用量版已驗收，inference 與 account 均在同一筆已發布的 api 映像摘要上，chat 保留回環轉送。先另案核准與核對私有 ai-worker-state 容器、caller-webui 的容器資料權與 alive-vault 單筆 hhc-webui-worker-token 讀權。工作機與 Key Vault 須已安全交付同一專用認證。這裡不建立認證、權限、容器、Gateway 路由或排程。
+
+將受保護環境 ai-bootstrap 的 AI_WORKER_BINDING 設為僅有兩欄的 JSON。usageDigest 取自已部署用量版的 api 收據，為 64 位小寫十六進位，不含 sha256 前綴。version 為專用 Key Vault 秘密的 32 位小寫十六進位版本。不可填入密碼、Bearer 或自訂網址。
+
+使用工作機版 main 的新收據，逐步以空白 reviewed 預覽，核准後填入該步摘要。每次操作均重新核對兩個服務、身分、版本及原始設定。
+
+1. `worker-webui` 更新 account 映像並加入 HHC_WORKER_TOKEN 的固定版本參照。只有 account 注入這個環境變數。caller-webui 是同一個 Container App 的共用受控身分，容器間未提供獨立的身分隔離。inference、chat、document-worker、NAS、模型及費率不變。
+2. 驗收一般同工、未登入及無效裝置憑證皆遭拒絕。只有全域管理員可派工。先以隔離測試資料核對認領與結果，再另外決定正式啟用時點。
+3. 如需回復，先停派並確認已認領工作的狀態。`worker-webui-rollback` 還原用量版 account，移除環境參照。確認舊修訂已退出才可預覽 `worker-webui-cleanup`，單獨移除 App 的 worker-token 參照。若部署未完全接手或清理遭拒，先核實流量與 App 的參照，禁止盲目重試。Key Vault 版本、資料與權限的清理另案處理。

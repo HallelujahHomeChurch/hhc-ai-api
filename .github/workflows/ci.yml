@@ -43,6 +43,7 @@ jobs:
           python3 -B infra/test_nas_files_release.py
           python3 -B infra/test_nas_service_release.py
           python3 -B infra/test_usage_release.py
+          python3 -B -m unittest discover -s worker
           python3 -B infra/test_nas_probe.py "$RUNNER_TEMP/nas.json"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
