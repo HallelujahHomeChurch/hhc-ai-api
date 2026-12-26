@@ -96,6 +96,7 @@ def verify(app, sub, digest, b, attached, mounted):
     p = app["properties"]
     account = check(p, digest)
     require(not account.get("command"))
+    require(index(account["env"]).get("WEBUI_ADMISSION") == dict(name="WEBUI_ADMISSION", value="bootstrap"))
     t = p["template"]
     skill_access(t, "webui-account")
     cfg = normalized_config(p["configuration"])
@@ -198,12 +199,24 @@ def patch(url, body):
 def main():
     env = os.environ
     sub, sha, stage = env["SUBSCRIPTION"], env["GITHUB_SHA"], env["STAGE"]
+    import nas_service_release as service
+    b = binding(env.pop("NAS_BINDING"))
+    raw = env.pop("NAS_RO_BINDING", "")
+    x = service.binding(raw) if stage in service.RO_STAGES else None
+    require(not raw or x is not None)
     require(az("account", "show")["id"] == sub)
     require(Path("receipt/revision").read_text().strip() == sha)
     published = images(Path("receipt/images").read_text().splitlines())["api"]
-    b = binding(env.pop("NAS_BINDING"))
-    # Recovery always targets the pinned baseline, never an intervening release.
-    target = published if stage == DEPLOY else b["accountDigest"]
+    extended = stage in service.STAGES
+    rollback = stage.endswith("-rollback")
+    cleanup = stage in (CLEANUP, service.CLEANUP)
+    if extended:
+        target = published
+        source, result = service.digests(stage, target, b)
+    else:
+        target = published if stage == DEPLOY else b["accountDigest"]
+        source = target if rollback else BASE
+        result = target if stage == DEPLOY else BASE
     base = "https://management.azure.com"
     url = base + resource_id(sub, "webui")
     suffix = "?api-version=" + API
@@ -216,14 +229,15 @@ def main():
         require(uami["id"].lower() == identity(sub, "nas-files").lower())
         require(all(uami[k] == b[k] for k in ("clientId", "principalId")))
         current = read()
-        plan = preview(current, sub, stage, sha, target, b)
+        plan = (service.preview(current, sub, stage, sha, target, b, x) if extended else
+                preview(current, sub, stage, sha, target, b))
         revision = current["properties"]["latestReadyRevisionName"]
         verify_active(read("/revisions/" + revision), current["properties"]["template"],
-                      target if stage == ROLLBACK else BASE, stage == ROLLBACK)
+                      source, rollback)
         return plan
 
     digest, body, expected = prepare()
-    print("Account only", stage, target, "preview", digest, flush=True)
+    print("Account only", stage, source, "->", result, "preview", digest, flush=True)
     if not env["REVIEWED"]:
         return
     require(env["REVIEWED"] == digest and prepare()[0] == digest)
@@ -235,12 +249,15 @@ def main():
         rev = p["latestReadyRevisionName"]
         if (rev != p["latestRevisionName"] or p["provisioningState"] != "Succeeded"
                 or p["runningStatus"] != "Running"
-                or (stage != CLEANUP and rev == ep["latestReadyRevisionName"])):
+                or (not cleanup and rev == ep["latestReadyRevisionName"])):
             return False
-        result = target if stage == DEPLOY else BASE
-        if stage == CLEANUP and normalized_identity(actual["identity"]) != normalized_identity(expected["identity"]):
+        if cleanup and (normalized_identity(actual["identity"]) != normalized_identity(expected["identity"])
+                        or normalized_config(p["configuration"]) != normalized_config(ep["configuration"])):
             return False
-        verify(actual, sub, result, b, stage != CLEANUP, stage == DEPLOY)
+        if extended:
+            service.verify(actual, sub, result, b, x, service.STAGES[stage][1])
+        else:
+            verify(actual, sub, result, b, not cleanup, stage == DEPLOY)
         require(normalized_config(p["configuration"]) == normalized_config(ep["configuration"]))
         require(normalized_identity(actual["identity"]) == normalized_identity(expected["identity"]))
         require(normalize(p["template"]) == normalize(ep["template"]))
@@ -252,7 +269,7 @@ def main():
         wait(ready)
     except Exception:
         old = ep["latestReadyRevisionName"]
-        serving(read("/revisions/" + old), target if stage == ROLLBACK else BASE)
+        serving(read("/revisions/" + old), source)
         print("Previous revision healthy at 100%. Verify app-level settings separately.", flush=True)
         raise
     print("Single healthy WebUI revision verified", flush=True)
@@ -262,11 +279,14 @@ def normalize(template):
     t = deepcopy(template)
     if not t.get("volumes"):
         t.pop("volumes", None)
+    t.get("volumes", []).sort(key=lambda v: v["name"])
     for volume in t.get("volumes", []):
         volume["secrets"].sort(key=lambda s: s["secretRef"])
     for container in t["containers"]:
         if not container.get("volumeMounts"):
             container.pop("volumeMounts", None)
+        else:
+            container["volumeMounts"].sort(key=lambda m: m["volumeName"])
     return t
 
 

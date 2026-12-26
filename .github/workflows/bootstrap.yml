@@ -8,7 +8,7 @@ on:
         required: true
       stage:
         type: choice
-        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup]
+        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup]
         required: true
       migration_execution:
         description: Exact verified execution name from the migration stage, required for inference
@@ -106,10 +106,13 @@ jobs:
           SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: python3 infra/nas_probe.py
 
-      - name: Review or change the account document mount
-        if: inputs.stage == 'nas-files' || inputs.stage == 'nas-files-rollback' || inputs.stage == 'nas-files-cleanup'
+      - name: Review or change WebUI admission or the account document mount
+        if: >-
+          startsWith(inputs.stage, 'nas-files') || startsWith(inputs.stage, 'nas-ro') ||
+          startsWith(inputs.stage, 'webui-global') || startsWith(inputs.stage, 'webui-staff')
         env:
           GH_TOKEN: ${{ github.token }}
+          NAS_RO_BINDING: ${{ startsWith(inputs.stage, 'nas-ro') && secrets.AI_NAS_RO_BINDING || '' }}
           NAS_BINDING: ${{ secrets.AI_NAS_FILES_BINDING }}
           STAGE: ${{ inputs.stage }}
           REVIEWED: ${{ inputs.reviewed }}

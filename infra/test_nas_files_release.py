@@ -29,7 +29,7 @@ class Release(unittest.TestCase):
         cfg.update(registries=[dict(server="alive.azurecr.io", identity=role)],
                    secrets=[dict(name=k, identity=role, keyVaultUrl=n.VAULT+v+"/"+"f"*32)
                             for k, v in n.BASE_KEYS.items()])
-        self.app["properties"]["template"]["containers"][0]["env"] = []
+        self.app["properties"]["template"]["containers"][0]["env"] = [dict(name="WEBUI_ADMISSION", value="bootstrap")]
 
     def plan(self, src=None, stage=n.DEPLOY):
         return n.preview(src or self.app, self.sub, stage, self.sha, self.target, self.b)

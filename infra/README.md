@@ -6,8 +6,8 @@
 2. 推論 App 直接使用 LINE 原有兩筆主金鑰與代理的固定版本參照。伺服端與每個消費者的用途憑證版本須一致。核對受控身分有權拉取映像、讀指定版本並呼叫核准的 Azure 帳戶，拒絕無關祕密。私有端點與 DNS 另外驗收。正式切換前以負面測試檢查跨用途及公網存取。
 3. 使用同一環境的獨立 hhc-webui App，只有 8081 接收內部 HTTPS 轉送。Open WebUI v0.14.2 slim、本版登入代理及轉檔程序使用核准的 ACR 摘要。保留品牌。聊天在本機 8080，只有回環 8082 代理持有推論用途憑證。WebUI 使用獨立資料庫，禁止讀寫推論帳本。新環境先驗身份、連線數、遷移和資料保存政策。
 4. 唯一對外入口是 Gateway 的 https://ai.alive.org.tw，核對憑證、DNS、固定路由標頭和內部目的地。入口先驗 HHC Account 才回傳 WebUI 頁面、靜態檔、模型列表或資料。拒絕公網私有路由、偽造身分標頭、WebSocket 升級及未授權輪詢。OAuth 回呼查詢字串不得出現在記錄中。
-5. 核准並註冊 confidential OAuth 用戶端 hhc-webui，token_delivery 為 browser_cookie，唯一回呼 https://ai.alive.org.tw/hhc/callback。Account FE 精確允許此回呼。授權請求只帶 openid profile，完整 Agent 的用戶端 AllowedScopes 使用 [範圍清單](webui-scopes.txt)。Account 於簽發時依使用者業務權限篩選，驗收一般同工與管理者權杖的權限差異。兩個 AI 權限都要由 HHC 管理者明確指派，chat 入口透過 /me 判斷，不從萬用碼推導。用戶端許可清單不會替任何人授權。
-6. 先用 bootstrap，僅 ai:webui:admin 允許首次登入。入口只透過回環用固定的合成擁有者初始化四款聊天模型，給所有已通過入口的 WebUI 使用者這些模型的讀取權，隨即將擁有者降回 user。沒有任何同工會收到原生 admin 憑證。若初始化或降權失敗，拒絕登入並檢查本機帳號狀態。驗明一般使用者不能修改模型、工具或連線，確認乾淨 DB 與重新啟動後都可選擇模型。再切 staff 以納入 ai:webui:use。業務授權管理仍用既有後台。
+5. 核准並註冊 confidential OAuth 用戶端 hhc-webui，token_delivery 為 browser_cookie，唯一回呼 https://ai.alive.org.tw/hhc/callback。Account FE 精確允許此回呼。授權請求只帶 openid profile，完整 Agent 的用戶端 AllowedScopes 使用 [範圍清單](webui-scopes.txt)。入口以 Account 的 /me 確認全域 admin 角色或明授的 ai:webui:use。Account 僅為全域管理員產生供既有下游使用的 ai:webui:admin 相容範圍。該字串、萬用碼和 WebUI 本地角色皆不能單獨授予管理權。驗收同工與管理員的權杖差異。用戶端許可清單不會替任何人授權。
+6. 先用 bootstrap，僅 HHC 全域管理員允許首次登入。入口只透過回環用固定的合成擁有者初始化四款聊天模型，給所有已通過入口的 WebUI 使用者這些模型的讀取權，隨即將擁有者降回 user。沒有任何同工會收到原生 admin 憑證。若初始化或降權失敗，拒絕登入並檢查本機帳號狀態。驗明一般使用者不能修改模型、工具或連線，確認乾淨 DB 與重新啟動後都可選擇模型。再切 staff 以納入 ai:webui:use。業務授權管理仍用既有後台。
 7. 登入採一次性 state、PKCE S256、Secure HttpOnly Cookie，入口只在記憶體持有最長 15 分鐘的存取權杖，重啟後重新登入。不轉送帳號 Cookie。每個資料請求重驗 /me 與本機身分。只允許臨時文字對話，停用原生上傳、連線管理、執行工具、網路搜尋與外部模型。驗收不同帳號切換、Socket.IO 短輪詢、登出、撤權、升降權、權限服務故障及舊分頁。共用設備使用獨立瀏覽器設定檔。
 8. 驗收失敗時關閉 Gateway 入口並撤銷工作階段，保留資料庫，依上版流程回復最後驗收過的映像和設定。舊副本和工作排空後才撤回既有 LINE 與 CMS 的舊授權。
 
@@ -36,11 +36,11 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 ### 聊天室登入元件修補
 
-使用既有 Bootstrap private AI 的 webui-account 階段。限同一份 main 的成功發布收據，原有三個映像須與前次驗證的正式版本一致。只更換 hhc-webui 的 account 容器映像，保留 chat 與 document-worker。先留空 reviewed，核對現行健康修訂版、來源和目的摘要後，使用相同收據與預覽 SHA256 重跑。完成後核對 100% 流量、未登入阻擋、登入及兩輪暫時聊天。
+未掛載 NAS 時使用既有 Bootstrap private AI 的 webui-account 階段。已掛載的版本改走下方分階段流程。限同一份 main 的成功發布收據，原有三個映像須與前次驗證的正式版本一致。只更換 hhc-webui 的 account 容器映像，保留 chat 與 document-worker。先留空 reviewed，核對現行健康修訂版、來源和目的摘要後，使用相同收據與預覽 SHA256 重跑。完成後核對 100% 流量、未登入阻擋、登入及兩輪暫時聊天。
 
 若新版就緒後驗收失敗，在同一 main 與收據有效期間，以 webui-rollback 重新預演及核准還原。若新版尚未就緒，流程會檢查原版是否仍健康且承接 100% 流量並停止，不覆蓋進行中的變更。主線更動或收據過期後，須另以經審查的修補 PR 重新建立發布證據。這兩階段不影響原有的首次建立流程。
 
-## 聊天模型切換
+## 聊天模型切換（限尚未掛載 NAS 的版本）
 
 在 Azure 同款部署就緒後，用 `chat_routes.json` 核對 AI_ROUTES_JSON 的四個聊天項目及其餘工作路由均不變，保留所有其他用途。兩端均採長上下文費率保守估算，實際收費以供應商為準。變更費率須一起修改 Go 驗證及設定檔。由已通過主線驗證及發布的收據，先執行 chat-models，再執行 webui-account，每一步分別預演、審查摘要、套用及驗證。本次兩步分別僅更新推論及登入側車映像，必須保留既有的私人 Skills 權限。原有 hhc-chat 在過渡期間可繼續使用。
 
@@ -74,3 +74,15 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 2. 受保護 Bootstrap 選 nas-files，選本次 main 成功發布 run。先留空 reviewed。確認僅 account 換映像、增加 NAS_FILES_ENABLED、NAS_FILES_RELAY_IP、NAS_FILES_ROOT 與專屬掛載，既有 secret refs 及其他容器保持不變。新 UAMI 僅供平台解析 Key Vault，lifecycle 為 None。經核准後以同一組輸入和預覽摘要重新執行。流程於寫入前重讀版本、設定、身分和流量，ARM 沒有 ETag 時仍須避免其他操作者同時寫入。
 3. 發布後核對新版本健康、流量與掛載，再由本人驗收。回復時保留原綁定及原本的 accountDigest，以當前 main 的發布收據選 nas-files-rollback，先預覽及核准才回到固定的舊 account 映像並移除新掛載與環境設定。驗證舊映像健康並承接 100% 流量後，再以 nas-files-cleanup 單獨預覽和核准移除專屬秘密參照與 UAMI，不刪除 Key Vault 或 Azure 身分。
 4. 若更新中、候選版未接手、來源不符或清理遭歷史版本引用阻擋，流程停下。確認原服務流量、健康及 App 層設定後另行審查，禁止自動再次套用。復原前不要刪除版本、角色或綁定。
+
+## WebUI 全域角色、同工聊天及 NAS 服務帳號唯讀發布
+
+從已驗收的 N2 開始，保留原有 `AI_NAS_FILES_BINDING` 和其中的 accountDigest。以下各步使用同一份目前 main 的成功發布收據，期間固定 main 並留意收據只保留 14 天。每次在受保護的 `ai-bootstrap` 先留空 reviewed，核對來源、目標及該階段允許的差異，核准後再以該次預覽摘要套用。版本、設定、身分或流量不符即停。確認健康修訂版承接全部流量並完成該階段驗收後才繼續。流程不更新 chat、document-worker、推論服務或 Azure 角色。
+
+1. `webui-global` 只更換 account 映像，維持 bootstrap。先驗收 Account 全域角色，再由全域管理員登入，確認四款模型初始化與降權、聊天及個人 NAS 功能。非管理員即使有舊管理範圍也須拒絕登入。
+2. `webui-staff` 只將 account 的 WEBUI_ADMISSION 切到 staff。此時不再執行首次模型初始化。驗收明授使用權的同工可以聊天，無法操作教會後台或登入個人 NAS。未授權或已撤權者拒絕存取。
+3. `nas-ro` 另行核准。先驗收中繼及 DSM 唯讀 ACL，核對 NAS 專屬身分除原三筆憑證外，僅增加一筆指定 RO 密碼的 Key Vault Secrets User。檢查密碼版本有效、禁止寫入與刪除、排除個人與系統及備份目錄。部署身分不讀取密碼，也無法代替維運者核對實際角色和 ACL。
+4. 只為第三步設定環境 secret `AI_NAS_RO_BINDING`。JSON 僅含 prefix（指定 RO 密碼的完整 Key Vault secret URI，含結尾斜線、不含版本）、version（32 位小寫十六進位版本）和 roots（15 個已核准的絕對共用根目錄陣列）。流程核對 URI 和目錄清冊摘要。不可填帳密或使用者名單，不公開範本與原始回應。
+5. 核對 `nas-ro` 僅增加該版本參照與 account 專用的 `/run/secrets/nas-ro/password` 掛載，以 NAS_SERVICE_RO_ENABLED 和 NAS_SERVICE_RO_ROOTS 取代 NAS_FILES_ROOT。保留 mTLS 與中繼設定，身分 lifecycle 維持 None。驗收兩種角色僅能搜尋及讀取核准目錄，跨帳號重用結果、撤權後重讀、存取排除目錄與寫入都必須拒絕。
+
+復原時自實際到達的階段倒序執行，每步重新預覽與核准。先以 `nas-ro-rollback` 退回原個人 NAS 掛載，確認新版本健康後才用 `nas-ro-cleanup` 移除 App 層 RO 參照，再另行撤銷專用密碼讀權。視需要以 `webui-staff-rollback` 限回全域管理員，再用 `webui-global-rollback` 回到原 N2 映像。候選版未接手、歷史修訂仍引用秘密、main 或收據改變時，保留現場與最後健康版本，另行審查，不可跳階或改用舊 webui-rollback。

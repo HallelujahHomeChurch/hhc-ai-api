@@ -1,0 +1,131 @@
+"""Personal reader -> service reader. No secret values in the release process."""
+from copy import deepcopy
+import hashlib
+import json
+import re
+
+from bootstrap import require
+import nas_files_release as n
+
+DEPLOY, ROLLBACK, CLEANUP = "nas-ro", "nas-ro-rollback", "nas-ro-cleanup"
+GLOBAL, STAFF = "webui-global", "webui-staff"
+RO_STAGES = (DEPLOY, ROLLBACK, CLEANUP)
+# One change per approval. Keep the RO reference until its mount is gone.
+STAGES = {
+    GLOBAL: ("n2", "global"),
+    GLOBAL + "-rollback": ("global", "n2"),
+    STAFF: ("global", "staff"),
+    STAFF + "-rollback": ("staff", "global"),
+    DEPLOY: ("staff", "ro"),
+    ROLLBACK: ("ro", "detached"),
+    CLEANUP: ("detached", "staff"),
+}
+PREFIX_HASH = "ee89a1c02bc9232cdb520e879513cb209544262dc6ef5bc81871108335858494"
+ROOT_HASH = "37a3a68de252016ef79416988389b78926033c80c96d3a6c50eee9b04f1e609c"
+MOUNT = {"volumeName": "nas-ro", "mountPath": "/run/secrets/nas-ro"}
+VOLUME = {"name": "nas-ro", "storageType": "Secret",
+          "secrets": [{"secretRef": "nas-ro-password", "path": "password"}]}
+
+
+def binding(raw):
+    def unique(pairs):
+        require(len(dict(pairs)) == len(pairs))
+        return dict(pairs)
+
+    x = json.loads(raw, object_pairs_hook=unique)
+    require(set(x) == {"roots", "prefix", "version"})
+    require(hashlib.sha256(x["prefix"].encode()).hexdigest() == PREFIX_HASH)
+    require(re.fullmatch("[0-9a-f]{32}", x["version"]))
+    roots = x["roots"]
+    require(isinstance(roots, list) and len(roots) == len(set(roots)) == 15)
+    require(all(p.startswith("/") and p.count("/") == 1 and p.isprintable() for p in roots))
+    require(hashlib.sha256("\n".join(sorted(roots)).encode()).hexdigest() == ROOT_HASH)
+    return x
+
+
+def additions(sub, x):
+    secret = dict(name="nas-ro-password", identity=n.identity(sub, "nas-files"),
+                  keyVaultUrl=x["prefix"] + x["version"])
+    env = [dict(name="NAS_SERVICE_RO_"+key, value=value) for key, value in (
+        ("ENABLED", "true"),
+        ("ROOTS", json.dumps(x["roots"], ensure_ascii=False, separators=(",", ":"))))]
+    return secret, env
+
+
+def verify(app, sub, digest, b, x, state):
+    # Prove that removing just the approved delta yields the exact N2 contract.
+    projected = deepcopy(app)
+    p = projected["properties"]
+    t = p["template"]
+    account = n.index(t["containers"])["account"]
+    admission = n.index(account["env"])["WEBUI_ADMISSION"]
+    mode = "bootstrap" if state in ("n2", "global") else "staff"
+    require(admission == dict(name="WEBUI_ADMISSION", value=mode))
+    admission["value"] = "bootstrap"
+    if state in ("ro", "detached"):
+        secret, env = additions(sub, x)
+        secrets = p["configuration"]["secrets"]
+        entry = n.index(secrets)[secret["name"]]
+        require({**entry, "identity": entry["identity"].lower()} ==
+                {**secret, "identity": secret["identity"].lower()})
+        secrets.remove(entry)
+        if state == "ro":
+            t["volumes"].remove(VOLUME)
+            account["volumeMounts"].remove(MOUNT)
+            for item in env:
+                account["env"].remove(item)
+            account["env"].append(dict(name="NAS_FILES_ROOT", value=b["root"]))
+    n.verify(projected, sub, digest, b, True, True)
+
+
+def digests(stage, target, b):
+    source, dest = STAGES[stage]
+    return (b["accountDigest"] if source == "n2" else target,
+            b["accountDigest"] if dest == "n2" else target)
+
+
+def preview(app, sub, stage, sha, target, b, x):
+    require(stage in STAGES and re.fullmatch("[0-9a-f]{40}", sha))
+    require(re.fullmatch("[0-9a-f]{64}", target) and target not in (b["accountDigest"], n.BASE))
+    require((x is not None) == (stage in RO_STAGES))
+    p = app["properties"]
+    rev = p["latestReadyRevisionName"]
+    require(re.fullmatch("hhc-webui--[a-z0-9-]+", rev) and rev == p["latestRevisionName"])
+    require(p["provisioningState"] == "Succeeded" and p["runningStatus"] == "Running")
+    source, dest = STAGES[stage]
+    old, new = digests(stage, target, b)
+    verify(app, sub, old, b, x, source)
+    expected = deepcopy(app)
+    q = expected["properties"]
+    t = q["template"]
+    account = n.index(t["containers"])["account"]
+    delta = {} if stage == CLEANUP else {"template": t}
+    if old != new:
+        account["image"] = n.image("account", new)
+    elif stage in (STAFF, STAFF + "-rollback"):
+        n.index(account["env"])["WEBUI_ADMISSION"]["value"] = "staff" if stage == STAFF else "bootstrap"
+    else:
+        secret, env = additions(sub, x)
+        root = dict(name="NAS_FILES_ROOT", value=b["root"])
+        secrets = q["configuration"]["secrets"]
+        if stage == DEPLOY:
+            account["env"].remove(root)
+            account["env"].extend(env)
+            account["volumeMounts"].append(deepcopy(MOUNT))
+            t["volumes"].append(deepcopy(VOLUME))
+            secrets.append(secret)
+        elif stage == ROLLBACK:
+            for item in env:
+                account["env"].remove(item)
+            account["env"].append(root)
+            account["volumeMounts"].remove(MOUNT)
+            t["volumes"].remove(VOLUME)
+        else:
+            secrets.remove(n.index(secrets)[secret["name"]])
+        if stage != ROLLBACK:
+            delta["configuration"] = {"secrets": secrets}
+    verify(expected, sub, new, b, x, dest)
+    body = {"properties": delta}
+    evidence = [app["id"], rev, stage, sha, target, app["identity"], p["configuration"],
+                p["template"], b, x, body]
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(), body, expected
