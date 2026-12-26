@@ -1,0 +1,180 @@
+from copy import deepcopy
+import io
+import json
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import test_nas_service_release as service
+import usage_release as u
+
+SUB, SHA, TARGET, RUN = "fixture", "a"*40, "b"*64, "hhc-ai-api-migrate-test"
+PIN = "a"*32
+
+
+class Usage(unittest.TestCase):
+    def setUp(self):
+        f = service.Service()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.target = u.nas.RO_BASE
+        staff = f.plan(f.plan(f.personal, u.nas.GLOBAL)[2], u.nas.STAFF)[2]
+        ro = f.plan(staff, u.nas.DEPLOY)[2]
+        f.target = u.ACCOUNT
+        web = f.plan(ro, u.nas.ACCOUNT)[2]
+        self.bindings = f.base.b, dict(f.x, guide=f.guide)
+        web_p = web["properties"]
+        web_p["managedEnvironmentId"] = u.environment_id(SUB)
+        account, chat, _ = web_p["template"]["containers"]
+        account["env"].extend([dict(name="HHC_AI_URL", value="https://hhc-ai-api.internal"),
+                               dict(name="AI_WEBUI_TOKEN", secretRef="chat")])
+        del chat["args"]
+        chat["env"].extend(dict(name=k, value=v) for k, v in dict(
+            HOST="127.0.0.1", OPENAI_API_BASE_URLS="http://127.0.0.1:8082", OPENAI_API_KEYS="local-only",
+            ENABLE_DIRECT_CONNECTIONS="false", ENABLE_OPENAI_API_PASSTHROUGH="false",
+            ENABLE_OLLAMA_API="false", ENABLE_TOOL_SERVERS="false",
+            ENABLE_WEB_SEARCH="false", ENABLE_PLUGINS="false").items())
+        ingress = dict(web_p["configuration"]["ingress"], targetPort=8080, fqdn="hhc-ai-api.internal")
+        env = [dict(name=k, value=v) for k, v in dict(AI_ROUTES_JSON="{}",
+               AI_OPENAI_MONTHLY_MICROS="10000000", AI_AZURE_MONTHLY_MICROS="5000000").items()]
+        env.append(dict(name="AI_WEBUI_TOKEN",secretRef="webui"))
+        inference = dict(name="inference", image=u.ui.image("inference", u.INFERENCE_BASE), env=env)
+        cfg = dict(activeRevisionsMode="Single", ingress=ingress,
+                   secrets=[dict(web_p["configuration"]["secrets"][0], name="webui")], registries=[])
+        props = dict(web_p, latestRevisionName="hhc-ai-api--test", latestReadyRevisionName="hhc-ai-api--test",
+                     configuration=cfg, template=dict(containers=[inference], scale=dict(minReplicas=1, maxReplicas=2)))
+        self.apps = dict(webui=web, inference=dict(id=u.b.resource_id(SUB, "inference"),
+                         identity=web["identity"], properties=props))
+        role = u.files.identity(SUB, "migrate")
+        jobcfg = dict(triggerType="Manual", replicaTimeout=120, replicaRetryLimit=0,
+                      manualTriggerConfig=dict(parallelism=1, replicaCompletionCount=1),
+                      secrets=[dict(name="database", identity=role,
+                           keyVaultUrl=u.files.VAULT+"hhc-ai-api-migrate-database-url/"+PIN)])
+        self.job = dict(id=u.b.resource_id(SUB, "migrate"),
+                        identity=dict(type="UserAssigned", userAssignedIdentities={role:{}}),
+                        properties=dict(configuration=jobcfg, provisioningState="Succeeded",environmentId=u.environment_id(SUB),
+                            template=dict(containers=[dict(name="migrate", image=u.ui.image("inference", u.JOB),
+                                args=["migrate"], env=[dict(name="AI_DATABASE_URL", secretRef="database")])])))
+        self.runs = {"value":[]}
+        env = patch.dict(os.environ, ROUTES="{}")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def migration(self, execution=""):
+        return u.migration(SUB, self.job, self.runs, TARGET, PIN, execution)
+
+    def test_migration_is_single_and_pinned(self):
+        job = deepcopy(self.job)
+        template = self.migration()
+        self.assertEqual(self.job, job)
+        self.assertEqual(template["containers"][0]["image"], u.ui.image("inference", TARGET))
+        run = dict(name=RUN, properties=dict(status="Succeeded", endTime="now", template=template))
+        self.runs["value"].append(run)
+        self.migration(RUN)
+        for invalid in ("", RUN+"-wrong"):
+            with self.assertRaises(ValueError):
+                self.migration(invalid)
+        for item, change in [(run["properties"], dict(status="Running")),
+                             (template["containers"][0], dict(args=["report"])),
+                             (self.job["properties"]["configuration"], dict(replicaRetryLimit=1)),
+                             (self.runs, dict(nextLink="unknown"))]:
+            with patch.dict(item, change), self.assertRaises(ValueError):
+                self.migration(RUN)
+
+    def preview(self, stage):
+        proof = {"execution":RUN} if stage == "usage-inference" else None
+        return u.preview(self.apps, SUB, stage, SHA, TARGET, self.bindings, proof)
+
+    def test_reversible_stages(self):
+        before = deepcopy(self.apps)
+        with self.assertRaises(ValueError):
+            self.preview("usage-webui")
+        for stage in ("usage-inference", "usage-webui", "usage-webui-rollback", "usage-inference-rollback"):
+            _, body = self.preview(stage)
+            kind = u.STAGES[stage][0]
+            self.assertEqual(list(body["properties"]), ["template"])
+            self.apps[kind]["properties"].update(body["properties"])
+            if stage == "usage-webui":
+                with self.assertRaises(ValueError):
+                    self.preview("usage-inference-rollback")
+                chat = self.apps[kind]["properties"]["template"]["containers"][1]
+                self.assertEqual(chat["env"][-1], u.FORWARD)
+            with self.assertRaises(ValueError):
+                self.preview(stage)
+        self.assertEqual(before, self.apps)
+
+    def test_reject_drift(self):
+        web = self.apps["webui"]["properties"]
+        chat = web["template"]["containers"][1]
+        for bad in (u.FORWARD, dict(name="HTTP_PROXY", value="external"), dict(name="OPENAI_API_BASE_URL", value="x")):
+            with patch.dict(chat, env=chat["env"]+[bad]), self.assertRaises(ValueError):
+                self.preview("usage-inference")
+        with patch.dict(u.files.index(chat["env"])["OPENAI_API_BASE_URLS"], value="https://external"), self.assertRaises(ValueError):
+            self.preview("usage-inference")
+        with patch.dict(os.environ, ROUTES='{"unexpected":1}'), self.assertRaises(ValueError):
+            self.preview("usage-inference")
+        c = self.apps["inference"]["properties"]["template"]["containers"][0]
+        with patch.dict(c, env=c["env"]+[dict(name="AI_BUDGET_JSON", value="{}")]), self.assertRaises(ValueError):
+            self.preview("usage-inference")
+
+    def test_enforce_preview_and_exact_execution(self):
+        base, ro = self.bindings
+        env = dict(SUBSCRIPTION=SUB, GITHUB_SHA=SHA, PINS=json.dumps(dict.fromkeys(u.b.PINS, PIN)),
+                   NAS_BINDING=json.dumps(base), NAS_RO_BINDING=json.dumps({k:v for k,v in ro.items() if k!="guide"}),
+                   NAS_GUIDE=ro["guide"], STAGE="usage-migrate", MIGRATION_EXECUTION="", REVIEWED="")
+        posts = []
+        def call(*args):
+            if args[0]=="account":
+                return dict(id=SUB)
+            if args[0]=="identity":
+                return dict(id=u.files.identity(SUB,"nas-files"), **base)
+            url=args[args.index("--url")+1]
+            if "post" in args:
+                body=json.loads(args[-1])
+                posts.append(body)
+                self.runs["value"].append(dict(name=RUN, properties=dict(status="Succeeded",endTime="now",template=body)))
+                return dict(name=RUN)
+            if "/executions?" in url:
+                return deepcopy(self.runs)
+            if "/jobs/" in url:
+                return deepcopy(self.job)
+            app=self.apps["webui" if "hhc-webui" in url else "inference"]
+            if "/revisions/" in url:
+                return dict(properties=dict(template=app["properties"]["template"],healthState="Healthy",active=True,trafficWeight=100))
+            return deepcopy(app)
+        receipt = "\n".join(u.ui.image(k,v*64) for k,v in zip(("account","chat","document-worker"),"bcd"))
+        def read(path):
+            return SHA if path.name=="revision" else receipt
+        with patch.object(u.nas, "PREFIX_HASH", service.sha(ro["prefix"])), patch.object(u, "az", call), \
+             patch.object(Path,"read_text",read), patch.object(u.files,"patch") as change:
+            def invoke():
+                with patch.dict(os.environ,env), patch("sys.stdout",new_callable=io.StringIO) as out:
+                    u.main()
+                    self.assertNotIn(base["relay"],out.getvalue())
+                    return next(line.split()[-1] for line in out.getvalue().splitlines() if line.startswith("Review SHA256"))
+            digest=invoke()
+            self.assertFalse(posts)
+            env["REVIEWED"]="wrong"
+            with self.assertRaises(ValueError):
+                invoke()
+            self.assertFalse(posts)
+            env["REVIEWED"]=digest
+            invoke()
+            self.assertEqual(len(posts),1)
+            with self.assertRaises(ValueError):
+                invoke()
+            self.assertEqual(len(posts),1)
+            env.update(REVIEWED="",STAGE="usage-inference",MIGRATION_EXECUTION=RUN)
+            env["REVIEWED"]=invoke()
+            change.assert_not_called()
+            old=self.apps["inference"]["properties"]
+            def replace(url,body):
+                old.update(body["properties"],latestRevisionName="hhc-ai-api--next",latestReadyRevisionName="hhc-ai-api--next")
+            change.side_effect=replace
+            invoke()
+            change.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

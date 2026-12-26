@@ -14,6 +14,8 @@ import (
 
 const deskPath = "/hhc/files"
 
+type usageUserKey struct{}
+
 type desk struct {
 	master    []byte
 	store     fileStore
@@ -52,6 +54,9 @@ func (d *desk) post(ctx context.Context, url string, in, out any) error {
 	r.Header.Set("Content-Type", "application/json")
 	if url == d.ai+uiBase+"/chat/completions" {
 		r.Header.Set("Authorization", "Bearer "+d.token)
+		if user, ok := ctx.Value(usageUserKey{}).(string); ok {
+			attachActor(r, user, d.token)
+		}
 	}
 	res, e := d.client.Do(r)
 	if e != nil {
@@ -147,7 +152,7 @@ func (d *desk) ask(ctx context.Context, user string, c command, active func() bo
 		payload["document_png"] = image
 	}
 	var res struct{ Choices []struct{ Message turn } }
-	if d.post(ctx, d.ai+uiBase+"/chat/completions", payload, &res) != nil || len(res.Choices) != 1 || res.Choices[0].Message.Role != "assistant" || !active() {
+	if d.post(context.WithValue(ctx, usageUserKey{}, user), d.ai+uiBase+"/chat/completions", payload, &res) != nil || len(res.Choices) != 1 || res.Choices[0].Message.Role != "assistant" || !active() {
 		return answer{}, ErrUnavailable
 	}
 	text := res.Choices[0].Message.Content

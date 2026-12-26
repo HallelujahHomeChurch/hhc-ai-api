@@ -371,7 +371,7 @@ func (g *accessGate) nasAPI(w http.ResponseWriter, r *http.Request, v accessSess
 			return
 		}
 		if op == "ask" {
-			result["answer"], err = g.askNAS(ctx, s, owner, p, m["question"])
+			result["answer"], err = g.askNAS(context.WithValue(ctx, usageUserKey{}, v.user), s, owner, p, m["question"])
 			break
 		}
 		var src job

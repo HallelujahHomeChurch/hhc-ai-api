@@ -127,3 +127,12 @@ Open WebUI 的瀏覽器工作階段由 HHC Account 管理。登入元件驗證�
 每次登入只在該分頁有效，最長 10 分鐘。使用完畢請按「切換資料夾或結束」，個人模式則按「登出 NAS」。關閉分頁會嘗試登出，若斷線或工作負載重新啟動，遠端工作階段可能需等待 NAS 自行清除。請勿使用共用瀏覽器儲存密碼。權限或帳號變更後須重新登入。
 
 開發驗收只使用合成資料。設定 NAS_TEST_PLAYWRIGHT 指向本機 Playwright 套件的絕對路徑並安裝對應 Chromium 後，執行 `go test -race -count=1 -run '^TestNASReaderBrowser$' .`。測試會在 loopback 開啟暫時服務，以兩種角色和畫面寬度驗證登入、搜尋、明確選檔、純文字預覽及登出。
+
+### Monthly usage
+
+The staff tools menu exposes AI 用量 to current global admins only. It shows
+Taipei-month estimated charges plus outstanding holds, with warnings at 80%
+and 100%. These are local caps, not provider balances. User labels are scoped
+pseudonyms. Missing identities, including pre-migration charges, stay unassigned.
+The pinned chat server forwards identity to the loopback bridge only. Do not
+enable forwarding to external endpoints. See infra/README.md for rollout order.

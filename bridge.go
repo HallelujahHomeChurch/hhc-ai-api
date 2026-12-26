@@ -30,6 +30,9 @@ func chatBridge(origin, token string, transport http.RoundTripper) http.Handler 
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
+		if users := r.Header.Values("X-OpenWebUI-User-Email"); r.Method == "POST" && len(users) == 1 {
+			attachActor(req, users[0], token)
+		}
 		res, err := client.Do(req)
 		if err != nil {
 			http.Error(w, "Unavailable", 502)

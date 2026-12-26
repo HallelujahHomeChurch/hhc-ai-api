@@ -19,6 +19,7 @@ type attempt struct {
 	ID, Provider, Workload, Model string
 	Reserve, Cap                  int64
 	Binding                       []byte
+	Actor                         string
 }
 type ledger interface {
 	reserve(context.Context, attempt) error
@@ -68,7 +69,7 @@ func (d database) reserve(ctx context.Context, a attempt) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `insert into ai_attempt(request_id,provider,period,workload,model,reserved,binding) values($1,$2,$3,$4,$5,$6,$7)`, a.ID, a.Provider, period, a.Workload, a.Model, a.Reserve, a.Binding)
+	_, err = tx.ExecContext(ctx, `insert into ai_attempt(request_id,provider,period,workload,model,reserved,binding,actor) values($1,$2,$3,$4,$5,$6,$7,nullif($8,''))`, a.ID, a.Provider, period, a.Workload, a.Model, a.Reserve, a.Binding, a.Actor)
 	if err != nil {
 		var pe *pgconn.PgError
 		if errors.As(err, &pe) && pe.Code == "23505" {
