@@ -54,9 +54,13 @@ func nasMarkup(ro *nasRO) string {
 		for _, root := range ro.roots {
 			options.WriteString(`<option value="` + html.EscapeString(root) + `">` + html.EscapeString(root[1:]) + `</option>`)
 		}
+		hints, _ := json.Marshal(ro.guide.Hints)
 		page = before + `<h1>開啟 NAS 文件</h1>
 <p>使用同工身分唯讀存取核准的共用資料夾。無須輸入 NAS 帳密。</p>
 <form id="login" method="post" autocomplete="off" hidden>
+<label>想找什麼？<input type="search" id="topic" maxlength="128" spellcheck="false" placeholder="例如，週報、詩歌、年會"></label>
+<small>依目錄主題提供建議。選定資料夾後，可再按檔名搜尋。</small>
+<div id="suggestions" role="status" data-hints="` + html.EscapeString(string(hints)) + `"></div>
 <label>共用資料夾<select id="root" required><option value="">請選擇資料夾</option>` + options.String() + `</select></label>
 <button class="primary" id="enter">開啟資料夾</button>
 ` + after

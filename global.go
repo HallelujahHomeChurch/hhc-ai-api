@@ -26,6 +26,24 @@ const policyOwner = "hhc-policy-owner@staff.invalid"
 const policyID = sharedPrefix + "global-rules"
 const policyName = "HHC · AGENTS.md"
 const policyPath = "/id/" + policyID
+const nasPolicyID = sharedPrefix + "nas-rules"
+const nasPolicyName = "HHC · NAS AGENTS.md"
+
+type policySpec struct{ id, name, initial string }
+
+func (g *accessGate) rules(nas bool) policySpec {
+	var guide nasGuide
+	if g.nas != nil && g.nas.ro != nil {
+		guide = g.nas.ro.guide
+	}
+	if nas {
+		return policySpec{nasPolicyID, nasPolicyName, guide.NASRules}
+	}
+	if guide.GlobalRules == "" {
+		guide.GlobalRules = defaultPolicy
+	}
+	return policySpec{policyID, policyName, guide.GlobalRules}
+}
 
 var revisionID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,128}$")
 
@@ -106,13 +124,13 @@ func (g *accessGate) policyAPI(ctx context.Context, token, path string, data, ou
 func validPolicy(text string) bool {
 	return len(text) <= 12000 && strings.TrimSpace(text) != "" && !strings.ContainsRune(text, 0) && utf8.ValidString(text)
 }
-func (g *accessGate) currentPolicy(ctx context.Context, owner, token string) (policyRecord, error) {
+func (g *accessGate) currentPolicy(ctx context.Context, owner, token string, spec policySpec) (policyRecord, error) {
 	var p policyRecord
-	switch g.policyAPI(ctx, token, policyPath, nil, &p) {
+	switch g.policyAPI(ctx, token, "/id/"+spec.id, nil, &p) {
 	case 404:
-		return policyRecord{Text: defaultPolicy, Version: "initial"}, nil
+		return policyRecord{Text: spec.initial, Version: "initial"}, nil
 	case 200:
-		if p.ID == policyID && owner != "" && p.Owner == owner && p.Name == policyName && p.Active != nil && !*p.Active && p.Grants != nil && len(p.Grants) == 0 && validPolicy(p.Text) && revisionID.MatchString(p.Version) && p.Version != "initial" {
+		if p.ID == spec.id && owner != "" && p.Owner == owner && p.Name == spec.name && p.Active != nil && !*p.Active && p.Grants != nil && len(p.Grants) == 0 && validPolicy(p.Text) && revisionID.MatchString(p.Version) && p.Version != "initial" {
 			return p, nil
 		}
 	}
@@ -126,7 +144,7 @@ func (g *accessGate) globalText(ctx context.Context) (string, error) {
 }
 func (g *accessGate) publishedText(ctx context.Context) (string, error) {
 	owner, token := g.policySession(ctx)
-	p, e := g.currentPolicy(ctx, owner, token)
+	p, e := g.currentPolicy(ctx, owner, token, g.rules(false))
 	return p.Text, e
 }
 
@@ -138,8 +156,8 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 		return
 	}
 	var cmd struct {
-		Action, Text, Version, Question string
-		Confirm                         bool
+		Action, Text, Version, Question, Scope string
+		Confirm                                bool
 	}
 	raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 60000))
 	var fields map[string]json.RawMessage
@@ -147,14 +165,29 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 		http.Error(w, "invalid request", 400)
 		return
 	}
-	for key := range fields {
+	for key, raw := range fields {
+		if string(raw) == "null" {
+			http.Error(w, "invalid field", 400)
+			return
+		}
 		switch key {
 		case "action", "text", "version", "question", "confirm":
+		case "scope":
+			if cmd.Scope != "global" && cmd.Scope != "nas" {
+				http.Error(w, "invalid scope", 400)
+				return
+			}
 		default:
 			http.Error(w, "invalid field", 400)
 			return
 		}
 	}
+	spec := g.rules(cmd.Scope == "nas")
+	if !validPolicy(spec.initial) {
+		http.Error(w, "invalid scope", 400)
+		return
+	}
+	prefix := "/id/" + spec.id
 	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
 	defer cancel()
 	active := func() bool { return g.isCurrentAdmin(ctx, r, v) }
@@ -184,7 +217,16 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 			return
 		}
 		var res struct{ Choices []struct{ Message turn } }
-		req := map[string]any{"messages": []turn{{"system", cmd.Text}, {"user", cmd.Question}}, "model": alias}
+		draft := cmd.Text
+		if cmd.Scope == "nas" {
+			policy, err := g.globalText(ctx)
+			if err != nil {
+				fail()
+				return
+			}
+			draft = policy + "\n" + draft + "\n" + nasAnswerRule
+		}
+		req := map[string]any{"messages": []turn{{"system", draft}, {"user", cmd.Question}}, "model": alias}
 		if !active() {
 			denyUI(w)
 			return
@@ -197,7 +239,7 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 		return
 	}
 	owner, token := g.policySession(ctx)
-	p, err := g.currentPolicy(ctx, owner, token)
+	p, err := g.currentPolicy(ctx, owner, token, spec)
 	if err != nil {
 		fail()
 		return
@@ -205,7 +247,7 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 	switch cmd.Action {
 	case "load":
 		var history []policyRevision
-		if p.Version != "initial" && g.policyAPI(ctx, token, policyPath+"/history", nil, &history) != 200 {
+		if p.Version != "initial" && g.policyAPI(ctx, token, prefix+"/history", nil, &history) != 200 {
 			history = nil
 		}
 		reply(map[string]any{"version": p.Version, "text": p.Text, "history": history})
@@ -214,10 +256,10 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 			http.Error(w, "invalid version", 400)
 			return
 		}
-		text := defaultPolicy
+		text := spec.initial
 		if cmd.Version != "initial" {
 			var prev struct{ Snapshot struct{ Content string } }
-			if g.policyAPI(ctx, token, policyPath+"/history/"+cmd.Version, nil, &prev) != 200 || !validPolicy(prev.Snapshot.Content) {
+			if g.policyAPI(ctx, token, prefix+"/history/"+cmd.Version, nil, &prev) != 200 || !validPolicy(prev.Snapshot.Content) {
 				fail()
 				return
 			}
@@ -233,13 +275,13 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 			http.Error(w, "version conflict", 409)
 			return
 		}
-		data := map[string]any{"id": policyID, "name": policyName, "is_active": false, "access_grants": []string{}}
+		data := map[string]any{"id": spec.id, "name": spec.name, "is_active": false, "access_grants": []string{}}
 		path := "/create"
 		file := map[string]string{"path": "SKILL.md", "content": cmd.Text}
 		if p.Version == "initial" {
 			data["files"] = []any{file}
 		} else {
-			path = policyPath + "/update"
+			path = prefix + "/update"
 			file["op"] = "put"
 			data["operations"] = []any{file}
 			data["expected_version_id"] = p.Version
@@ -254,11 +296,11 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 			http.Error(w, "version conflict", 409)
 			return
 		}
-		if code != 200 || saved.ID != policyID || saved.Version == p.Version {
+		if code != 200 || saved.ID != spec.id || saved.Version == p.Version {
 			fail()
 			return
 		}
-		after, e := g.currentPolicy(ctx, owner, token)
+		after, e := g.currentPolicy(ctx, owner, token, spec)
 		if e != nil || after.Version != saved.Version || after.Text != cmd.Text {
 			fail()
 			return

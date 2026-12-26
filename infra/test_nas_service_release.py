@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import nas_service_release as r
+from compile_guide import build
 import test_nas_files_release as f
 import webui_account
 
@@ -24,12 +25,23 @@ class Service(unittest.TestCase):
         self.personal = self.base.plan()[2]
         self.x = dict(prefix="https://test.invalid/secrets/ro/", version="b"*32,
                       roots=["/test" + str(i) for i in range(15)])
+        self.subset = [v for i, v in enumerate(sorted(self.x['roots'])) if i not in (5, 13, 14)]
+        self.guide = build(
+            self.subset, [self.subset[0] + '/test-private週報'], 'general', 'reader')
+        self.assertNotIn("test-private", self.guide)
+        self.assertEqual(json.loads(self.guide)["hints"]["週報"], [0])
+        for name, value in (("GUIDE_HASH", self.guide), ("SCOPE_HASH", "\n".join(self.subset)),
+                            ("ROOT_HASH", "\n".join(sorted(self.x['roots'])))):
+            patcher = patch.object(r, name, sha(value))
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.global_app = self.plan(self.personal, r.GLOBAL)[2]
         self.staff = self.plan(self.global_app, r.STAFF)[2]
 
     def plan(self, app, stage):
+        x = dict(self.x, guide=self.guide) if stage in (r.ACCOUNT, r.ACCOUNT_ROLLBACK) else self.x
         return r.preview(app, self.base.sub, stage, self.base.sha, self.target, self.base.b,
-                         self.x if stage in r.RO_STAGES else None)
+                         x if stage in r.RO_STAGES else None)
 
     def test_scope_and_rollback(self):
         expected = deepcopy(self.personal)
@@ -75,7 +87,7 @@ class Service(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.plan(self.staff, r.DEPLOY)
 
-    def test_ro_account_only(self):
+    def test_ro_scope(self):
         self.target = r.RO_BASE
         staff = self.plan(self.plan(self.personal, r.GLOBAL)[2], r.STAFF)[2]
         live = self.plan(staff, r.DEPLOY)[2]
@@ -85,6 +97,11 @@ class Service(unittest.TestCase):
         expected = deepcopy(live)
         template = expected["properties"]["template"]
         template["containers"][0]["image"] = r.n.image("account", self.target)
+        env = template["containers"][0]["env"]
+        r.n.index(env)["NAS_SERVICE_RO_ROOTS"]["value"] = json.dumps(self.subset, separators=(",", ":"))
+        env.append(dict(name="NAS_SERVICE_RO_GUIDE", value=self.guide))
+        with patch.object(r, "GUIDE_HASH", sha("different")), self.assertRaises(ValueError):
+            self.plan(live, r.ACCOUNT)
         digest, body, upgraded = self.plan(live, r.ACCOUNT)
         self.assertEqual(upgraded, expected)
         self.assertEqual(body, {"properties": {"template": template}})
@@ -159,7 +176,7 @@ class Service(unittest.TestCase):
                                        "webui-staff-rollback", "webui-global-rollback")):
                 self.target = "f"*64 if stage in (r.ACCOUNT, r.ACCOUNT_ROLLBACK) else r.RO_BASE
                 digest, body, expected = self.plan(current, stage)
-                env.update(STAGE=stage, NAS_RO_BINDING=json.dumps(self.x) if stage in r.RO_STAGES else "")
+                env.update(STAGE=stage, NAS_GUIDE=self.guide, NAS_RO_BINDING=json.dumps(self.x) if stage in r.RO_STAGES else "")
                 os.environ.update(env, REVIEWED="")
                 r.n.main()
                 write.assert_not_called()
@@ -176,7 +193,7 @@ class Service(unittest.TestCase):
                 write.assert_called_once()
                 self.assertEqual(write.call_args[0][1], body)
                 write.reset_mock()
-            for private in (self.x["prefix"], self.x["roots"][0], self.base.b["root"], self.base.b["relay"]):
+            for private in (self.guide, self.x["prefix"], self.x["roots"][0], self.base.b["root"], self.base.b["relay"]):
                 self.assertNotIn(private, log.getvalue())
 
 

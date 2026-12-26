@@ -89,8 +89,10 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 復原時自實際到達的階段倒序執行，每步重新預覽與核准。先以 `nas-ro-rollback` 退回原個人 NAS 掛載，確認新版本健康後才用 `nas-ro-cleanup` 移除 App 層 RO 參照，再另行撤銷專用密碼讀權。視需要以 `webui-staff-rollback` 限回全域管理員，再用 `webui-global-rollback` 回到原 N2 映像。候選版未接手、歷史修訂仍引用秘密、main 或收據改變時，保留現場與最後健康版本，另行審查，不可跳階或改用舊 webui-rollback。
 
-### 已啟用 NAS 唯讀後更新同工工具
+### 縮小 NAS 唯讀範圍與啟用兩份規則
 
-使用受保護的 `nas-ro-account`，沿用兩份 NAS 綁定。先留空 reviewed，核對目前 account 映像符合 `nas_service_release.py` 的 RO_BASE，唯一差異為換成同一 main 發布收據的 API 映像。保留 staff、15 個目錄、密碼與憑證版本、專屬身分、掛載、chat 及 document-worker。排空文件操作後，經核准用相同收據與預覽摘要套用。驗收新版健康、100% 流量、重新登入、兩種角色的工具權限與隔離區文件。
-
-若新版已接手但驗收失敗，使用同一 main 及收據重新預覽、核准 `nas-ro-account-rollback`，只還原 account 映像至 RO_BASE，不變動中繼。另查管理員已發布的規則和 Skills，映像回復不會撤回資料。若還要關閉 NAS 唯讀，`nas-ro-rollback` 會核對現行映像與其收據完全相同，回到 RO_BASE 後不可套用新版收據，須另行審查。
+1. 先核對現行十五目錄及舊映像 RO_BASE。原 AI_NAS_RO_BINDING 保留供舊版比對。新版只接受十二目錄摘要。先前的 nas-ro 與 nas-ro-account 不適用本版。
+2. 在受控工作區執行 `python3 -B infra/compile_guide.py <本機草稿目錄>`。只輸出摘要與統計。核對兩份規則、索引及主題建議後，以受保護輸入將同一函式的 UTF-8 結果原樣寫入 ai-bootstrap 的 AI_NAS_RO_GUIDE，不加換行。只包含非機密規則與主題對應位置，套用後可由有權讀取容器設定的人員查看。不得放入私人資料、子目錄路徑、憑證或文件內容。更新盤點需重新審查輸入、輸出摘要和新收據。
+3. 使用本次 main 的收據預覽 nas-ro-scope。核對只替換 account 映像、NAS_SERVICE_RO_ROOTS、NAS_SERVICE_RO_GUIDE。保持 staff、密碼、憑證版本、掛載、身分、chat、document-worker 與其他服務不變。不得以本機命令直接更新工作負載。
+4. 經核准後，排空操作，先停止舊中繼，確認舊工作階段不再可用。依中繼安裝流程核對新執行檔和十二目錄清單。以相同摘要重跑受保護流程，舊修訂退出後才啟用十二目錄中繼。驗證登入、範圍、兩種規則、目錄建議與合成檔案。只有明確同意才送交模型。
+5. 驗收失敗時停止中繼，使用同一收據另行預覽及核准 nas-ro-scope-rollback，保留較窄的中繼限制。回復會還原舊帳號容器及其原始設定，舊選單會顯示十五項，因此未重新核准前保持 NAS 停用。不可還原較寬的中繼或繞過檢查。回復映像不影響已發布的規則紀錄。

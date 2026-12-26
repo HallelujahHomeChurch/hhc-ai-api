@@ -18,6 +18,14 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
     await page.goto(base + "/hhc/nas");
     if (role!=="personal") {
       assert.equal(await page.locator("#account,#password,#otp").count(),0);
+      await page.fill("#topic","周報");
+      assert.equal(await page.inputValue("#root"),"");
+      await page.click("#suggestions button");
+      assert.equal(await page.inputValue("#root"),"/docs");
+      assert.deepEqual(actions,["/hhc/nas"]);
+      await page.fill("#topic","unrelated");
+      assert.equal(await page.locator("#suggestions button").count(),0);
+      assert.equal(await page.inputValue("#root"),"");
       await page.selectOption("#root","/docs");
     } else {
     assert.equal(await page.locator("#password").getAttribute("type"),"password");
@@ -124,6 +132,11 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
     await page.route(base+"/hhc/policy", route=>{
       const cmd=route.request().postDataJSON();
       assert.equal(role,"admin");
+      if(cmd.scope==="nas"){
+        assert.equal(cmd.action,"load");
+        return route.fulfill({json:{version:"initial",text:"NAS-only",history:[]}});
+      }
+      assert.equal(cmd.scope,"global");
       if (cmd.action==="publish" && cmd.confirm && cmd.text==="updated" && cmd.version==="initial") version="rev1";
       return route.fulfill({json:{version,text:version==="initial"?"default":"updated",history:[]}});
     });
@@ -139,6 +152,13 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
         p("policyPublish").click();
       });
       await page.waitForFunction(()=>p("policyMsg").textContent.includes("rev1"));
+      for (const scope of ["nas","global"]){
+        await page.evaluate(value=>{
+          p("policyScope").value=value;
+          p("policyScope").dispatchEvent(new Event("change"));
+        },scope);
+        await page.waitForFunction(value=>p("policyText").value===value && !p("policyForm").disabled,scope==="nas"?"NAS-only":"updated");
+      }
       await page.evaluate(()=>p("policyClose").click());
       assert.equal(version,"rev1");
     }
