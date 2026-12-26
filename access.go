@@ -380,7 +380,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tab := tabID(r)
 	r.Header.Del("Cookie")
 	r.Header.Set("Authorization", "Bearer "+v.localToken)
-	r = r.WithContext(context.WithValue(r.Context(), workspaceKey{}, workspaceInfo{tab: tab, admin: v.role == "admin", files: g.desk != nil, nas: g.nas != nil}))
+	r = r.WithContext(context.WithValue(r.Context(), workspaceKey{}, workspaceInfo{tab: tab, admin: v.role == "admin", files: g.desk != nil, nas: g.nas.admits(v)}))
 	g.backend.ServeHTTP(w, r)
 }
 func webuiAccess() error {

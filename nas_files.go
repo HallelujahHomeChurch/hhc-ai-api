@@ -48,6 +48,7 @@ func (t nasFileTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // root, authenticated user+tab binding, deadline and revocation check.
 // Never serialize a session, include it in logs, or share it across tabs.
 type nasSession struct {
+	service          bool
 	mu               sync.Mutex
 	tr               http.RoundTripper
 	root, owner, sid string
@@ -69,9 +70,10 @@ type nasFile struct {
 	Path       string
 	IsDir      *bool
 	Additional struct {
-		Real string `json:"real_path"`
-		Size int64
-		Time struct{ Mtime int64 }
+		Mount *string `json:"mount_point_type"`
+		Real  string  `json:"real_path"`
+		Size  int64
+		Time  struct{ Mtime int64 }
 	}
 }
 type nasResult struct {
@@ -101,6 +103,23 @@ func nasPath(p string) bool {
 const nasApp = "HHCDocuments"
 
 func loginNAS(ctx context.Context, tr http.RoundTripper, root, owner, account, password, otp string, expires time.Time, active func(context.Context) bool) (*nasSession, error) {
+	return openNAS(ctx, tr, root, owner, account, password, otp, expires, active, false)
+}
+
+func (s *nasSession) app() string {
+	if s.service {
+		return "FileStation"
+	}
+	return nasApp
+}
+func (s *nasSession) metadata() []string {
+	fields := []string{"real_path", "size", "time"}
+	if s.service {
+		return append(fields, "mount_point_type")
+	}
+	return fields
+}
+func openNAS(ctx context.Context, tr http.RoundTripper, root, owner, account, password, otp string, expires time.Time, active func(context.Context) bool, service bool) (*nasSession, error) {
 	if tr == nil || !nasPath(root) || owner == "" || active == nil || account == "" || password == "" || len(account) > 256 || len(password) > 1024 || len(otp) > 32 || !time.Now().Before(expires) {
 		return nil, ErrUnavailable
 	}
@@ -108,13 +127,13 @@ func loginNAS(ctx context.Context, tr http.RoundTripper, root, owner, account, p
 		expires = maxEnd
 	}
 	life, cancel := context.WithDeadline(context.Background(), expires)
-	s := &nasSession{tr: tr, root: root, owner: owner, life: life, cancel: cancel, active: active}
+	s := &nasSession{service: service, tr: tr, root: root, owner: owner, life: life, cancel: cancel, active: active}
 	ctx, done := context.WithTimeout(ctx, 8*time.Second)
 	defer done()
 	stop := context.AfterFunc(life, done)
 	defer stop()
 	if s.allowed(ctx) {
-		args := map[string]any{"session": nasApp, "account": account, "passwd": password, "format": "sid"}
+		args := map[string]any{"session": s.app(), "account": account, "passwd": password, "format": "sid"}
 		if otp != "" {
 			args["otp_code"] = otp
 		}
@@ -148,7 +167,7 @@ func (s *nasSession) close() error {
 		s.files = nil
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_, s.logoutErr = s.call(ctx, "Auth", "logout", map[string]any{"session": nasApp})
+		_, s.logoutErr = s.call(ctx, "Auth", "logout", map[string]any{"session": s.app()})
 		s.sid = ""
 	}
 	return s.logoutErr
@@ -226,6 +245,9 @@ func (s *nasSession) begin(ctx context.Context, owner string) (context.Context, 
 
 func (s *nasSession) valid(f nasFile) bool {
 	a := f.Additional
+	if s.service && (!nasROPath(f.Path) || a.Mount == nil || *a.Mount != "" || a.Real != "/volume1"+f.Path) {
+		return false
+	}
 	ext := strings.ToLower(path.Ext(f.Path))
 	return f.IsDir != nil && !*f.IsDir && nasPath(f.Path) && strings.HasPrefix(f.Path, s.root+"/") &&
 		(ext == ".pdf" || ext == ".docx") && a.Size > 0 && a.Size <= maxFile && a.Time.Mtime > 0 &&
@@ -292,7 +314,7 @@ func (s *nasSession) poll(ctx context.Context, task string) (files []nasFile, er
 		if !s.allowed(ctx) {
 			return nil, ErrUnavailable
 		}
-		r, e := s.call(ctx, "Search", "list", map[string]any{"taskid": task, "limit": 50, "additional": []string{"real_path", "size", "time"}})
+		r, e := s.call(ctx, "Search", "list", map[string]any{"taskid": task, "limit": 50, "additional": s.metadata()})
 		if e != nil || len(r.Data.Files) > 50 {
 			return nil, ErrUnavailable
 		}
@@ -305,12 +327,12 @@ func (s *nasSession) poll(ctx context.Context, task string) (files []nasFile, er
 }
 
 func (s *nasSession) unchanged(ctx context.Context, f nasFile) bool {
-	r, err := s.call(ctx, "List", "getinfo", map[string]any{"path": []string{f.Path}, "additional": []string{"real_path", "size", "time"}})
+	r, err := s.call(ctx, "List", "getinfo", map[string]any{"path": []string{f.Path}, "additional": s.metadata()})
 	if err != nil || len(r.Data.Files) != 1 {
 		return false
 	}
 	g := r.Data.Files[0]
-	return s.valid(g) && g.Path == f.Path && g.Additional == f.Additional
+	return s.valid(g) && g.Path == f.Path && g.Additional.Real == f.Additional.Real && g.Additional.Size == f.Additional.Size && g.Additional.Time == f.Additional.Time
 }
 
 // A handle authorizes a single selection attempt. Metadata checks catch

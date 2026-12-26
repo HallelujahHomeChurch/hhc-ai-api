@@ -16,13 +16,18 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
     await page.route("**/*", route => route.request().url().startsWith(base + "/hhc/nas") ?
       route.continue() : route.abort());
     await page.goto(base + "/hhc/nas");
+    if (role!=="personal") {
+      assert.equal(await page.locator("#account,#password,#otp").count(),0);
+      await page.selectOption("#root","/docs");
+    } else {
     assert.equal(await page.locator("#password").getAttribute("type"),"password");
     await page.fill("#account","fake");
     await page.fill("#password","test&+");
     await page.fill("#otp","000000");
+    }
     await page.click("#enter");
     await page.waitForSelector("#query");
-    assert.equal(await page.inputValue("#password"),"");
+    if(role==="personal")assert.equal(await page.inputValue("#password"),"");
     await page.fill("#query","Item");
     await page.click("#find");
     await page.getByText("sub/Item.PDF").waitFor();
@@ -41,20 +46,32 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
     assert.deepEqual(errors,[]);
     assert.deepEqual(actions,["/hhc/nas","/hhc/nas/login","/hhc/nas/search","/hhc/nas/read","/hhc/nas/logout"]);
     // Hostile text stays inert. A denied re-check must clear the whole page.
-    let check;
-    await page.route("**/hhc/nas/*", route => {
+    let check, resume;
+    const pending = new Promise(resolve => {resume = resolve;});
+    await page.route("**/hhc/nas/*", async route => {
       const op=route.request().url().split("/").pop();
       const data={
         login:{expires:Math.floor(Date.now()/1000)+300},
         search:{files:[{name:"<img src=boom>.pdf",handle:"fixture",modified:1,size:30}]},
         read:{text:"<script>window.fail=true</script>"},logout:{}
       };
+      if(op==="login" && role!=="personal")await pending;
       if(op==="check") {check=true;return route.fulfill({status:403,body:""});}
       return route.fulfill({json:data[op]});
     });
-    await page.fill("#account","fake");
-    await page.fill("#password","fake");
+    if(role!=="personal")await page.selectOption("#root","/docs");
+    else {
+      await page.fill("#account","fake");
+      await page.fill("#password","fake");
+    }
     await page.click("#enter");
+    if(role!=="personal"){
+      assert(await page.isDisabled("#root"));
+      await page.evaluate(()=>{document.querySelector("#root").value=""});
+      resume();
+      await page.waitForSelector("#query");
+      assert.match(await page.textContent("#session"),/^docs /);
+    }
     await page.fill("#query","Item");
     await page.click("#find");
     await page.locator("#results button").click();

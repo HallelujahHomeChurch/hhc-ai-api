@@ -13,6 +13,7 @@
     return;
   }
 
+  const root = $("root");
   let current = null, closed = false, visibility = 0;
   const request = async (s, op, data = {}) => {
     const timeout = new AbortController();
@@ -59,6 +60,7 @@
     $("login").hidden = fatal;
     $("find").disabled = $("query").disabled = false;
     $("enter").disabled = false;
+    if (root) root.disabled = false;
     closed = fatal;
     status(message, fatal);
     const stamp = visibility;
@@ -74,7 +76,7 @@
       reset("");
       status(code === 429 ? "嘗試次數過多，請稍後再試。" :
         s.expires ? "NAS 登入已失效，請重新登入。" :
-        "NAS 登入未完成。請確認帳號、密碼、驗證碼及連線。", true);
+        root ? "無法開啟資料夾，請稍後再試。" : "NAS 登入未完成。請確認帳號、密碼、驗證碼及連線。", true);
       return;
     }
     clearFiles();
@@ -98,15 +100,17 @@
     if (current || closed || document.hidden) return;
     const s = current = {tab:crypto.randomUUID(), controller:new AbortController()};
     $("enter").disabled = true;
+    if (root) { s.root = root.value; root.disabled = true; }
     status("正在登入 NAS…");
     try {
-      const login = request(s, "login", {
+      const login = request(s, "login", root ? {root:s.root} : {
         account:$("account").value.trim(), password:$("password").value, otp:$("otp").value.trim(),
       });
-      $("password").value = $("otp").value = "";
+      if (!root) $("password").value = $("otp").value = "";
       const response = await login;
       if (current !== s) return;
       setExpiry(s, response.expires);
+      if (root) $("session").textContent = s.root.slice(1) + " · 唯讀 · " + $("session").textContent;
       $("login").reset();
       $("welcome").hidden = true;
       $("reader").classList.remove("login");

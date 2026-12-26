@@ -12,10 +12,11 @@ import (
 	"time"
 )
 
-const nasFakeFile = `{"path":"/docs/sub/Item.PDF","isdir":false,"additional":{"real_path":"/volume1/docs/sub/Item.PDF","size":7,"time":{"mtime":5}}}`
+const nasFakeFile = `{"path":"/docs/sub/Item.PDF","isdir":false,"additional":{"mount_point_type":"","real_path":"/volume1/docs/sub/Item.PDF","size":7,"time":{"mtime":5}}}`
 const nasFakeList = `{"success":true,"data":{"finished":true,"files":[` + nasFakeFile + `]}}`
 
 type fakeNAS struct {
+	service   bool
 	t         *testing.T
 	methods   []string
 	override  func(*http.Request, url.Values, string) (string, error)
@@ -43,11 +44,15 @@ func (f *fakeNAS) RoundTrip(req *http.Request) (*http.Response, error) {
 	case "login", "logout":
 		api = "SYNO.API.Auth"
 		version = "6"
-		if v.Get("session") != nasApp {
+		app, account, otp := nasApp, "fake", "000000"
+		if f.service {
+			app, account, otp = "FileStation", "svc-hhc-ai-ro", ""
+		}
+		if v.Get("session") != app {
 			f.t.Error("app")
 		}
 		if method == "login" {
-			if req.Header.Get("Cookie") != "" || v.Get("format") != "sid" || v.Get("account") != "fake" || v.Get("passwd") != "test&+" || v.Get("otp_code") != "000000" {
+			if req.Header.Get("Cookie") != "" || v.Get("format") != "sid" || v.Get("account") != account || v.Get("passwd") != "test&+" || v.Get("otp_code") != otp {
 				f.t.Error("auth")
 			}
 			body = `{"success":true,"data":{"sid":"synthetic"}}`
@@ -81,6 +86,9 @@ func (f *fakeNAS) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if v.Get("api") != api || v.Get("version") != version {
 		f.t.Error("protocol")
+	}
+	if f.service && (method == "list" || method == "getinfo") && v.Get("additional") != `["real_path","size","time","mount_point_type"]` {
+		f.t.Error("fields")
 	}
 	if f.override != nil {
 		var err error

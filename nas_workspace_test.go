@@ -118,7 +118,7 @@ func TestNASPersonalPreview(t *testing.T) {
 		mode, role string
 		allowed    bool
 	}{
-		{"staff", "user", true}, {"staff", "admin", true}, {"bootstrap", "admin", true}, {"bootstrap", "user", false},
+		{"staff", "user", false}, {"staff", "admin", true}, {"bootstrap", "admin", true}, {"bootstrap", "user", false},
 	} {
 		t.Run(tc.mode+"/"+tc.role, func(t *testing.T) {
 			f := setupNAS(t, tc.role)
@@ -153,7 +153,7 @@ func TestNASPersonalPreview(t *testing.T) {
 }
 
 func TestNASRejectRequests(t *testing.T) {
-	f := setupNAS(t, "user")
+	f := setupNAS(t, "admin")
 	for _, header := range []string{"Origin", "X-Document-Session", "Content-Encoding", "Cookie"} {
 		r := f.request("login", nasTestLogin)
 		val := "bad"
@@ -177,7 +177,7 @@ func TestNASRejectRequests(t *testing.T) {
 func TestNASRevokeDuringConversion(t *testing.T) {
 	for _, mode := range []string{"iam", "logout", "hhc", "switch", "malformed"} {
 		t.Run(mode, func(t *testing.T) {
-			f := setupNAS(t, "user")
+			f := setupNAS(t, "admin")
 			handle := f.selectFile()
 			f.onConvert = func(r *http.Request) string {
 				switch mode {
@@ -186,7 +186,7 @@ func TestNASRevokeDuringConversion(t *testing.T) {
 				case "switch":
 					f.g.mu.Lock()
 					v := f.g.sessions[nasTestCookie]
-					v.role = "admin"
+					v.role = "user"
 					f.g.sessions[nasTestCookie] = v
 					f.g.mu.Unlock()
 				case "logout", "hhc":
@@ -218,7 +218,7 @@ func TestNASRevokeDuringConversion(t *testing.T) {
 }
 
 func TestNASPendingLogout(t *testing.T) {
-	f := setupNAS(t, "user")
+	f := setupNAS(t, "admin")
 	f.provider.override = func(r *http.Request, v url.Values, body string) (string, error) {
 		if v.Get("method") == "login" {
 			f.send(f.request("logout", ""), 200)
@@ -249,7 +249,7 @@ func TestNASLimitsAndDefault(t *testing.T) {
 	if g.initNAS() == nil || g.nas != nil {
 		t.Fatal("missing config")
 	}
-	f := setupNAS(t, "user")
+	f := setupNAS(t, "admin")
 	f.provider.override = func(*http.Request, url.Values, string) (string, error) { return `{"success":false}`, nil }
 	for i := 0; i < 3; i++ {
 		f.send(f.request("login", nasTestLogin), 401)
