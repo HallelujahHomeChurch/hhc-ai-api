@@ -96,3 +96,12 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 3. 使用本次 main 的收據預覽 nas-ro-scope。核對只替換 account 映像、NAS_SERVICE_RO_ROOTS、NAS_SERVICE_RO_GUIDE。保持 staff、密碼、憑證版本、掛載、身分、chat、document-worker 與其他服務不變。不得以本機命令直接更新工作負載。
 4. 經核准後，排空操作，先停止舊中繼，確認舊工作階段不再可用。依中繼安裝流程核對新執行檔和十二目錄清單。以相同摘要重跑受保護流程，舊修訂退出後才啟用十二目錄中繼。驗證登入、範圍、兩種規則、目錄建議與合成檔案。只有明確同意才送交模型。
 5. 驗收失敗時停止中繼，使用同一收據另行預覽及核准 nas-ro-scope-rollback，保留較窄的中繼限制。回復會還原舊帳號容器及其原始設定，舊選單會顯示十五項，因此未重新核准前保持 NAS 停用。不可還原較寬的中繼或繞過檢查。回復映像不影響已發布的規則紀錄。
+
+## 既有服務的用量統計發布
+
+以同一版 main 通過 CI 及發布的收據依序執行 Bootstrap private AI。每一步先將 reviewed 留空，核對來源與目標摘要，核准後再帶該步輸出的 Review SHA256。每次操作都重新核對來源。若 main、版本、設定或執行紀錄改變，先停止並重做預覽。此流程不切換預算、不修改 NAS 範圍或外部路由。來源基準為十二目錄版，使用既有的 AI_VERSION_PINS、AI_ROUTES_JSON、AI_NAS_FILES_BINDING、AI_NAS_RO_BINDING、AI_NAS_RO_GUIDE。
+
+1. `usage-migrate` 僅對原有手動 Job [單次指定執行映像](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/jobs/start?view=rest-resource-manager-containerapps-2025-07-01)，保留 Job 定義及資料庫權限。先核對 schema.sql 與鎖定風險，安排低流量時段。執行上限 120 秒，零重試。若失聯，先核對 execution 狀態，不得盲目重送。
+2. `usage-inference` 須附上一步驗證成功的 migration_execution。只替換 inference 映像，保留供應商上限與路由。驗證 /readyz 及健康版本完全接手。
+3. `usage-webui` 只替換 account 映像及新增 chat 的 ENABLE_FORWARD_USER_INFO_HEADERS=true。維持 chat 僅連回環代理，禁止外部模型直通。上版前排空 WebUI，既有分頁可能需要重新登入。上版後核對管理員與一般同工隔離、撤權、分頁與用量歸戶。
+4. 如需回復，先以 `usage-webui-rollback` 還原 account 並移除轉送設定，再以 `usage-inference-rollback` 還原 inference。尚未切換的階段不必回復。原有 writer 可繼續寫入，新欄位允許空值且不得逆向刪除。若候選版失敗而舊版仍承接 100%，核實健康狀態和設定，請勿覆蓋進行中的變更。

@@ -378,6 +378,8 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.session(r, true)
 		clearBrowserStorage(w)
 	}
+	r.Header.Del("X-OpenWebUI-User-Email")
+	r.Header.Del("X-HHC-AI-Actor")
 	r.Header.Del(trustedUser)
 	r.Header.Del(trustedRole)
 	r.Header.Set(trustedUser, v.user)

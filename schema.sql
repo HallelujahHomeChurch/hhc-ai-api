@@ -24,3 +24,8 @@ CREATE TABLE IF NOT EXISTS ai_attempt (
  FOREIGN KEY(period,provider) REFERENCES ai_budget(period,provider)
 );
 CREATE INDEX IF NOT EXISTS ai_attempt_report ON ai_attempt(period,workload,provider);
+
+-- Migrate before updating inference, then deploy the attributing sidecar.
+-- Older writers and historical attempts leave this optional pseudonym null.
+ALTER TABLE ai_attempt ADD COLUMN IF NOT EXISTS actor text
+ CHECK (actor IS NULL OR (workload = 'webui' AND actor ~ '^[a-f0-9]{64}$'));

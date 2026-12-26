@@ -53,7 +53,7 @@ func TestMultiReplica(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < 24; i++ {
 		wg.Go(func() {
-			a := attempt{uuid.NewString(), "openai", []string{"line", "assistant", "recognition", "translation"}[i%4], "fixture", 50, 250, nil}
+			a := attempt{uuid.NewString(), "openai", []string{"line", "assistant", "recognition", "translation"}[i%4], "fixture", 50, 250, nil, ""}
 			if e := db.reserve(ctx, a); e == nil {
 				n.Add(1)
 				if db.reserve(ctx, a) != errDuplicate {
@@ -158,7 +158,7 @@ func TestIsolation(t *testing.T) {
 func TestHeld(t *testing.T) {
 	db := testDB(t)
 	for i, state := range []string{"unknown", "settled", "rejected"} {
-		a := attempt{uuid.NewString(), "openai", fmt.Sprint(i), "fixture", 100, 1000, nil}
+		a := attempt{uuid.NewString(), "openai", fmt.Sprint(i), "fixture", 100, 1000, nil, ""}
 		if db.reserve(t.Context(), a) != nil || db.finish(t.Context(), a, state, 0, 0, 0, 0) != nil {
 			t.Fatal(state)
 		}

@@ -187,7 +187,7 @@ func run() error {
 		if r.Method == "GET" && r.URL.Path == "/readyz" {
 			c, stop := context.WithTimeout(r.Context(), 2*time.Second)
 			defer stop()
-			if _, err := db.ExecContext(c, "SELECT 1 FROM ai_budget,ai_attempt LIMIT 0"); err != nil {
+			if _, err := db.ExecContext(c, "SELECT ai_attempt.actor FROM ai_budget,ai_attempt LIMIT 0"); err != nil {
 				w.WriteHeader(503)
 				return
 			}
