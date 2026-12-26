@@ -46,7 +46,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
-      - run: node --test session.test.js && node --check workspace.js && node --check agent.js && node --check nas.js
+      - run: node --test session.test.js skill_templates.test.js && node --check workspace.js && node --check agent.js && node --check nas.js
       - run: go mod verify && go vet ./... && test -z "$(gofmt -l *.go)"
       - run: go test -race -count=1 ./...
       - name: Check document conversion in a read-only, offline container
@@ -65,10 +65,15 @@ jobs:
           set -eu
           container=$(docker run -d --network none --rm -e WEBUI_SECRET_KEY=synthetic-offline-check-only \
             -e OFFLINE_MODE=true -e ENABLE_OLLAMA_API=false -e ENABLE_OPENAI_API=false \
-            -e ENABLE_WEBSOCKET_SUPPORT=false -e ENABLE_SIGNUP=false hhc-ai-webui:check)
+            -e ENABLE_WEBSOCKET_SUPPORT=false -e ENABLE_SIGNUP=false \
+            -e WEBUI_AUTH_TRUSTED_EMAIL_HEADER=X-Staff-Email -e WEBUI_AUTH_TRUSTED_ROLE_HEADER=X-Staff-Role \
+            -e USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS=true hhc-ai-webui:check)
           trap 'docker stop "$container" >/dev/null || true' EXIT
           for _ in {1..60}; do
-            if docker exec "$container" python -c 'import os,urllib.request as u;assert os.getuid()!=0 and u.urlopen("http://127.0.0.1:8080/health",timeout=2).status==200' 2>/dev/null; then exit 0; fi
+            if docker exec "$container" python -c 'import os,urllib.request as u;assert os.getuid()!=0 and u.urlopen("http://127.0.0.1:8080/health",timeout=2).status==200' 2>/dev/null; then
+              docker exec -i "$container" python - < infra/test_policy_webui.py
+              exit 0
+            fi
             test "$(docker inspect -f '{{.State.Running}}' "$container")" = true || break
             sleep 2
           done

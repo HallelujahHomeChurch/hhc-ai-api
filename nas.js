@@ -1,8 +1,6 @@
-(() => {
+function initNASReader(scope, binding, panel, signal) {
   "use strict";
-  const $ = id => document.getElementById(id);
-  const binding = document.currentScript.dataset.session;
-  document.currentScript.remove();
+  const $ = id => scope.getElementById(id);
   const status = (text, error = false) => {
     $("status").textContent = text;
     $("status").classList.toggle("error", error);
@@ -17,7 +15,7 @@
   let current = null, closed = false, visibility = 0;
   const request = async (s, op, data = {}) => {
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), op === "read" ? 95000 : 30000);
+    const timer = setTimeout(() => timeout.abort(), op === "read" || op === "ask" ? 95000 : 30000);
     const stop = () => timeout.abort();
     if (op !== "logout") s.controller.signal.addEventListener("abort", stop);
     try {
@@ -35,7 +33,22 @@
       s.controller.signal.removeEventListener("abort", stop);
     }
   };
+  let preview = "", timer;
+  function clearAsk() {
+    clearTimeout(timer);
+    preview = "";
+    if ($("ask")) {
+      $("ask").hidden = true;
+      $("ask").reset();
+      $("submit").disabled = true;
+    }
+  }
   function clearText() {
+    clearAsk();
+    if ($("answer")) {
+      $("answer").hidden = true;
+      $("answer").textContent = "";
+    }
     $("preview").hidden = true;
     $("title").textContent = $("content").textContent = "";
   }
@@ -59,6 +72,7 @@
     $("library").hidden = true;
     $("login").hidden = fatal;
     $("find").disabled = $("query").disabled = false;
+    $("dismiss").disabled = false;
     $("enter").disabled = false;
     if (root) root.disabled = false;
     closed = fatal;
@@ -126,17 +140,27 @@
     s.busy = true;
     $("find").disabled = $("query").disabled = true;
     for (const b of $("results").querySelectorAll("button")) b.disabled = true;
-    clearText();
-    status(op === "read" ? "正在讀取並擷取文字…" : "正在搜尋…");
+    if (op === "ask") {
+      clearAsk();
+      $("dismiss").disabled = true;
+      status("正在請 Luna 讀取本次預覽…");
+    } else {
+      clearText();
+      status(op === "read" ? "正在讀取並擷取文字…" : "正在搜尋…");
+    }
     try {
       const response = await request(s, op, args);
       if (s !== current) return;
       if (s.expires * 1000 <= Date.now()) throw 401;
       show(response);
-    } catch (code) { fail(s, code); }
-    finally {
+    } catch (code) {
+      if (op === "ask" && s === current && code !== 401 && code !== 403) {
+        status("本次問答未完成，沒有自動重試。請重新搜尋並選取文件。", true);
+      } else fail(s, code);
+    } finally {
       s.busy = false;
       if (!current || current === s) {
+        $("dismiss").disabled = false;
         $("find").disabled = $("query").disabled = false;
         for (const b of $("results").querySelectorAll("button")) b.disabled = false;
       }
@@ -162,11 +186,19 @@
           button.onclick = null;
           meta.textContent = "已選取，再次讀取請重新搜尋";
           button.setAttribute("aria-disabled","true");
-          run("read", {handle:file.handle}, ({text}) => {
+          run("read", {handle:file.handle}, ({text, preview:id}) => {
             if (typeof text !== "string" || !text.trim()) throw Error();
             $("title").textContent = file.name;
             $("content").textContent = text;
             $("preview").hidden = false;
+            if (root && id) {
+              preview = id;
+              $("ask").hidden = false;
+              timer = setTimeout(() => {
+                clearAsk();
+                status("確認期限已過。如需提問，請重新搜尋並選取文件。");
+              }, 120000);
+            }
             status("文字擷取完成。");
             $("title").focus();
           });
@@ -178,9 +210,38 @@
         "沒有符合的文件。可改用較短的關鍵字，或確認檔案格式和權限。");
     });
   };
-  $("dismiss").onclick = () => { clearText(); status(""); $("query").focus(); };
+  if ($("ask")) {
+    $("consent").onchange = () => { $("submit").disabled = !$("consent").checked; };
+    $("prompt").oninput = () => {
+      $("consent").checked = false;
+      $("submit").disabled = true;
+    };
+    $("ask").onsubmit = e => {
+      e.preventDefault();
+      if (!preview || !$("consent").checked || !document.hasFocus() || $("reader").hidden) return;
+      const question = $("prompt").value.trim();
+      if (!question) return status("請輸入問題。", true);
+      run("ask", {preview, question, confirm:"send"}, ({answer}) => {
+        if (typeof answer !== "string" || !answer.trim()) throw Error();
+        $("answer").textContent = answer;
+        $("answer").hidden = false;
+        $("answer").focus();
+        status("Luna 已回覆，請對照下方原文確認。");
+      });
+    };
+  }
+  $("dismiss").onclick = () => {
+    const s = current;
+    if (s && preview) request(s, "dismiss", {preview}).catch(code => {
+      if (code === 401 || code === 403) fail(s, code);
+    });
+    clearText();
+    status("");
+    $("query").focus();
+  };
   $("leave").onclick = () => reset("已清除此分頁的 NAS 登入與預覽。");
   async function verify() {
+    if (panel && !panel.open) return;
     const epoch = ++visibility, s = current;
     if (document.hidden || !document.hasFocus()) return conceal();
     if (closed) {
@@ -211,9 +272,14 @@
     if (epoch === visibility && !document.hidden && document.hasFocus()) $("reader").hidden = false;
   }
   function conceal() {
+    if (panel && !panel.open) return;
     ++visibility;
     $("reader").hidden = true;
     $("login").reset();
+    if ($("consent")) {
+      $("consent").checked = false;
+      $("submit").disabled = true;
+    }
     if (current && !current.expires) reset("已取消尚未完成的登入，請重新登入。");
   }
   window.addEventListener("blur", conceal);
@@ -235,4 +301,20 @@
   setInterval(() => { if (!document.hidden && current?.expires && !$("reader").hidden) verify(); }, 30000);
   $("login").hidden = false;
   status("");
-})();
+  if (panel) {
+    for (const key of ["keydown", "keyup", "input", "paste", "submit"])
+      panel.addEventListener(key, event => event.stopPropagation());
+    panel.addEventListener("close", () => reset("", closed));
+    signal.addEventListener("abort", () => {
+      reset("", true);
+      panel.close();
+    }, {once:true});
+    return query => {
+      if (closed || panel.open || signal.aborted) return;
+      $("reader").hidden = false;
+      $("query").value = query;
+      panel.showModal();
+      $("root").focus();
+    };
+  }
+}

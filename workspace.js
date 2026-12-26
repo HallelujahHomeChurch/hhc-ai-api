@@ -36,6 +36,13 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 #actions{padding:6px;right:70px;display:grid;gap:6px;width:min(220px,80vw);max-height:60dvh;overflow:auto}
 #actions[hidden]{display:none}
 #launcher{writing-mode:vertical-rl;letter-spacing:2px;padding:12px 6px}
+#policyPanel{max-height:90dvh;overflow:auto}
+#policyPanel label{display:block;font-weight:600;margin-top:.7rem}
+#policyPanel textarea,#policyPanel select{font:inherit;font-weight:400;display:block;width:100%;color:inherit;border:1px solid #becfc9;border-radius:10px;margin:.35rem 0;padding:.6rem}
+#policyPanel summary{cursor:pointer;padding:.7rem 0}
+#policyPanel pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;background:#edf5f2;padding:.6rem}
+#policyPanel .tools{margin-top:.5rem}
+#policyMsg{margin-top:.5rem;overflow-wrap:anywhere}
 #exit{color:#843d30}
 @media(max-width:520px){#launcher{right:0}#actions{right:46px}}
 #libraryPanel label{display:block;margin-top:.65rem;font-weight:600}
@@ -50,7 +57,9 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <button id="library">共用 Skills</button>
 <button id="skills">我的 Skills</button>
 <button id="documents">私人文件</button>
+<button id="nasChat" hidden>NAS 搜尋與問答 · /nas</button>
 <button id="nas" hidden>NAS 文件</button>
+<button id="policy" hidden>AI 全域設定</button>
 <button id="agent">後台操作</button><button id="exit">登出 AI</button></nav>
 <dialog aria-label="私人文件"><header><strong>HHC</strong><button id="close">關閉</button></header>
 <main>
@@ -72,6 +81,23 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <article id="preview" aria-live="polite"></article>
 <p class="hint">只會將本次指示和所選內容送交 AI。請勿提供未授權資料。文件不會發布到網站。</p>
 </main></dialog>
+<dialog id="policyPanel" aria-labelledby="policyTitle">
+<header><h1 id="policyTitle">AI 全域設定</h1><button id="policyClose">關閉</button></header>
+<main><p class="hint">發布後，所有同工的下一次聊天、私人文件及 NAS 問答都會套用。規則可能出現在模型回答中，請勿填入密碼或個資。</p>
+<fieldset id="policyForm">
+<label>AGENTS.md<textarea id="policyText" rows="10" maxlength="12000" spellcheck="false"></textarea></label>
+<small id="policySize"></small>
+<details id="policyPreview"><summary>測試草稿</summary>
+<label>測試問題<textarea id="policyQuestion" rows="2" maxlength="1000" placeholder="例如，請根據以下資料撰寫活動公告"></textarea></label>
+<small>僅傳送草稿及問題給 Luna，使用教會 OpenAI 額度，必要時轉 Azure。</small>
+<button id="policyTest">測試一次</button><pre id="policyResult" hidden></pre>
+</details>
+<details><summary>版本紀錄與回復</summary>
+<label>最近 20 版與內建版本<select id="policyHistory"></select></label>
+<button id="policyRestore">載入為草稿</button>
+<small>載入只會替換草稿，確認發布後才生效。</small></details>
+<div class="tools"><button id="policyReload">重新載入</button><button id="policyPublish" class="primary">確認發布</button></div>
+</fieldset><div id="policyMsg" role="status"></div></main></dialog>
 <dialog id="libraryPanel" aria-labelledby="libraryTitle">
 <header><h1 id="libraryTitle">共用 Skills</h1><button id="closeLibrary">關閉</button></header>
 <main><p>在聊天框輸入 $，選擇「共用」開頭的技能。複製後可到「我的 Skills」自行修改。</p>
@@ -102,7 +128,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   async function post(path, value = {}, kind = "") {
     if (
       expired ||
-      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|check|logout)$/.test(path)
+      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|policy|check|logout)$/.test(path)
     )
       throw Error("不支援的操作");
     const result = await fetch(path, {
@@ -269,6 +295,37 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     el("launcher").setAttribute("aria-expanded", String(show));
   };
   const lib = el("libraryPanel"), list = el("sharedList"), manager = admin === "true";
+  // Template names are not native skill IDs. Only the publisher allocates an ID.
+  const templates = [
+    {
+      name: "教會公告", description: "把活動資料整理成官網公告或 LINE 短訊。",
+      content: "依指定管道撰寫繁體中文公告草稿。若未指定，提供官網版和 LINE 短版。\n先說明邀請對象與參加方式，再列日期、時間、地點、報名截止日及已確認的連結。保留正式活動名稱。\n缺漏或矛盾的資訊另列給同工確認，不填入猜測的網址、個人聯絡方式或未核定的承諾。不要代為發送。",
+    },
+    {
+      name: "週報編輯", description: "整理本週消息、聚會時間與下週提醒，標出需要核對的內容。",
+      content: "依提供的週報期別及原稿整理可供排版的短文。沿用原有欄目和正式事工名稱，同一活動合併重複資訊，依日期排序。\n逐項核對日期與星期、聚會時間、場地、報名截止日及經文出處。標出已過期或前後矛盾的項目，另列待確認清單，不擅自順延上期資料。",
+    },
+    {
+      name: "會議紀錄", description: "從會議筆記整理決議、負責人、期限與待辦事項。",
+      content: "以會議原稿為準，先列會議名稱與日期，再按議題分列已決議、仍在討論的提案及待確認事項。\n將已指派的工作整理成表格，欄位為工作、負責人、期限及目前狀態。未指定時寫「待確認」。保留重要分歧，附上原稿已有的時碼，避免把建議寫成決議。",
+    },
+    {
+      name: "講道整理", description: "依逐字稿整理主題、經文、講道大綱與生活應用。",
+      content: "依講道原稿歸納主題，按講員思路整理各段要點與應用，保留原稿已有的經文章節和時碼。\n區分講員原話、經文引文與編輯摘要。只引用原稿提供的文字，不自行補寫經文、見證或神學立場。聽不清楚的人名、章節及譯本另列待核對。",
+    },
+    {
+      name: "代禱事項", description: "整理代禱主題與簡短禱告方向，保護當事人隱私。",
+      content: "將已獲同意分享的事項分組，每項寫出代禱主題和一句禱告方向，語氣溫和，避免評斷或保證結果。\n省略姓名、聯絡方式、病歷及足以辨識當事人的細節。分享範圍不明時只提供概括主題，提醒同工先確認同意，不轉載私密原文。",
+    },
+    {
+      name: "活動企劃", description: "規劃活動流程、人力分工、物資及備案。",
+      content: "先整理活動目的、對象、規模、日期與已知限制，將已確認條件與規劃建議分開。\n依籌備、當天、善後列出流程、分工、物資、期限及待確認項目。指出時間或人力衝突並提供備案。預估金額要標明依據，不假設場地已預約、同工已答應或預算已核准。",
+    },
+    {
+      name: "文字校對", description: "校正錯字、標點及台灣用語，保留原意與教會名稱。",
+      content: "以台灣繁體中文校對，先交付可直接使用的修訂稿，再列重要修改與待核對項目。\n保留原有排版、語氣及神學含義，統一同一事工的用字。遇到人名、正式名稱、數字、日期、網址及經文引文有疑義時保留原文並標示，不自行另造事實。",
+    },
+  ];
   let selected;
   const say = msg => { el("libraryMsg").textContent = msg; };
   async function nativeSkill(path, value) {
@@ -297,22 +354,23 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     el("skillDetails").hidden = true;
     const id = list.value;
     if (!id && !manager) { say("目前沒有已發布的共用技能。"); return; }
-    if (id) {
+    const draft = manager && templates.find(t => t.name === id);
+    if (id && !draft) {
       const skill = await nativeSkill("id/" + id);
       if (skill.id !== id || !skill.is_active || !skill.version_id || typeof skill.content !== "string") throw Error();
       selected = skill;
     }
-    const form = selected ? fields(selected) : {name:"",description:"",content:""};
+    const form = selected ? fields(selected) : draft || {name:"",description:"",content:""};
     for (const [k,v] of Object.entries({sharedName:form.name,sharedDesc:form.description,sharedBody:form.content})) {
       el(k).value = v;
-      el(k).readOnly = !manager;
+      el(k).readOnly = !manager || (!!draft && k === "sharedName");
     }
     el("publishSkill").hidden = !manager;
-    el("publishSkill").textContent = id ? "發布更新" : "發布";
-    el("retireSkill").hidden = !manager || !id;
-    el("copySkill").hidden = !id;
+    el("publishSkill").textContent = selected ? "發布更新" : "發布";
+    el("retireSkill").hidden = !manager || !selected;
+    el("copySkill").hidden = !selected;
     el("skillDetails").hidden = false;
-    say("");
+    say(draft ? "這是未發布的範本。請先核對用途與指令，再逐一發布。" : "");
   }
   async function reloadLibrary(id) {
     list.replaceChildren();
@@ -322,7 +380,13 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       if (/^hhc-shared-[a-z0-9_-]{24}$/.test(s.id) && s.is_active && s.name.startsWith("共用 · "))
         list.add(new Option(s.name, s.id));
     }
-    if (manager) list.add(new Option("＋ 建立共用技能", ""));
+    if (manager) {
+      list.add(new Option("＋ 建立共用技能", ""));
+      for (const {name} of templates) {
+        if (!all.some(s => s.name === "共用 · " + name))
+          list.add(new Option("範本 · " + name, name));
+      }
+    }
     if (id) list.value = id;
     await showSkill();
   }
@@ -348,6 +412,10 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     const verb = retire ? "下架" : "發布";
     if (!window.confirm(verb + "「" + data.name + "」？所有已獲准登入的同工都會受到影響。")) return;
     libraryRun(async () => {
+      if (!selected && (await nativeSkill("")).some(s => s.name === "共用 · " + data.name)) {
+        say("已有同名的共用技能，未發布。請重新開啟清單查看。");
+        return;
+      }
       const result = await post("/hhc/skills/publish", {...data, action:retire ? "retire" : selected ? "update" : "publish",
         id:selected?.id || "",version:selected?.version_id || "",confirm:true});
       await reloadLibrary(retire ? "" : result.id);
@@ -376,6 +444,88 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     };
   } else el("documents").remove();
   if (admin === "true") {
+    const panel = el("policyPanel"), form = el("policyForm"), text = el("policyText");
+    const note = msg => { el("policyMsg").textContent = msg; };
+    const initial = () => {
+      el("policyResult").hidden = true;
+      el("policyResult").textContent = "";
+    };
+    let version, published;
+    function changed() {
+      const size = new TextEncoder().encode(text.value).length;
+      el("policySize").textContent = size + " / 12000 位元組";
+      el("policyPublish").disabled = !version || !text.value.trim() || size > 12000 || (version !== "initial" && text.value === published);
+      initial();
+    }
+    const discard = () => !version || text.value === published || window.confirm("要捨棄目前的草稿嗎？");
+    async function runPolicy(task) {
+      if (expired || form.disabled) return;
+      form.disabled = true;
+      note("處理中…");
+      try { await task(); }
+      catch (e) {
+        note(e.status === 409 ? "已有人更新，請先複製草稿，再重新載入比對。" : "操作未完成或結果不明，請重新載入確認。");
+      } finally { form.disabled = false; }
+    }
+    async function loadPolicy() {
+      const current = await post("/hhc/policy", {action:"load"});
+      const history = el("policyHistory");
+      history.replaceChildren();
+      for (const item of current.history || []) {
+        const date = new Date(item.created_at * 1000).toLocaleString("zh-TW");
+        history.add(new Option((item.id === current.version ? "使用中 · " : "") + date + " · " + item.id.slice(0,8),item.id));
+      }
+      history.add(new Option("內建版本", "initial"));
+      version = current.version;
+      text.value = current.text;
+      published = text.value;
+      changed();
+      note(version === "initial" ? "目前使用內建版本。" : "使用中版本 " + version.slice(0,8) + (current.history ? "" : "，歷史版本暫時無法載入。"));
+    }
+    el("policy").hidden = false;
+    el("policy").onclick = () => {
+      panel.showModal();
+      runPolicy(loadPolicy);
+    };
+    panel.oncancel = event => { if (form.disabled || !discard()) event.preventDefault(); };
+    el("policyClose").onclick = () => { if (!form.disabled && discard()) panel.close(); };
+    panel.onclose = () => {
+      text.value = el("policyQuestion").value = "";
+      el("policyHistory").replaceChildren();
+      version = published = "";
+      initial();
+    };
+    text.oninput = changed;
+    el("policyQuestion").oninput = initial;
+    el("policyReload").onclick = () => { if (discard()) runPolicy(loadPolicy); };
+    el("policyTest").onclick = () => {
+      const question = el("policyQuestion").value.trim();
+      if (!question || !text.value.trim()) return note("請填寫草稿及測試問題。");
+      if (!window.confirm("將草稿和問題送交教會共用 AI 測試一次？不會發布。")) return;
+      runPolicy(async () => {
+        initial();
+        const result = await post("/hhc/policy",{action:"test",text:text.value,question,confirm:true});
+        el("policyResult").textContent = result.answer;
+        el("policyResult").hidden = false;
+        note("測試完成，草稿尚未發布。");
+      });
+    };
+    el("policyRestore").onclick = () => {
+      if (discard()) runPolicy(async () => {
+        const prev = await post("/hhc/policy",{action:"history",version:el("policyHistory").value});
+        text.value = prev.text;
+        changed();
+        note("已載入歷史版本，請核對草稿後再發布。");
+      });
+    };
+    el("policyPublish").onclick = () => {
+      if (!window.confirm("發布目前 AGENTS.md，套用至所有同工的新請求？")) return;
+      runPolicy(async () => {
+        await post("/hhc/policy",{action:"publish",text:text.value,version,confirm:true});
+        await loadPolicy();
+        note("已發布並核對版本 " + version.slice(0,8));
+      });
+    };
     window.hhcPost = post;
     el("agent").onclick = async () => {
       const b = el("agent");
@@ -437,4 +587,44 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   window.addEventListener("pageshow", (e) => {
     if (e.persisted) location.reload();
   });
+  const reader = /*nas-reader*/null;
+  if (nas === "true" && reader) {
+    const button = el("nasChat");
+    const panel = document.createElement("dialog");
+    panel.setAttribute("aria-label", "NAS 搜尋與問答");
+    panel.innerHTML = '<header><strong>NAS 搜尋與問答</strong><button>關閉並結束</button></header><div></div>';
+    panel.querySelector("button").onclick = () => panel.close();
+    root.append(panel);
+    const view = panel.querySelector("div").attachShadow({mode:"closed"});
+    view.innerHTML = reader[0];
+    const open = reader[1](view, tab, panel, session.signal);
+    if (open) {
+      button.hidden = false;
+      button.onclick = () => open("");
+      // Consume an explicit NAS command before the native composer sends a chat.
+      const command = event => {
+        const editor = document.getElementById("chat-input");
+        if (!editor || expired || panel.open || event.isComposing) return;
+        if (event.type === "keydown") {
+          if (event.key !== "Enter" || event.shiftKey || !editor.contains(event.target)) return;
+        } else if (!event.target.closest?.("#send-message-button")) return;
+        const value = (editor.value ?? editor.innerText).trim();
+        const match = /^(?:\/nas(?=\s|$)|(?:請)?(?:幫我)?(?:找一下|搜尋|查找|找)\s*nas(?=[\s：:]|$)[：:]?)\s*([\s\S]*)$/i.exec(value);
+        if (!match) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const query = (match[1] || "").trim();
+        if (query.length > 128) return window.alert("請縮短 NAS 檔名關鍵字。");
+        if ("value" in editor) editor.value = "";
+        else editor.replaceChildren();
+        editor.dispatchEvent(new Event("input",{bubbles:true}));
+        open(query);
+      };
+      window.addEventListener("keydown",command,true);
+      window.addEventListener("click",command,true);
+      button.addEventListener("nas-search", e => {
+        if (typeof e.detail === "string" && e.detail.length <= 128) open(e.detail);
+      });
+    }
+  }
 })();

@@ -41,6 +41,8 @@ type nasEntry struct {
 	cancel  context.CancelFunc
 	session *nasSession
 	busy    bool
+	// Protected by nasWorkspace.mu, including expiry and cancellation.
+	preview nasPreview
 }
 
 func (g *accessGate) initNAS() error {
@@ -78,6 +80,7 @@ func (n *nasWorkspace) remove(k nasKey, e *nasEntry) {
 		return
 	}
 	delete(n.entries, k)
+	e.preview = nasPreview{}
 	e.cancel()
 	if e.session != nil {
 		e.session.cancel()
@@ -214,6 +217,11 @@ func (n *nasWorkspace) nasInput(w http.ResponseWriter, r *http.Request, op strin
 	case "search":
 		q := strings.TrimSpace(m["query"])
 		return m, len(m) == 2 && len(q) <= 256 && !strings.Contains(q, "/") && nasPath("/"+q)
+	case "dismiss":
+		return m, n.ro != nil && len(m) == 2 && nasToken.MatchString(m["preview"])
+	case "ask":
+		return m, n.ro != nil && len(m) == 4 && m["confirm"] == "send" && nasToken.MatchString(m["preview"]) &&
+			len(m["question"]) <= 4000 && strings.TrimSpace(m["question"]) != ""
 	case "read":
 		return m, len(m) == 2 && nasToken.MatchString(m["handle"])
 	}
@@ -258,6 +266,7 @@ func (g *accessGate) nasAPI(w http.ResponseWriter, r *http.Request, v accessSess
 		}
 	}
 	var e *nasEntry
+	var p nasPreview
 	var s *nasSession
 	if op == "login" {
 		var status int
@@ -274,12 +283,30 @@ func (g *accessGate) nasAPI(w http.ResponseWriter, r *http.Request, v accessSess
 			w.WriteHeader(401)
 			return
 		}
+		if op == "dismiss" {
+			if e.preview.id == m["preview"] {
+				e.preview = nasPreview{}
+			}
+			n.mu.Unlock()
+			io.WriteString(w, "{}")
+			return
+		}
 		if op != "check" && e.busy {
 			n.mu.Unlock()
 			w.WriteHeader(429)
 			return
 		}
+		if op == "ask" {
+			p = e.preview
+			if !e.session.service || p.id != m["preview"] || p.id == "" {
+				n.mu.Unlock()
+				w.WriteHeader(409)
+				return
+			}
+		}
 		if op != "check" {
+			// Consume before any remote call, including ambiguous failures.
+			e.preview = nasPreview{}
 			e.busy = true
 		}
 		s = e.session
@@ -329,13 +356,17 @@ func (g *accessGate) nasAPI(w http.ResponseWriter, r *http.Request, v accessSess
 		n.mu.Unlock()
 	case "search":
 		result["files"], err = s.search(ctx, owner, m["query"])
-	case "read":
+	case "read", "ask":
 		select {
 		case g.desk.slots <- struct{}{}:
 			defer func() { <-g.desk.slots }()
 		default:
 			w.WriteHeader(429)
 			return
+		}
+		if op == "ask" {
+			result["answer"], err = g.askNAS(ctx, s, owner, p, m["question"])
+			break
 		}
 		var src job
 		src, err = s.read(ctx, owner, m["handle"])
@@ -348,6 +379,9 @@ func (g *accessGate) nasAPI(w http.ResponseWriter, r *http.Request, v accessSess
 			var preview job
 			preview, err = g.desk.convert(ctx, src)
 			result["text"] = preview.Text
+			if err == nil && s.service {
+				result["preview"] = n.stagePreview(k, e, preview.Text)
+			}
 		}
 	}
 	if err != nil {

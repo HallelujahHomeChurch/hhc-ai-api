@@ -109,7 +109,7 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		case r.URL.Path == "/hhc/session.js":
 			w.Write(sessionJS)
 		case r.URL.Path == "/hhc/workspace.js":
-			w.Write(workspaceJS)
+			w.Write(withNASChat(workspaceJS, g.nas))
 		case r.URL.Path == "/hhc/agent.js" && v.role == "admin":
 			w.Write(agentJS)
 		default:
@@ -122,6 +122,8 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		return
 	}
 	switch {
+	case r.URL.Path == "/hhc/policy" && v.role == "admin":
+		g.globalSettings(w, r, v)
 	case r.URL.Path == "/hhc/skills/publish" && v.role == "admin":
 		g.publishSkill(w, r, v)
 	case r.URL.Path == "/hhc/check":

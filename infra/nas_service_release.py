@@ -9,7 +9,10 @@ import nas_files_release as n
 
 DEPLOY, ROLLBACK, CLEANUP = "nas-ro", "nas-ro-rollback", "nas-ro-cleanup"
 GLOBAL, STAFF = "webui-global", "webui-staff"
-RO_STAGES = (DEPLOY, ROLLBACK, CLEANUP)
+ACCOUNT, ACCOUNT_ROLLBACK = "nas-ro-account", "nas-ro-account-rollback"
+# Last verified account image with staff admission and the RO mount.
+RO_BASE = "a75ab9ad011f58d2a9102c71497404964003aa1963b093c73e0a51370696bdc4"
+RO_STAGES = (DEPLOY, ROLLBACK, CLEANUP, ACCOUNT, ACCOUNT_ROLLBACK)
 # One change per approval. Keep the RO reference until its mount is gone.
 STAGES = {
     GLOBAL: ("n2", "global"),
@@ -19,6 +22,8 @@ STAGES = {
     DEPLOY: ("staff", "ro"),
     ROLLBACK: ("ro", "detached"),
     CLEANUP: ("detached", "staff"),
+    ACCOUNT: ("ro", "ro"),
+    ACCOUNT_ROLLBACK: ("ro", "ro"),
 }
 PREFIX_HASH = "ee89a1c02bc9232cdb520e879513cb209544262dc6ef5bc81871108335858494"
 ROOT_HASH = "37a3a68de252016ef79416988389b78926033c80c96d3a6c50eee9b04f1e609c"
@@ -65,8 +70,8 @@ def verify(app, sub, digest, b, x, state):
     if state in ("ro", "detached"):
         secret, env = additions(sub, x)
         secrets = p["configuration"]["secrets"]
-        entry = n.index(secrets)[secret["name"]]
-        require({**entry, "identity": entry["identity"].lower()} ==
+        entry = n.index(secrets).get(secret["name"])
+        require(entry and {**entry, "identity": entry["identity"].lower()} ==
                 {**secret, "identity": secret["identity"].lower()})
         secrets.remove(entry)
         if state == "ro":
@@ -79,6 +84,9 @@ def verify(app, sub, digest, b, x, state):
 
 
 def digests(stage, target, b):
+    if stage in (ACCOUNT, ACCOUNT_ROLLBACK):
+        require(target != RO_BASE)
+        return (RO_BASE, target) if stage == ACCOUNT else (target, RO_BASE)
     source, dest = STAGES[stage]
     return (b["accountDigest"] if source == "n2" else target,
             b["accountDigest"] if dest == "n2" else target)
