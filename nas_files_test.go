@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -16,6 +17,7 @@ const nasFakeFile = `{"path":"/docs/sub/Item.PDF","isdir":false,"additional":{"m
 const nasFakeList = `{"success":true,"data":{"finished":true,"files":[` + nasFakeFile + `]}}`
 
 type fakeNAS struct {
+	root, sid string
 	service   bool
 	t         *testing.T
 	methods   []string
@@ -31,10 +33,11 @@ func (f *fakeNAS) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.ParseForm() != nil {
 		f.t.Error("form")
 	}
+	root, sid := cmp.Or(f.root, "/docs"), cmp.Or(f.sid, "synthetic")
 	v := req.PostForm
 	method := v.Get("method")
 	f.methods = append(f.methods, method)
-	if method != "login" && req.Header.Get("Cookie") != "id=synthetic" {
+	if method != "login" && req.Header.Get("Cookie") != "id="+sid {
 		f.t.Error("session")
 	}
 	api := "SYNO.FileStation.Search"
@@ -55,12 +58,12 @@ func (f *fakeNAS) RoundTrip(req *http.Request) (*http.Response, error) {
 			if req.Header.Get("Cookie") != "" || v.Get("format") != "sid" || v.Get("account") != account || v.Get("passwd") != "test&+" || v.Get("otp_code") != otp {
 				f.t.Error("auth")
 			}
-			body = `{"success":true,"data":{"sid":"synthetic"}}`
+			body = `{"success":true,"data":{"sid":"` + sid + `"}}`
 		} else if f.loggedOut != nil {
 			close(f.loggedOut)
 		}
 	case "start":
-		if v.Get("folder_path") != `["/docs"]` || v.Get("recursive") != "true" || v.Get("pattern") != `"Item"` || v.Get("filetype") != `"file"` {
+		if v.Get("folder_path") != `["`+root+`"]` || v.Get("recursive") != "true" || v.Get("pattern") != `"Item"` || v.Get("filetype") != `"file"` {
 			f.t.Error("search parameters")
 		}
 		body = `{"success":true,"data":{"taskid":"one"}}`
@@ -69,14 +72,14 @@ func (f *fakeNAS) RoundTrip(req *http.Request) (*http.Response, error) {
 			f.t.Error("task")
 		}
 		if method == "list" {
-			body = nasFakeList
+			body = strings.ReplaceAll(nasFakeList, "/docs/", root+"/")
 		}
 	case "getinfo", "download":
-		if v.Get("path") != `["/docs/sub/Item.PDF"]` {
+		if v.Get("path") != `["`+root+`/sub/Item.PDF"]` {
 			f.t.Error("path")
 		}
 		api = "SYNO.FileStation.List"
-		body = nasFakeList
+		body = strings.ReplaceAll(nasFakeList, "/docs/", root+"/")
 		if method == "download" {
 			api = "SYNO.FileStation.Download"
 			body = "%PDF-12"
