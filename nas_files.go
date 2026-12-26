@@ -56,6 +56,7 @@ type nasSession struct {
 	life             context.Context
 	cancel           context.CancelFunc
 	files            map[string]nasFile
+	selected         nasFile
 	logoutErr        error
 }
 
@@ -368,5 +369,6 @@ func (s *nasSession) read(ctx context.Context, owner, handle string) (job, error
 		clear(data)
 		return job{}, ErrUnavailable
 	}
+	s.selected = f
 	return job{Kind: kind, Data: data}, nil
 }

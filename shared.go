@@ -91,13 +91,7 @@ func (g *accessGate) publishSkill(w http.ResponseWriter, r *http.Request, v acce
 	ctx := r.Context()
 	// Reading the request and waiting for the publisher lock can outlive
 	// the administrator's session. Check again before acting as the owner.
-	currentAdmin := func() bool {
-		if ctx.Err() != nil || v.role != "admin" || g.session(r, false) != v || !g.currentRole(ctx, v) {
-			return false
-		}
-		user, role := g.profile(ctx, v.access)
-		return user == v.user && role == "admin" && ctx.Err() == nil && g.session(r, false) == v
-	}
+	currentAdmin := func() bool { return g.isCurrentAdmin(ctx, r, v) }
 	if !currentAdmin() {
 		denyUI(w)
 		return
@@ -186,4 +180,12 @@ func (g *accessGate) publishSkill(w http.ResponseWriter, r *http.Request, v acce
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"id": p.ID, "version": saved.Version})
+}
+
+func (g *accessGate) isCurrentAdmin(ctx context.Context, r *http.Request, v accessSession) bool {
+	if ctx.Err() != nil || v.role != "admin" || g.session(r, false) != v || !g.currentRole(ctx, v) {
+		return false
+	}
+	user, role := g.profile(ctx, v.access)
+	return user == v.user && role == "admin" && ctx.Err() == nil && g.session(r, false) == v
 }

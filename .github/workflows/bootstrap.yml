@@ -8,7 +8,7 @@ on:
         required: true
       stage:
         type: choice
-        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup]
+        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-account, nas-ro-account-rollback]
         required: true
       migration_execution:
         description: Exact verified execution name from the migration stage, required for inference

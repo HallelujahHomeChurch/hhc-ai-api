@@ -3,6 +3,7 @@
 !*mod
 !go.sum
 !schema.sql
+!chat-policy.md
 *_test.go
 !workspace.js
 !agent.js

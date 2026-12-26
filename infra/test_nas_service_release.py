@@ -75,6 +75,31 @@ class Service(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.plan(self.staff, r.DEPLOY)
 
+    def test_ro_account_only(self):
+        self.target = r.RO_BASE
+        staff = self.plan(self.plan(self.personal, r.GLOBAL)[2], r.STAFF)[2]
+        live = self.plan(staff, r.DEPLOY)[2]
+        with self.assertRaises(ValueError):
+            self.plan(live, r.ACCOUNT)
+        self.target = "f" * 64
+        expected = deepcopy(live)
+        template = expected["properties"]["template"]
+        template["containers"][0]["image"] = r.n.image("account", self.target)
+        digest, body, upgraded = self.plan(live, r.ACCOUNT)
+        self.assertEqual(upgraded, expected)
+        self.assertEqual(body, {"properties": {"template": template}})
+        back, undo, restored = self.plan(upgraded, r.ACCOUNT_ROLLBACK)
+        self.assertNotEqual(back, digest)
+        self.assertEqual(restored, live)
+        self.assertEqual(undo, {"properties": {"template": live["properties"]["template"]}})
+        for app, stage in ((staff, r.ACCOUNT), (upgraded, r.ACCOUNT), (live, r.ACCOUNT_ROLLBACK)):
+            with self.assertRaises(ValueError):
+                self.plan(app, stage)
+        self.x["version"] = "9" * 32
+        for app, stage in ((live, r.ACCOUNT), (upgraded, r.ACCOUNT_ROLLBACK)):
+            with self.assertRaises(ValueError):
+                self.plan(app, stage)
+
     def test_drift(self):
         _, _, live = self.plan(self.staff, r.DEPLOY)
         for mutate in (
@@ -111,8 +136,8 @@ class Service(unittest.TestCase):
         def read(path):
             if path.name == "revision":
                 return self.base.sha
-            return "\n".join(f"alive.azurecr.io/hhc-ai-{k}@sha256:{v*64}"
-                             for k, v in zip(["api", "webui", "documents"], "fbc"))
+            return "\n".join(f"alive.azurecr.io/hhc-ai-{k}@sha256:{v}"
+                             for k, v in zip(["api", "webui", "documents"], [self.target, "b"*64, "c"*64]))
 
         def az(*args):
             if args[0] == "account":
@@ -129,8 +154,10 @@ class Service(unittest.TestCase):
         ), patch.object(Path, "read_text", read), patch.object(r.n, "az", az), patch.object(
             r.n, "patch"
         ) as write, patch.dict(os.environ), patch("sys.stdout", new_callable=io.StringIO) as log:
-            for i, stage in enumerate((r.GLOBAL, r.STAFF, r.DEPLOY, r.ROLLBACK, r.CLEANUP,
+            for i, stage in enumerate((r.GLOBAL, r.STAFF, r.DEPLOY, r.ACCOUNT, r.ACCOUNT_ROLLBACK,
+                                       r.ROLLBACK, r.CLEANUP,
                                        "webui-staff-rollback", "webui-global-rollback")):
+                self.target = "f"*64 if stage in (r.ACCOUNT, r.ACCOUNT_ROLLBACK) else r.RO_BASE
                 digest, body, expected = self.plan(current, stage)
                 env.update(STAGE=stage, NAS_RO_BINDING=json.dumps(self.x) if stage in r.RO_STAGES else "")
                 os.environ.update(env, REVIEWED="")

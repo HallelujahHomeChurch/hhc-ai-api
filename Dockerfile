@@ -2,7 +2,7 @@ FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
-COPY *.go schema.sql session.js workspace.js agent.js nas.html nas.js ./
+COPY *.go chat-policy.md schema.sql session.js workspace.js agent.js nas.html nas.js ./
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /hhc-ai-api .
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:f5b485ea962d9bd1186b2f6b3a061191539b905b82ec395de78cbfae51f20e35

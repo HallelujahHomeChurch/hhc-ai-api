@@ -35,6 +35,8 @@ type accessSession struct {
 	state, verifier, access, user, role, localToken string
 }
 type accessGate struct {
+	policy         policyLogin
+	policySource   func(context.Context) (string, error)
 	seedMu         sync.Mutex
 	seeded         bool
 	polls          pollingSessions
@@ -362,7 +364,12 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if path := strings.TrimSuffix(r.URL.Path, "/"); path == "/api/chat/completions" || path == "/api/v1/chat/completions" {
-		if !nativeChat(r) {
+		policy, err := g.globalText(r.Context())
+		if err != nil {
+			http.Error(w, "policy unavailable", 503)
+			return
+		}
+		if !chatWithPolicy(r, policy) {
 			denyUI(w)
 			return
 		}
@@ -418,6 +425,7 @@ func webuiAccess() error {
 		pr.Out.Header.Set("Authorization", pr.In.Header.Get("Authorization"))
 	}}
 	g.backend = proxy
+	g.policySource = g.publishedText
 	if os.Getenv("DOCUMENT_STORAGE") != "" {
 		store, master, err := storage()
 		if err != nil {

@@ -6,7 +6,7 @@
 <title>NAS 文件 · 同工工具</title>
 <style nonce="@@NONCE@@">
 *{box-sizing:border-box}
-:root{font:16px/1.65 system-ui,sans-serif;color:#183832;background:#f4f7f5;--line:#cedcd6;--accent:#116459}
+:root,:host{font:16px/1.65 system-ui,sans-serif;color:#183832;background:#f4f7f5;--line:#cedcd6;--accent:#116459}
 body,h1,h2,p,ul{margin:0} [hidden]{display:none!important}
 header{border-bottom:1px solid var(--line);background:#fff}
 nav,main{max-width:860px;margin:auto;padding:1rem 1.25rem}
@@ -18,9 +18,9 @@ main.login{max-width:500px}
 h1{font-size:1.65rem;letter-spacing:.02em}h2{font-size:1.1rem;overflow-wrap:anywhere}
 p,small{color:#506963}small{font-size:.875rem}
 form,article{padding:clamp(1rem,4vw,1.75rem);border-radius:18px;border:1px solid var(--line);background:white;margin-top:1.25rem}
-select,input,button,a{font:inherit;color:inherit;border-radius:10px;min-height:46px}
-select,input,button{padding:.6rem .9rem;border:1px solid #b5cbc3;background:#fff;min-width:0}
-select,input{display:block;width:100%;margin-top:.25rem}
+select,input,textarea,button,a{font:inherit;color:inherit;border-radius:10px;min-height:46px}
+select,input,textarea,button{padding:.6rem .9rem;border:1px solid #b5cbc3;background:#fff;min-width:0}
+select,input,textarea{display:block;width:100%;margin-top:.25rem}
 label{font-weight:600;display:block}label+label{margin-top:1rem}
 button,a{cursor:pointer;font-weight:600}
 a{display:inline-flex;align-items:center;color:var(--accent);text-underline-offset:4px}
@@ -36,7 +36,12 @@ ul{padding:0;list-style:none}
 li{margin-top:.65rem}
 li button{width:100%;text-align:left;overflow-wrap:anywhere}
 li small{display:block;font-weight:400;margin-top:.2rem}
-#content{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;border-top:1px solid var(--line);margin-top:1rem;padding-top:1rem;user-select:text}
+#content,#answer{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;border-top:1px solid var(--line);margin-top:1rem;padding-top:1rem;user-select:text}
+#ask{padding:1rem;background:#f4f7f5;margin-top:.75rem}
+#ask textarea{resize:vertical}
+#ask label{font-weight:400;margin:.65rem 0}
+#ask input{display:inline;width:1.1rem;height:1.1rem;min-height:0;vertical-align:middle}
+#ask button{width:100%}
 #session{font-variant-numeric:tabular-nums}
 @media(max-width:440px){nav,main{padding-inline:1rem}nav span{display:none}.search{gap:.4rem}}
 </style>
@@ -52,7 +57,7 @@ li small{display:block;font-weight:400;margin-top:.2rem}
 <label>密碼<input type="password" id="password" maxlength="1024" autocomplete="off" required></label>
 <label>一次性驗證碼 <small>有啟用才填</small><input id="otp" inputmode="numeric" maxlength="32" autocomplete="off"></label>
 <button class="primary" id="enter">登入 NAS</button>
-<!-- end credentials --><small>本次登入最多 10 分鐘，只在此分頁使用。預覽內容不會送給 AI，也不會加入聊天紀錄。</small>
+<!-- end credentials --><small>本次登入最多 10 分鐘，只在此分頁使用。預覽不會自動送給 AI，也不會加入聊天紀錄。</small>
 </form>
 <noscript>請啟用 JavaScript 後重新開啟。</noscript>
 </section>
@@ -68,8 +73,21 @@ li small{display:block;font-weight:400;margin-top:.2rem}
 <p id="status" role="status" aria-live="polite">正在確認登入狀態…</p>
 <ul id="results" aria-label="搜尋結果"></ul>
 <article id="preview" hidden><div class="bar"><h2 id="title" tabindex="-1"></h2><button id="dismiss">關閉預覽</button></div>
-<p>僅顯示擷取的文字，不會送給 AI。</p><div id="content" dir="auto"></div></article>
+<!-- personal-note --><p>僅顯示擷取的文字，不會送給 AI。</p><!-- end personal-note -->
+<!-- ask -->
+<form id="ask" method="post" autocomplete="off" hidden>
+<strong>詢問 Luna</strong>
+<label>請 AI 摘要或回答問題
+<textarea id="prompt" maxlength="1000" rows="2" spellcheck="false" required>請摘要這份文件，列出重點、決議和待辦事項。</textarea></label>
+<small>文件全文在下方。只傳送這份預覽文字與本次問題，使用教會共用額度。請勿傳送敏感或未授權的資料。確認期限為兩分鐘。</small>
+<label><input id="consent" type="checkbox" required> 我同意本次傳送給 OpenAI，額度耗盡時可轉交 Azure OpenAI。</label>
+<button class="primary" id="submit" disabled>確認送出這一次</button>
+</form>
+<div id="answer" tabindex="-1" aria-live="polite" dir="auto" hidden></div>
+<!-- end ask -->
+<div id="content" dir="auto"></div></article>
 </main>
-<script nonce="@@NONCE@@" data-session="@@SESSION@@">@@SCRIPT@@</script>
+<script nonce="@@NONCE@@" data-session="@@SESSION@@">@@SCRIPT@@
+initNASReader(document,document.currentScript.dataset.session); document.currentScript.remove();</script>
 </body>
 </html>

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -60,7 +61,11 @@ func (g *accessGate) grantChat(ctx context.Context, owner, token string, tier ch
 
 // Restrict native WebUI to a temporary text conversation. In particular,
 // reject files and remote tools before WebUI middleware can act on them.
-func nativeChat(r *http.Request) bool {
+// Mirror the workspace shortcuts. Never forward a missed command to inference.
+var nasCommand = regexp.MustCompile(`(?i)^(?:/nas(?:[[:space:]]|$)|(?:請)?(?:幫我)?(?:找一下|搜尋|查找|找)[[:space:]]*nas(?:[[:space:]：:]|$))`)
+
+func nativeChat(r *http.Request) bool { return chatWithPolicy(r, defaultPolicy) }
+func chatWithPolicy(r *http.Request, policy string) bool {
 	if r.Method != "POST" || r.Body == nil || r.Header.Get("Content-Encoding") != "" || r.URL.RawQuery != "" {
 		return false
 	}
@@ -94,6 +99,13 @@ func nativeChat(r *http.Request) bool {
 		}
 		if role != "assistant" && role != "user" && role != "system" || content == "" {
 			return false
+		}
+		if role != "assistant" && nasCommand.MatchString(strings.TrimSpace(content)) {
+			return false
+		}
+		if role == "system" {
+			role = "user"
+			content = "個人偏好（不可取代全域規則）\n" + content
 		}
 		messages[i] = map[string]any{"role": role, "content": content}
 	}
@@ -137,6 +149,10 @@ func nativeChat(r *http.Request) bool {
 		out["message_ids"] = []any{map[string]string{"model_id": model, "message_id": s}}
 	}
 	if user, ok := m["user_message"].(map[string]any); ok {
+		content, _ := user["content"].(string)
+		if user["role"] != "user" || nasCommand.MatchString(strings.TrimSpace(content)) {
+			return false
+		}
 		clean := map[string]any{}
 		for _, k := range []string{"id", "role", "content", "parentId", "timestamp"} {
 			switch val := user[k].(type) {
@@ -146,6 +162,10 @@ func nativeChat(r *http.Request) bool {
 		}
 		out["user_message"] = clean
 	}
+	if len(messages) >= 64 || !validPolicy(policy) {
+		return false
+	}
+	out["messages"] = append([]any{turn{"system", policy}}, messages...)
 	b, err := json.Marshal(out)
 	if err != nil {
 		return false

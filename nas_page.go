@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	_ "embed"
+	"encoding/json"
 	"html"
 	"io"
 	"net/http"
@@ -32,13 +34,21 @@ func serveNASPage(w http.ResponseWriter, r *http.Request, ro *nasRO) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Referrer-Policy", "no-referrer")
+	page := nasMarkup(ro)
+	if page == "" {
+		denyUI(w)
+		return
+	}
+	io.WriteString(w, strings.NewReplacer("@@NONCE@@", nonce, "@@SESSION@@", binding, "@@SCRIPT@@", nasJS).Replace(page))
+}
+
+func nasMarkup(ro *nasRO) string {
 	page := nasHTML
 	if ro != nil {
 		before, rest, ok := strings.Cut(page, "<!-- credentials -->")
 		_, after, end := strings.Cut(rest, "<!-- end credentials -->")
 		if !ok || !end {
-			denyUI(w)
-			return
+			return ""
 		}
 		var options strings.Builder
 		for _, root := range ro.roots {
@@ -52,5 +62,32 @@ func serveNASPage(w http.ResponseWriter, r *http.Request, ro *nasRO) {
 ` + after
 		page = strings.Replace(page, "登出 NAS", "切換資料夾或結束", 1)
 	}
-	io.WriteString(w, strings.NewReplacer("@@NONCE@@", nonce, "@@SESSION@@", binding, "@@SCRIPT@@", nasJS).Replace(page))
+	remove := "ask"
+	if ro != nil {
+		remove = "personal-note"
+	}
+	before, rest, ok := strings.Cut(page, "<!-- "+remove+" -->")
+	_, after, end := strings.Cut(rest, "<!-- end "+remove+" -->")
+	if !ok || !end {
+		return ""
+	}
+	return before + after
+}
+
+// Embed only server-rendered controls and the same reader code in a closed
+// shadow root. No user-entered queries, NAS credentials or files enter the shell.
+func withNASChat(source []byte, n *nasWorkspace) []byte {
+	if n == nil || n.ro == nil {
+		return source
+	}
+	page := nasMarkup(n.ro)
+	_, rest, ok := strings.Cut(page, `<style nonce="@@NONCE@@">`)
+	style, _, end := strings.Cut(rest, "</style>")
+	_, rest, main := strings.Cut(page, "<main ")
+	reader, _, last := strings.Cut(rest, "</main>")
+	if !ok || !end || !main || !last {
+		return source
+	}
+	markup, _ := json.Marshal("<style>" + style + "</style><main " + reader + "</main>")
+	return bytes.Replace(source, []byte("/*nas-reader*/null"), []byte("["+string(markup)+","+nasJS+"]"), 1)
 }
