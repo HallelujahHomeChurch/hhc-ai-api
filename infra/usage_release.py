@@ -106,7 +106,7 @@ def preview(apps, sub, stage, sha, target, bindings, proof):
     inference = apps["inference"]["properties"]["configuration"]
     web = apps["webui"]["properties"]
     account_env = files.index(files.index(web["template"]["containers"])["account"]["env"])
-    require(re.fullmatch(r"hhc-ai-api\.internal(?:\.[a-z0-9-]+\.[a-z0-9-]+\.azurecontainerapps\.io)?",
+    require(re.fullmatch(r"hhc-ai-api\.internal\.[a-z0-9-]+\.[a-z0-9-]+\.azurecontainerapps\.io",
                          inference["ingress"]["fqdn"]))
     require(account_env["HHC_AI_URL"]["value"] == "https://" + inference["ingress"]["fqdn"])
     require(account_env["AI_WEBUI_TOKEN"]["secretRef"] == "chat")
