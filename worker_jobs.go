@@ -90,10 +90,11 @@ func (q *workerQueue) load(ctx context.Context, now int64) ([]splitJob, string, 
 	}
 	for i := range jobs {
 		j := &jobs[i]
-		if j.State == "queued" && now-j.Created >= 120 {
+		// A lost claim cannot have started work without a committed running ACK.
+		if (j.State == "queued" && now-j.Created >= 120) || (j.State == "claimed" && now-j.Updated >= 120) {
 			j.State = "expired"
 		}
-		if (j.State == "claimed" || j.State == "running") && (now-j.Updated >= 120 || (j.Started != 0 && now-j.Started >= 4*3600)) {
+		if j.State == "running" && (now-j.Updated >= 120 || (j.Started != 0 && now-j.Started >= 4*3600)) {
 			j.State = "unknown"
 		}
 	}
@@ -185,7 +186,7 @@ func (g *accessGate) workerDevice(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !j.active() {
-			if j.State == state && j.Count == count {
+			if (j.State == state && j.Count == count) || (j.State == "expired" && state == "unknown") {
 				w.WriteHeader(204)
 				return
 			}
@@ -210,6 +211,9 @@ func (g *accessGate) workerDevice(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			j.Started = now
+		}
+		if j.State == "claimed" && state == "unknown" {
+			state = "expired"
 		}
 		j.State, j.Count, j.Updated = state, count, now
 		if !q.save(ctx, jobs, etag) {
@@ -261,7 +265,7 @@ func (g *accessGate) splitPanel(w http.ResponseWriter, r *http.Request, v access
 	if action == "list" && len(d) == 1 {
 		out := []splitJob{}
 		for _, j := range jobs {
-			if j.Actor == actor && now-j.Created < 30*86400 {
+			if j.Actor == actor && (now-j.Created < 30*86400 || j.State == "unknown") {
 				j.Actor, j.Session = "", ""
 				out = append(out, j)
 			}

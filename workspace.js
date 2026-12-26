@@ -101,7 +101,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <label>現場提供的素材識別碼<input id="splitSource" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
 <div class="tools"><button id="splitPreview">預覽</button><button id="splitConfirm" class="primary" hidden>確認執行分檔</button></div>
 <div role="status" id="splitMsg"></div>
-<div class="tools"><strong>我的工作 · 近 30 天</strong><button id="splitList">重新整理</button></div>
+<div class="tools"><strong>我的工作 · 近 30 天及未確認結果</strong><button id="splitList">重新整理</button></div>
 <div id="splitJobs" aria-live="polite"></div></main></dialog>
 <dialog id="usagePanel" aria-labelledby="usageTitle"><header><h1 id="usageTitle">AI 本月用量</h1><button id="usageReload">重新整理</button><button id="usageClose">關閉</button></header><main id="usageBody" aria-live="polite"></main></dialog>
 <dialog id="policyPanel" aria-labelledby="policyTitle">
@@ -471,7 +471,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     if (worker === "true") {
       const panel=el("splitPanel"), source=el("splitSource"), msg=el("splitMsg"), jobs=el("splitJobs");
       const confirm=el("splitConfirm"), preview=el("splitPreview"), reload=el("splitList");
-      const states={queued:"等待領取",claimed:"已領取",running:"分檔中",completed:"已完成",failed:"失敗，請核對現場紀錄",unknown:"結果不明，請先核對現場紀錄",expired:"未領取，已逾時"};
+      const states={queued:"等待領取",claimed:"已領取",running:"分檔中",completed:"已完成",failed:"失敗，請核對現場紀錄",unknown:"結果不明，請先核對現場紀錄",expired:"未啟動，請重新確認"};
       let pending;
       source.oninput=()=>{ pending=null; confirm.hidden=true; msg.textContent=""; };
       panel.onclose=()=>{ source.value=""; source.oninput(); jobs.replaceChildren(); };

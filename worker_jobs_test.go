@@ -273,6 +273,10 @@ func TestWorkerAuthorizationBoundaries(t *testing.T) {
 		a.report(id, "completed", 1, 409)
 		a.report(id, "unknown", 0, 204)
 		a.report(id, "completed", 1, 409)
+		a.role = "admin"
+		if id == a.enqueue() {
+			t.Fatal("revoked pre-start claim blocked a new confirmation")
+		}
 	})
 	t.Run("local processing outlives tab", func(t *testing.T) {
 		a := setupSplit(t)
@@ -306,6 +310,11 @@ func TestWorkerExpiry(t *testing.T) {
 		a.change(func(j *splitJob) { j.Updated -= 120; j.Created = j.Updated })
 		a.report(id, "running", 0, 409)
 		a.report(id, "completed", 1, 409)
+		if id == a.enqueue() {
+			t.Fatal("lost claim blocked a new confirmation")
+		}
+		a.report(id, "unknown", 0, 204)
+		a.report(id, "running", 0, 409)
 	})
 	for _, timeout := range []string{"stale heartbeat", "four hours"} {
 		t.Run(timeout, func(t *testing.T) {
@@ -324,6 +333,10 @@ func TestWorkerExpiry(t *testing.T) {
 			})
 			if !strings.Contains(a.post("/hhc/split", "one", `{"action":"list"}`, 200), `"state":"unknown"`) {
 				t.Fatal("unknown state missing")
+			}
+			a.change(func(j *splitJob) { j.Created -= 31 * 86400 })
+			if id != a.enqueue() || !strings.Contains(a.post("/hhc/split", "one", `{"action":"list"}`, 200), id) {
+				t.Fatal("unresolved execution lost its status or was retried")
 			}
 			a.report(id, "running", 0, 409)
 			a.report(id, "completed", 1, 204)
