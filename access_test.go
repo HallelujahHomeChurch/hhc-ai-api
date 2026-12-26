@@ -22,13 +22,20 @@ func (f localIAM) RoundTrip(r *http.Request) (*http.Response, error) { return f(
 func TestAccountAccess(t *testing.T) {
 	const host = "ai.alive.org.tw"
 	for _, tc := range []struct {
-		permission         string
-		bootstrap, allowed bool
-		role               string
+		accountRole, permission string
+		bootstrap, allowed      bool
+		role                    string
 	}{
-		{"ai:webui:admin", true, true, "user"}, {"ai:webui:use", true, false, ""}, {"ai:webui:use", false, true, "user"}, {"cms:staff-assistant:use", false, false, ""}, {"*", false, false, ""},
+		{"admin", "", true, true, "user"},
+		{"admin", "ai:webui:use", false, true, "user"},
+		{"user", "ai:webui:use", true, false, ""},
+		{"user", "ai:webui:use", false, true, "user"},
+		{"user", "ai:webui:admin", false, false, ""},
+		{"", "ai:webui:admin", true, false, ""},
+		{"user", "cms:staff-assistant:use", false, false, ""},
+		{"Admin", "*", false, false, ""},
 	} {
-		t.Run(tc.permission, func(t *testing.T) {
+		t.Run(tc.accountRole+"-"+tc.permission, func(t *testing.T) {
 			active := true
 			stale := false
 			challenge := ""
@@ -65,7 +72,7 @@ func TestAccountAccess(t *testing.T) {
 					if r.Header.Get("Authorization") != "Bearer synthetic" {
 						t.Fatal("access")
 					}
-					data = fmt.Sprintf(`{"is_active":%t,"id":"22222222-2222-4222-8222-222222222222","permissions":[%q]}`, active, tc.permission)
+					data = fmt.Sprintf(`{"is_active":%t,"id":"22222222-2222-4222-8222-222222222222","permissions":[%q],"roles":[%q]}`, active, tc.permission, tc.accountRole)
 				default:
 					t.Fatal("not account")
 				}
@@ -123,6 +130,13 @@ func TestAccountAccess(t *testing.T) {
 			}
 			checkReset(done)
 			session := done.Result().Cookies()[0]
+			expected := "user"
+			if tc.accountRole == "admin" {
+				expected = "admin"
+			}
+			if g.sessions[session.Value].role != expected {
+				t.Fatal("wrong HHC role")
+			}
 			if visit(cb, session).Code != 403 || visit("/api", session).Code != 204 || exchanges != 1 {
 				t.Fatal("old callback consumed an authenticated session")
 			}

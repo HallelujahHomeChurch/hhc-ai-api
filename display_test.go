@@ -26,7 +26,7 @@ func TestAccountDisplayBoundToCurrentSession(t *testing.T) {
 		g.client = &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
 			data := fmt.Sprintf(`{"role":"user","email":%q}`, principal)
 			if r.URL.String() == accountBase+"/me" {
-				data = fmt.Sprintf(`{"id":%q,"nickname":%q,"email":%q,"is_email_verified":%t,"is_active":true,"permissions":["ai:webui:admin"]}`, id, tc.nickname, real, tc.verified)
+				data = fmt.Sprintf(`{"id":%q,"nickname":%q,"email":%q,"is_email_verified":%t,"is_active":true,"roles":["admin"]}`, id, tc.nickname, real, tc.verified)
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
 		})}

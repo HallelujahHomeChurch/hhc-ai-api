@@ -36,14 +36,10 @@ func setupNAS(t *testing.T, role string) *nasFixture {
 		var data string
 		switch r.URL.String() {
 		case accountBase + "/me":
-			permission := "ai:webui:use"
-			if role == "admin" {
-				permission = "ai:webui:admin"
-			}
 			if r.Header.Get("Authorization") != "Bearer synthetic" {
 				t.Error("account bearer")
 			}
-			data = fmt.Sprintf(`{"is_active":%t,"id":"%s","permissions":["%s"]}`, !f.revoked.Load(), id, permission)
+			data = fmt.Sprintf(`{"is_active":%t,"id":"%s","permissions":["ai:webui:use"],"roles":["%s"]}`, !f.revoked.Load(), id, role)
 		case webuiLocal + "/api/v1/auths/":
 			if r.Header.Get("Authorization") != "Bearer local" {
 				t.Error("local bearer")
