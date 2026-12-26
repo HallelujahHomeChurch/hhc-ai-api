@@ -19,6 +19,7 @@ const agentFixtureID = "67bc33d6-432d-41a2-a4ba-fbab9adcecbc"
 type agentFixture struct {
 	t           *testing.T
 	g           *accessGate
+	role        string
 	permissions []string
 	writes      atomic.Int32
 	handle      func(*http.Request) string
@@ -27,7 +28,7 @@ type agentFixture struct {
 func agentSetup(t *testing.T, permissions ...string) *agentFixture {
 	t.Helper()
 	s := accessSession{expiry: time.Now().Add(time.Hour), user: agentFixtureID + "@staff.invalid", role: "admin", localToken: "local", access: "fixture"}
-	a := &agentFixture{t: t, permissions: append(permissions, "ai:webui:admin")}
+	a := &agentFixture{t: t, role: "admin", permissions: permissions}
 	a.g = &accessGate{origin: uiOrigin, sessions: map[string]accessSession{"one": s, "two": s}, client: &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
 		var data string
 		switch r.URL.String() {
@@ -35,7 +36,7 @@ func agentSetup(t *testing.T, permissions ...string) *agentFixture {
 			data = fmt.Sprintf(`{"email":%q,"role":"user"}`, s.user)
 		case accountBase + "/me":
 			p, _ := json.Marshal(a.permissions)
-			data = fmt.Sprintf(`{"id":%q,"is_active":true,"is_email_verified":true,"permissions":%s,"roles":["admin"]}`, agentFixtureID, p)
+			data = fmt.Sprintf(`{"id":%q,"is_active":true,"is_email_verified":true,"permissions":%s,"roles":[%q]}`, agentFixtureID, p, a.role)
 		default:
 			if r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("Cookie") != "" || !strings.HasPrefix(r.URL.String(), adminAPI+"/") {
 				t.Error("unsafe admin request")
@@ -77,7 +78,7 @@ func (a *agentFixture) preview(input agentInput) agentInput {
 	return input
 }
 func TestAgentWriteRequiresLivePermissionAndOneTimeApproval(t *testing.T) {
-	a := agentSetup(t, "cms:news:read", "cms:news:write")
+	a := agentSetup(t)
 	a.handle = func(r *http.Request) string {
 		if r.Method != "POST" || r.URL.Path != "/api/admin/content/news" || r.Header.Get("Idempotency-Key") == "" {
 			t.Error("wrong write contract")
@@ -112,7 +113,8 @@ func TestAgentWriteRequiresLivePermissionAndOneTimeApproval(t *testing.T) {
 		t.Fatal("changed proposal")
 	}
 	revoked := a.preview(input)
-	a.permissions = []string{"ai:webui:admin", "cms:news:read"}
+	a.role = "user"
+	a.permissions = []string{"ai:webui:admin", "*", "ai:webui:use"}
 	if code, _ := a.call("one", "confirm", revoked); code == 200 {
 		t.Fatal("revoked write")
 	}
@@ -132,13 +134,14 @@ func TestAgentDenyUntrustedInput(t *testing.T) {
 			t.Fatal("unauthorized action")
 		}
 	}
+	a.role = "user"
 	a.permissions = []string{"*", "ai:webui:use"}
 	if code, _ := a.call("one", "tools", agentInput{}); code != 403 {
 		t.Fatal("wildcard granted AI access")
 	}
 }
 func TestAgentOnlySendsCodesToAssistant(t *testing.T) {
-	a := agentSetup(t, "cms:news:read", "cms:news:write")
+	a := agentSetup(t)
 	result := "news.op_update"
 	a.handle = func(r *http.Request) string {
 		body, _ := io.ReadAll(r.Body)

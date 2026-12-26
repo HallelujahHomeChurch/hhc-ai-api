@@ -46,10 +46,72 @@ func TestSharedBoundary(t *testing.T) {
 		t.Fatal("reserved id")
 	}
 }
+func publisherSetup(t *testing.T, owner http.RoundTripper) *agentFixture {
+	a := agentSetup(t, "ai:webui:use", "ai:webui:admin")
+	a.g.sessions["fixture"] = a.g.sessions["one"]
+	identity := a.g.client.Transport
+	a.g.client.Transport = localIAM(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get(trustedUser) == sharedOwner {
+			return owner.RoundTrip(r)
+		}
+		return identity.RoundTrip(r)
+	})
+	return a
+}
+
+func TestPublisherLogoutWhileQueued(t *testing.T) {
+	a := publisherSetup(t, localIAM(func(*http.Request) (*http.Response, error) {
+		t.Error("publisher used after logout")
+		return nil, ErrUnavailable
+	}))
+	r := publishFixture(examplePublish)
+	w := httptest.NewRecorder()
+	v := a.g.session(r, false)
+	reader, writer := io.Pipe()
+	r.Body = reader
+	done := make(chan struct{})
+	a.g.seedMu.Lock()
+	go func() {
+		defer close(done)
+		defer reader.Close()
+		a.g.workspace(w, r, v)
+	}()
+	// Once the body is consumed the request cannot proceed past the lock.
+	_, err := io.WriteString(writer, examplePublish)
+	writer.Close()
+	a.g.session(r, true)
+	a.g.seedMu.Unlock()
+	<-done
+	if err != nil || w.Code != http.StatusForbidden {
+		t.Fatal(err, w.Code)
+	}
+}
+
+func TestPublisherDemotionBeforeWrite(t *testing.T) {
+	var roles []string
+	var a *agentFixture
+	a = publisherSetup(t, localIAM(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/api/v1/auths/signin" {
+			t.Fatal("write after demotion")
+		}
+		role := r.Header.Get(trustedRole)
+		roles = append(roles, role)
+		a.role = "user"
+		raw := `{"email":"` + sharedOwner + `","role":"` + role + `","token":"fixture"}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
+	}))
+	w := httptest.NewRecorder()
+	r := publishFixture(examplePublish)
+	a.g.workspace(w, r, a.g.session(r, false))
+	if w.Code != http.StatusForbidden || !reflect.DeepEqual(roles, []string{"admin", "user"}) {
+		t.Fatal(w.Code, roles)
+	}
+}
+
 func TestPublisherFixedGrantAndCleanup(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		var roles []string
-		client := &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
+		g := publisherSetup(t, localIAM(func(r *http.Request) (*http.Response, error) {
 			role := r.Header.Get(trustedRole)
 			if r.Header.Get(trustedUser) != sharedOwner {
 				t.Fatal("unexpected owner")
@@ -73,10 +135,9 @@ func TestPublisherFixedGrantAndCleanup(t *testing.T) {
 			}
 			b, _ := json.Marshal(result)
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
-		})}
-		g := accessGate{origin: uiOrigin, client: client}
+		})).g
 		w := httptest.NewRecorder()
-		g.workspace(w, publishFixture(examplePublish), accessSession{role: "admin"})
+		g.workspace(w, publishFixture(examplePublish), g.sessions["fixture"])
 		if (w.Code == 200) == fail || !reflect.DeepEqual(roles, []string{"admin", "user"}) || strings.Contains(w.Body.String(), "fixture-only") {
 			t.Fatal(w.Code, roles)
 		}
@@ -90,7 +151,7 @@ func TestRetireRevokesHistoryBeforeDeactivation(t *testing.T) {
 		ctx, cancel := context.WithCancel(r.Context())
 		r = r.WithContext(ctx)
 		revoked, updated := false, false
-		g := accessGate{origin: uiOrigin, client: &http.Client{Transport: localIAM(func(req *http.Request) (*http.Response, error) {
+		g := publisherSetup(t, localIAM(func(req *http.Request) (*http.Response, error) {
 			raw := ""
 			switch req.URL.Path {
 			case "/api/v1/auths/signin":
@@ -114,9 +175,9 @@ func TestRetireRevokesHistoryBeforeDeactivation(t *testing.T) {
 				t.Fatal(req.URL.Path)
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
-		})}}
+		})).g
 		w := httptest.NewRecorder()
-		g.workspace(w, r, accessSession{role: "admin"})
+		g.workspace(w, r, g.sessions["fixture"])
 		cancel()
 		if updated == fail || (w.Code == 200) == fail {
 			t.Fatal(updated, w.Code)

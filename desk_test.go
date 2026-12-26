@@ -45,7 +45,7 @@ func testDesk(t *testing.T) (*accessGate, *bool) {
 		switch r.URL.String() {
 		case accountBase + "/me":
 			if r.Header.Get("Authorization") == "Bearer second" {
-				data = fmt.Sprintf(`{"id":"%s","is_active":true,"permissions":["ai:webui:admin"]}`, otherID)
+				data = fmt.Sprintf(`{"id":"%s","is_active":true,"roles":["admin"]}`, otherID)
 				break
 			}
 			data = fmt.Sprintf(`{"id":"%s","is_active":%t,"permissions":["ai:webui:use"]}`, id, active)

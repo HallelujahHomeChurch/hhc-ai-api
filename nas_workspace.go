@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ const nasPrefix = "/hhc/nas/"
 var nasTab = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
 
 type nasWorkspace struct {
+	ro       *nasRO
 	root     string
 	tr       http.RoundTripper
 	slots    chan struct{}
@@ -42,6 +44,10 @@ type nasEntry struct {
 }
 
 func (g *accessGate) initNAS() error {
+	ro, err := loadNASRO()
+	if err != nil {
+		return err
+	}
 	switch os.Getenv("NAS_FILES_ENABLED") {
 	case "", "false":
 		return nil
@@ -50,8 +56,7 @@ func (g *accessGate) initNAS() error {
 		return ErrUnavailable
 	}
 	root := os.Getenv("NAS_FILES_ROOT")
-	// Account admission already limits bootstrap to administrators.
-	if !nasPath(root) || g.desk == nil {
+	if (ro == nil && !nasPath(root)) || g.desk == nil {
 		return ErrUnavailable
 	}
 	tr, err := newNASFileTransport()
@@ -59,6 +64,7 @@ func (g *accessGate) initNAS() error {
 		return ErrUnavailable
 	}
 	g.nas = newNASWorkspace(root, tr)
+	g.nas.ro = ro
 	return nil
 }
 func newNASWorkspace(root string, tr http.RoundTripper) *nasWorkspace {
@@ -160,7 +166,7 @@ func (g *accessGate) nasActive(k nasKey, v accessSession) func(context.Context) 
 	current := func() bool {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		return g.sessions[k.cookie] == v && time.Now().Before(v.expiry)
+		return g.nas.admits(v) && g.sessions[k.cookie] == v && time.Now().Before(v.expiry)
 	}
 	return func(ctx context.Context) bool {
 		if ctx.Err() != nil || !current() {
@@ -175,7 +181,7 @@ func (g *accessGate) nasActive(k nasKey, v accessSession) func(context.Context) 
 	}
 }
 
-func nasInput(w http.ResponseWriter, r *http.Request, op string) (map[string]string, bool) {
+func (n *nasWorkspace) nasInput(w http.ResponseWriter, r *http.Request, op string) (map[string]string, bool) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
 		return nil, false
@@ -198,6 +204,9 @@ func nasInput(w http.ResponseWriter, r *http.Request, op string) (map[string]str
 	}
 	switch op {
 	case "login":
+		if n.ro != nil {
+			return m, len(m) == 2 && slices.Contains(n.ro.roots, m["root"])
+		}
 		_, otp := m["otp"]
 		return m, (len(m) == 3 || len(m) == 4 && otp) && strings.TrimSpace(m["account"]) != "" && len(m["account"]) <= 256 && m["password"] != "" && len(m["password"]) <= 1024 && len(m["otp"]) <= 32
 	case "check", "logout":
@@ -216,12 +225,12 @@ func (g *accessGate) nasAPI(w http.ResponseWriter, r *http.Request, v accessSess
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	cookies := r.CookiesNamed(sid)
 	binding := r.Header.Values("X-Document-Session")
-	if n == nil || g.desk == nil || (v.role != "user" && v.role != "admin") || len(cookies) != 1 || r.Method != "POST" || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != g.origin || len(r.Header.Values("Content-Encoding")) != 0 || len(binding) != 1 || binding[0] != tabID(r) {
+	if !n.admits(v) || g.desk == nil || (v.role != "user" && v.role != "admin") || len(cookies) != 1 || r.Method != "POST" || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != g.origin || len(r.Header.Values("Content-Encoding")) != 0 || len(binding) != 1 || binding[0] != tabID(r) {
 		denyUI(w)
 		return
 	}
 	op := strings.TrimPrefix(r.URL.Path, nasPrefix)
-	m, ok := nasInput(w, r, op)
+	m, ok := n.nasInput(w, r, op)
 	if !ok {
 		w.WriteHeader(400)
 		return
@@ -294,7 +303,16 @@ func (g *accessGate) nasAPI(w http.ResponseWriter, r *http.Request, v accessSess
 	owner := v.user + "|" + binding[0] + "|" + k.tab
 	switch op {
 	case "login":
-		s, err = loginNAS(ctx, n.tr, n.root, owner, m["account"], m["password"], m["otp"], expiry, g.nasActive(k, v))
+		root, account, password := n.root, m["account"], m["password"]
+		if n.ro != nil {
+			root, account = m["root"], "svc-hhc-ai-ro"
+			password, err = n.ro.password()
+			if err != nil {
+				w.WriteHeader(503)
+				return
+			}
+		}
+		s, err = openNAS(ctx, n.tr, root, owner, account, password, m["otp"], expiry, g.nasActive(k, v), n.ro != nil)
 		if err != nil {
 			w.WriteHeader(401)
 			return

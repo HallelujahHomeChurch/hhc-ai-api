@@ -58,7 +58,7 @@ func publishRequest(r *http.Request) (publication, bool) {
 
 // Only the service-owned publisher can set a fixed read grant. The native
 // account is never exposed to a browser. Edits run as the unprivileged owner.
-func (g *accessGate) publishSkill(w http.ResponseWriter, r *http.Request) {
+func (g *accessGate) publishSkill(w http.ResponseWriter, r *http.Request, v accessSession) {
 	p, ok := publishRequest(r)
 	if !ok {
 		http.Error(w, "invalid skill", 400)
@@ -89,6 +89,19 @@ func (g *accessGate) publishSkill(w http.ResponseWriter, r *http.Request) {
 	data["id"] = p.ID
 	b, _ := json.Marshal(data)
 	ctx := r.Context()
+	// Reading the request and waiting for the publisher lock can outlive
+	// the administrator's session. Check again before acting as the owner.
+	currentAdmin := func() bool {
+		if ctx.Err() != nil || v.role != "admin" || g.session(r, false) != v || !g.currentRole(ctx, v) {
+			return false
+		}
+		user, role := g.profile(ctx, v.access)
+		return user == v.user && role == "admin" && ctx.Err() == nil && g.session(r, false) == v
+	}
+	if !currentAdmin() {
+		denyUI(w)
+		return
+	}
 	token := g.syncRole(ctx, sharedOwner, role)
 	var saved struct {
 		ID      string
@@ -114,6 +127,12 @@ func (g *accessGate) publishSkill(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "check current version", 409)
 			return
 		}
+	}
+	// Recheck after owner sign-in or version lookup. A denied publication
+	// must still demote the owner before returning.
+	denied := token != "" && !currentAdmin()
+	if denied {
+		token = ""
 	}
 	// Revoke first. Inactive records alone still expose native version history.
 	// Finish the bounded cleanup even if the browser closes after confirmation.
@@ -152,6 +171,10 @@ func (g *accessGate) publishSkill(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "publisher unavailable", 503)
 			return
 		}
+	}
+	if denied {
+		denyUI(w)
+		return
 	}
 	granted := len(saved.Grants) == 1 && saved.Grants[0].Principal == "*" && saved.Grants[0].Type == "user" && saved.Grants[0].Permission == "read"
 	if p.Action == "retire" {

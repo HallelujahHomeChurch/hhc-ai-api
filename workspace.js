@@ -33,7 +33,7 @@ dialog::backdrop{background:rgba(16,30,35,.53)}
 header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 #preview{white-space:pre-wrap;overflow-wrap:anywhere}
 #launcher,#actions{position:fixed;z-index:10000;right:12px;top:35%;color:#204e4a;background:white;border:1px solid #becdc8;border-radius:16px;box-shadow:0 2px 9px #0001;font:14px system-ui}
-#actions{padding:6px;right:70px;display:grid;gap:6px}
+#actions{padding:6px;right:70px;display:grid;gap:6px;width:min(220px,80vw);max-height:60dvh;overflow:auto}
 #actions[hidden]{display:none}
 #launcher{writing-mode:vertical-rl;letter-spacing:2px;padding:12px 6px}
 #exit{color:#843d30}
@@ -46,6 +46,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 </style>
 <button id="launcher" aria-expanded="false" aria-controls="actions">同工工具</button>
 <nav id="actions" hidden aria-label="同工工具">
+<small>聊天使用教會共用 OpenAI API，供應商額度用完時改用 Azure 同款模型。</small>
 <button id="library">共用 Skills</button>
 <button id="skills">我的 Skills</button>
 <button id="documents">私人文件</button>

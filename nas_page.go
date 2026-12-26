@@ -2,6 +2,7 @@ package main
 
 import (
 	_ "embed"
+	"html"
 	"io"
 	"net/http"
 	"strings"
@@ -16,7 +17,7 @@ var nasHTML string
 //go:embed nas.js
 var nasJS string
 
-func serveNASPage(w http.ResponseWriter, r *http.Request) {
+func serveNASPage(w http.ResponseWriter, r *http.Request, ro *nasRO) {
 	binding := tabID(r)
 	if len(binding) != 64 {
 		denyUI(w)
@@ -31,5 +32,25 @@ func serveNASPage(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Referrer-Policy", "no-referrer")
-	io.WriteString(w, strings.NewReplacer("@@NONCE@@", nonce, "@@SESSION@@", binding, "@@SCRIPT@@", nasJS).Replace(nasHTML))
+	page := nasHTML
+	if ro != nil {
+		before, rest, ok := strings.Cut(page, "<!-- credentials -->")
+		_, after, end := strings.Cut(rest, "<!-- end credentials -->")
+		if !ok || !end {
+			denyUI(w)
+			return
+		}
+		var options strings.Builder
+		for _, root := range ro.roots {
+			options.WriteString(`<option value="` + html.EscapeString(root) + `">` + html.EscapeString(root[1:]) + `</option>`)
+		}
+		page = before + `<h1>開啟 NAS 文件</h1>
+<p>使用同工身分唯讀存取核准的共用資料夾。無須輸入 NAS 帳密。</p>
+<form id="login" method="post" autocomplete="off" hidden>
+<label>共用資料夾<select id="root" required><option value="">請選擇資料夾</option>` + options.String() + `</select></label>
+<button class="primary" id="enter">開啟資料夾</button>
+` + after
+		page = strings.Replace(page, "登出 NAS", "切換資料夾或結束", 1)
+	}
+	io.WriteString(w, strings.NewReplacer("@@NONCE@@", nonce, "@@SESSION@@", binding, "@@SCRIPT@@", nasJS).Replace(page))
 }

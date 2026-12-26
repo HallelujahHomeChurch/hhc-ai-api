@@ -104,8 +104,8 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 	if r.Method == "GET" {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		switch {
-		case r.URL.Path == "/hhc/nas" && g.nas != nil:
-			serveNASPage(w, r)
+		case r.URL.Path == "/hhc/nas" && g.nas.admits(v):
+			serveNASPage(w, r, g.nas.ro)
 		case r.URL.Path == "/hhc/session.js":
 			w.Write(sessionJS)
 		case r.URL.Path == "/hhc/workspace.js":
@@ -123,7 +123,7 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 	}
 	switch {
 	case r.URL.Path == "/hhc/skills/publish" && v.role == "admin":
-		g.publishSkill(w, r)
+		g.publishSkill(w, r, v)
 	case r.URL.Path == "/hhc/check":
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, "{}")

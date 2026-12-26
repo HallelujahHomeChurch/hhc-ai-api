@@ -241,7 +241,7 @@ func (j *agentJob) detail(path string) agentRow {
 	return m
 }
 func (j *agentJob) permission(code string) bool {
-	return j.profile.has("permissions", code) || j.profile.has("permissions", "*")
+	return j.profile.has("roles", "admin") || j.profile.has("permissions", code) || j.profile.has("permissions", "*")
 }
 func (j *agentJob) scope(role, unit string) bool {
 	for _, grant := range agentRows(j.grants["orgRoles"]) {
@@ -273,7 +273,7 @@ func (j *agentJob) authorize(scoped bool) bool {
 	req, _ := http.NewRequestWithContext(j.r.Context(), "GET", accountBase+"/me", nil)
 	req.Header.Set("Authorization", "Bearer "+j.v.access)
 	var p agentRow
-	if !j.g.read(req, &p) || p.str("id")+"@staff.invalid" != j.v.user || p["is_active"] != true || p["is_email_verified"] != true || !p.has("permissions", "ai:webui:admin") {
+	if !j.g.read(req, &p) || p.str("id")+"@staff.invalid" != j.v.user || p["is_active"] != true || p["is_email_verified"] != true || !p.has("roles", "admin") {
 		return false
 	}
 	j.profile = p

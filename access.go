@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -112,7 +113,7 @@ func (g *accessGate) identity(ctx context.Context, access string) (string, strin
 		Avatar              string `json:"avatar_url"`
 		Verified            bool   `json:"is_email_verified"`
 		Active              bool   `json:"is_active"`
-		Permissions         []string
+		Roles, Permissions  []string
 	}
 	if !g.read(req, &p) || !p.Active {
 		return "", "", displayProfile{}
@@ -133,18 +134,13 @@ func (g *accessGate) identity(ctx context.Context, access string) (string, strin
 	if display.name == "" {
 		display.name = "HHC 同工"
 	}
-	role := ""
-	for _, v := range p.Permissions {
-		switch v {
-		case "ai:webui:admin":
-			return user, "admin", display
-		case "ai:webui:use":
-			if !g.initial {
-				role = "user"
-			}
-		}
+	if slices.Contains(p.Roles, "admin") {
+		return user, "admin", display
 	}
-	return user, role, display
+	if !g.initial && slices.Contains(p.Permissions, "ai:webui:use") {
+		return user, "user", display
+	}
+	return user, "", display
 }
 func (g *accessGate) callback(w http.ResponseWriter, r *http.Request) bool {
 	v := g.session(r, false)
@@ -384,7 +380,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tab := tabID(r)
 	r.Header.Del("Cookie")
 	r.Header.Set("Authorization", "Bearer "+v.localToken)
-	r = r.WithContext(context.WithValue(r.Context(), workspaceKey{}, workspaceInfo{tab: tab, admin: v.role == "admin", files: g.desk != nil, nas: g.nas != nil}))
+	r = r.WithContext(context.WithValue(r.Context(), workspaceKey{}, workspaceInfo{tab: tab, admin: v.role == "admin", files: g.desk != nil, nas: g.nas.admits(v)}))
 	g.backend.ServeHTTP(w, r)
 }
 func webuiAccess() error {

@@ -18,9 +18,9 @@ main.login{max-width:500px}
 h1{font-size:1.65rem;letter-spacing:.02em}h2{font-size:1.1rem;overflow-wrap:anywhere}
 p,small{color:#506963}small{font-size:.875rem}
 form,article{padding:clamp(1rem,4vw,1.75rem);border-radius:18px;border:1px solid var(--line);background:white;margin-top:1.25rem}
-input,button,a{font:inherit;color:inherit;border-radius:10px;min-height:46px}
-input,button{padding:.6rem .9rem;border:1px solid #b5cbc3;background:#fff;min-width:0}
-input{display:block;width:100%;margin-top:.25rem}
+select,input,button,a{font:inherit;color:inherit;border-radius:10px;min-height:46px}
+select,input,button{padding:.6rem .9rem;border:1px solid #b5cbc3;background:#fff;min-width:0}
+select,input{display:block;width:100%;margin-top:.25rem}
 label{font-weight:600;display:block}label+label{margin-top:1rem}
 button,a{cursor:pointer;font-weight:600}
 a{display:inline-flex;align-items:center;color:var(--accent);text-underline-offset:4px}
@@ -45,14 +45,14 @@ li small{display:block;font-weight:400;margin-top:.2rem}
 <header><nav><strong>NAS 文件<span>同工工具</span></strong><a href="/" id="back">回聊天室</a></nav></header>
 <main class="login" id="reader">
 <section id="welcome">
-<h1>登入 Synology</h1>
+<!-- credentials --><h1>登入 Synology</h1>
 <p>使用自己的 NAS 帳號，只能讀取你有權限的文件。</p>
 <form id="login" method="post" autocomplete="off" hidden>
 <label>NAS 帳號<input id="account" maxlength="256" autocapitalize="none" spellcheck="false" autocomplete="off" required></label>
 <label>密碼<input type="password" id="password" maxlength="1024" autocomplete="off" required></label>
 <label>一次性驗證碼 <small>有啟用才填</small><input id="otp" inputmode="numeric" maxlength="32" autocomplete="off"></label>
 <button class="primary" id="enter">登入 NAS</button>
-<small>本次登入最多 10 分鐘，只在此分頁使用。預覽內容不會送給 AI，也不會加入聊天紀錄。</small>
+<!-- end credentials --><small>本次登入最多 10 分鐘，只在此分頁使用。預覽內容不會送給 AI，也不會加入聊天紀錄。</small>
 </form>
 <noscript>請啟用 JavaScript 後重新開啟。</noscript>
 </section>

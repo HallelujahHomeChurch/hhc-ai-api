@@ -115,6 +115,9 @@ def preview(app, rid, stage, commit, published):
     if inference:
         change_routes(container, stage)
     else:
+        # After NAS enrolment, use the release path that checks the mount,
+        # managed identity and admission mode even when rolling back.
+        require(not p["template"].get("volumes"))
         skill_access(p["template"], stage)
     container["image"] = image(container["name"], new)
     body = {"properties": {"template": p["template"]}}

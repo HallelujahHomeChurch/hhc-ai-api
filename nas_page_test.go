@@ -11,7 +11,7 @@ import (
 
 func TestNASPageBoundary(t *testing.T) {
 	for _, role := range []string{"user", "admin"} {
-		f := setupNAS(t, role)
+		f := serviceFixture(t, role)
 		open := func(path string, code int) *httptest.ResponseRecorder {
 			r := httptest.NewRequest("GET", path, nil)
 			r.Host = strings.TrimPrefix(uiOrigin, "https://")
@@ -49,8 +49,13 @@ func TestNASReaderBrowser(t *testing.T) {
 	if os.Getenv("NAS_TEST_PLAYWRIGHT") == "" {
 		t.Skip("local browser fixture")
 	}
-	for _, role := range []string{"user", "admin"} {
-		f := setupNAS(t, role)
+	for _, role := range []string{"user", "admin", "personal"} {
+		var f *nasFixture
+		if role == "personal" {
+			f = setupNAS(t, "admin")
+		} else {
+			f = serviceFixture(t, role)
+		}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == "POST" && r.Header.Get("Origin") != "http://"+r.Host {
 				denyUI(w)
