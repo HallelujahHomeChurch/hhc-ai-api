@@ -27,7 +27,7 @@ class Usage(unittest.TestCase):
         web_p = web["properties"]
         web_p["managedEnvironmentId"] = u.environment_id(SUB)
         account, chat, _ = web_p["template"]["containers"]
-        account["env"].extend([dict(name="HHC_AI_URL", value="https://hhc-ai-api.internal"),
+        account["env"].extend([dict(name="HHC_AI_URL", value="https://hhc-ai-api.internal.test.region.azurecontainerapps.io"),
                                dict(name="AI_WEBUI_TOKEN", secretRef="chat")])
         del chat["args"]
         chat["env"].extend(dict(name=k, value=v) for k, v in dict(
@@ -35,7 +35,7 @@ class Usage(unittest.TestCase):
             ENABLE_DIRECT_CONNECTIONS="false", ENABLE_OPENAI_API_PASSTHROUGH="false",
             ENABLE_OLLAMA_API="false", ENABLE_TOOL_SERVERS="false",
             ENABLE_WEB_SEARCH="false", ENABLE_PLUGINS="false").items())
-        ingress = dict(web_p["configuration"]["ingress"], targetPort=8080, fqdn="hhc-ai-api.internal")
+        ingress = dict(web_p["configuration"]["ingress"], targetPort=8080, fqdn="hhc-ai-api.internal.test.region.azurecontainerapps.io")
         env = [dict(name=k, value=v) for k, v in dict(AI_ROUTES_JSON="{}",
                AI_OPENAI_MONTHLY_MICROS="10000000", AI_AZURE_MONTHLY_MICROS="5000000").items()]
         env.append(dict(name="AI_WEBUI_TOKEN",secretRef="webui"))
@@ -103,6 +103,14 @@ class Usage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.preview(stage)
         self.assertEqual(before, self.apps)
+
+    def test_short_origin_cannot_start_the_bridge(self):
+        p = self.apps["webui"]["properties"]
+        env = u.files.index(p["template"]["containers"][0]["env"])
+        env["HHC_AI_URL"]["value"] = "https://hhc-ai-api.internal"
+        self.apps["inference"]["properties"]["configuration"]["ingress"]["fqdn"] = "hhc-ai-api.internal"
+        with self.assertRaises(ValueError):
+            self.preview("usage-inference")
 
     def test_reject_drift(self):
         web = self.apps["webui"]["properties"]
