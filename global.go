@@ -231,7 +231,7 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 			denyUI(w)
 			return
 		}
-		if g.desk.post(ctx, g.desk.ai+uiBase+"/chat/completions", req, &res) != nil || len(res.Choices) != 1 || res.Choices[0].Message.Role != "assistant" || res.Choices[0].Message.Content == "" {
+		if g.desk.post(context.WithValue(ctx, usageUserKey{}, v.user), g.desk.ai+uiBase+"/chat/completions", req, &res) != nil || len(res.Choices) != 1 || res.Choices[0].Message.Role != "assistant" || res.Choices[0].Message.Content == "" {
 			fail()
 			return
 		}

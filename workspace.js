@@ -50,6 +50,16 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 #libraryPanel .tools{display:flex;flex-wrap:wrap;margin:1rem 0}
 #libraryPanel [hidden]{display:none}
 #retireSkill{color:#97372a}
+#usageBody{overflow-wrap:anywhere}
+#usagePanel table{width:100%;border-collapse:collapse;font-size:.88rem;font-variant-numeric:tabular-nums}
+#usagePanel caption{text-align:left;font-size:1.03rem;font-weight:650;margin:1.2rem 0 .35rem}
+#usagePanel :is(th,td){text-align:right;padding:.45rem .2rem;border-bottom:1px solid #d8e3df;overflow-wrap:anywhere}
+#usagePanel th:first-child{text-align:left;max-width:12rem}
+#usagePanel .warning{color:#943814}
+.usageBars{display:grid;gap:.65rem;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin:.8rem 0}
+.usageBars section{background:#e8f2ef;border-radius:.65rem;padding:.75rem;font-size:.86rem;overflow-wrap:anywhere}
+.usageBars progress{width:100%;accent-color:#146457}
+@media(max-width:480px){#usagePanel table{font-size:.78rem;table-layout:fixed}#usagePanel th:nth-child(2){width:13%}#usagePanel th:first-child{width:32%}}
 </style>
 <button id="launcher" aria-expanded="false" aria-controls="actions">同工工具</button>
 <nav id="actions" hidden aria-label="同工工具">
@@ -59,6 +69,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <button id="documents">私人文件</button>
 <button id="nasChat" hidden>NAS 搜尋與問答 · /nas</button>
 <button id="nas" hidden>NAS 文件</button>
+<button id="usage" hidden>AI 用量</button>
 <button id="policy" hidden>AI 全域設定</button>
 <button id="agent">後台操作</button><button id="exit">登出 AI</button></nav>
 <dialog aria-label="私人文件"><header><strong>HHC</strong><button id="close">關閉</button></header>
@@ -81,6 +92,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <article id="preview" aria-live="polite"></article>
 <p class="hint">只會將本次指示和所選內容送交 AI。請勿提供未授權資料。文件不會發布到網站。</p>
 </main></dialog>
+<dialog id="usagePanel" aria-labelledby="usageTitle"><header><h1 id="usageTitle">AI 本月用量</h1><button id="usageReload">重新整理</button><button id="usageClose">關閉</button></header><main id="usageBody" aria-live="polite"></main></dialog>
 <dialog id="policyPanel" aria-labelledby="policyTitle">
 <header><h1 id="policyTitle">AI 全域設定</h1><button id="policyClose">關閉</button></header>
 <main><p class="hint">全域規則套用於聊天與文件問答。NAS 規則只附加在 NAS 文件問答。規則可能出現在模型回答中，請勿填入密碼或個資。</p>
@@ -129,7 +141,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   async function post(path, value = {}, kind = "") {
     if (
       expired ||
-      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|policy|check|logout)$/.test(path)
+      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|policy|check|logout)$/.test(path)
     )
       throw Error("不支援的操作");
     const result = await fetch(path, {
@@ -445,6 +457,84 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     };
   } else el("documents").remove();
   if (admin === "true") {
+    const usage = el("usagePanel"), view = el("usageBody");
+    const money = n => "US$" + (n / 1e6).toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:6});
+    function showUsage(data) {
+      view.replaceChildren();
+      const {rows,caps,total,workloads} = data;
+      const label = {translation:"網站翻譯",summary:"網站摘要",assistant:"後台建議",webui:"同工聊天與文件",line:"LINE 對話",embedding:"LINE 向量",recognition:"週報辨識",classification:"週報分類",evaluation:"離線評估"};
+      const provider = {openai:"OpenAI",azure:"Azure OpenAI"};
+      function add(parent,tag,text) {
+        const child=document.createElement(tag);
+        child.textContent=text;
+        parent.append(child);
+        return child;
+      }
+      const sum = (items,k) => items.reduce((s,r)=>s+r[k],0);
+      const spent = items => sum(items,"charged")+sum(items,"held");
+      add(view,"strong",data.month+" · 台北時間");
+      const bars=add(view,"div","");
+      bars.className="usageBars";
+      function meter(title,items,limit) {
+        const block=add(bars,"section","");
+        const used=spent(items);
+        add(block,"b", title);
+        add(block,"div",money(used)+" / "+money(limit));
+        const bar=add(block,"progress","");
+        bar.max=limit;
+        bar.value=used;
+        bar.setAttribute("aria-label",title+" 已使用及預留");
+        if(used>=limit*.8) add(block,"strong",used>=limit?"已達上限":"剩餘不超過 20%").className="warning";
+      }
+      meter("合計",rows,total);
+      for(const p of ["openai","azure"]) meter(provider[p],rows.filter(r=>r.provider===p),caps[p]);
+      add(view,"p","已結算 "+money(sum(rows,"charged"))+"，未結預留 "+money(sum(rows,"held"))+"。這是平台估算，供應商實際餘額請另行核對。");
+      const unresolved=sum(rows.filter(r=>r.state==="unknown"),"attempts");
+      if(unresolved) add(view,"p",unresolved+" 筆計費結果未明，請核帳後再操作。").className="warning";
+      for(const [w,limits] of Object.entries(workloads)) {
+        meter(label[w]||w,rows.filter(r=>r.workload===w),limits.cap);
+        add(view,"small",(label[w]||w)+" 保留額度 · OpenAI "+money(limits.openai||0)+" / Azure "+money(limits.azure||0));
+      }
+      if(!Object.keys(workloads).length) add(view,"small","目前沒有設定用途保留額度。");
+      if(!rows.length) { add(view,"p","本月還沒有使用紀錄。");return; }
+      function breakdown(title,items,key) {
+        if(!items.length) return;
+        const groups=new Map();
+        for(const item of items) {
+          const k=key(item);
+          if(!groups.has(k)) groups.set(k,[]);
+          groups.get(k).push(item);
+        }
+        const table=add(view,"table","");
+        add(table,"caption",title);
+        const thead=add(table,"thead",""), head=add(thead,"tr","");
+        for(const title of ["項目","次數","Tokens","估算含預留"]) add(head,"th",title).scope="col";
+        const body=add(table,"tbody","");
+        for(const [name,rs] of [...groups].sort((a,b)=>spent(b[1])-spent(a[1]))) {
+          const row=add(body,"tr","");
+          add(row,"th",name).scope="row";
+          for(const value of [sum(rs,"attempts"),(sum(rs,"inputTokens")+sum(rs,"outputTokens")).toLocaleString(),money(spent(rs))]) add(row,"td",value);
+        }
+      }
+      breakdown("服務用途",rows,r=>label[r.workload]||r.workload);
+      breakdown("模型與部署",rows,r=>provider[r.provider]+" · "+r.model);
+      breakdown("同工用量",rows.filter(r=>r.workload==="webui"),r=>r.actor||"未歸戶");
+      add(view,"small","次數依供應商呼叫計算，含失敗與額度切換。同工以代碼區分，舊資料無法追溯至個人。");
+    }
+    el("usage").hidden=false;
+    el("usage").onclick=()=>{usage.showModal();el("usageReload").click();};
+    el("usageClose").onclick=()=>usage.close();
+    usage.onclose=()=>view.replaceChildren();
+    el("usageReload").onclick=async()=>{
+      const button=el("usageReload");
+      button.disabled=true;
+      view.textContent="核對本月用量中…";
+      try {
+        const data=await post("/hhc/usage");
+        if(usage.open && !expired) showUsage(data);
+      } catch { view.textContent="無法載入用量，請稍後重新整理。"; }
+      finally {button.disabled=false;}
+    };
     const panel = el("policyPanel"), form = el("policyForm"), text = el("policyText");
     const note = msg => { el("policyMsg").textContent = msg; };
     const initial = () => {

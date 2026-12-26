@@ -8,10 +8,10 @@ on:
         required: true
       stage:
         type: choice
-        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-scope, nas-ro-scope-rollback]
+        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-scope, nas-ro-scope-rollback, usage-migrate, usage-inference, usage-webui, usage-webui-rollback, usage-inference-rollback]
         required: true
       migration_execution:
-        description: Exact verified execution name from the migration stage, required for inference
+        description: Exact verified execution name from the migration stage, required for inference and usage-inference
         type: string
         required: false
       reviewed:
@@ -61,12 +61,12 @@ jobs:
           test "$(cat receipt/revision)" = "$GITHUB_SHA"
           python3 infra/check.py receipt/main.json receipt/webui.json
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-')
+        if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-') || inputs.stage == 'usage-inference'
         with:
           go-version-file: go.mod
           cache: false
       - name: Reject invalid tariffs and routes before preview
-        if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-')
+        if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-') || inputs.stage == 'usage-inference'
         env:
           BOOTSTRAP_BUDGET: ${{ inputs.stage == 'inference' && vars.AI_BUDGET_JSON || '' }}
           BOOTSTRAP_TEMPLATE: receipt/main.json
@@ -123,3 +123,22 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           unset GH_TOKEN
           python3 infra/nas_files_release.py
+
+      - name: Review or run one usage migration, inference or WebUI step
+        if: startsWith(inputs.stage, 'usage-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          STAGE: ${{ inputs.stage }}
+          REVIEWED: ${{ inputs.reviewed }}
+          MIGRATION_EXECUTION: ${{ inputs.migration_execution }}
+          PINS: ${{ vars.AI_VERSION_PINS }}
+          ROUTES: ${{ vars.AI_ROUTES_JSON }}
+          NAS_GUIDE: ${{ secrets.AI_NAS_RO_GUIDE }}
+          NAS_RO_BINDING: ${{ secrets.AI_NAS_RO_BINDING }}
+          NAS_BINDING: ${{ secrets.AI_NAS_FILES_BINDING }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          unset GH_TOKEN
+          python3 -B infra/usage_release.py

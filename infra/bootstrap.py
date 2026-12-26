@@ -170,6 +170,11 @@ def verify_migration(sub, job, runs, execution, digest, version):
     require(len(runs) == 1 and runs[0]["name"] == execution)
     run = runs[0]["properties"]
     require(run["status"] == "Succeeded" and run.get("endTime"))
+    verify_migration_job(sub, job, digest, version)
+    verify_migration_container(run["template"], digest, execution=True)
+
+
+def verify_migration_job(sub, job, digest, version):
     role = f"/subscriptions/{sub}/resourceGroups/{GROUP}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/hhc-ai-api-migrate"
     identity = job["identity"]
     require(
@@ -185,23 +190,25 @@ def verify_migration(sub, job, runs, execution, digest, version):
         == "https://alive-vault.vault.azure.net/secrets/hhc-ai-api-migrate-database-url/"
         + version
     )
-    for props in (job["properties"], run):
-        template = props["template"]
-        require(not template.get("initContainers"))
-        (container,) = template["containers"]
-        require(container["name"] == "migrate" and not container.get("command"))
-        require(container["image"] == "alive.azurecr.io/hhc-ai-api@sha256:" + digest)
-        require(container["args"] == ["migrate"])
-        # Only executions may include the managed environment's telemetry block.
-        entries = container["env"]
-        expected = [{"name": "AI_DATABASE_URL", "secretRef": "database"}]
-        if props is run and len(entries) > 1:
-            expected.extend({"name": k, "value": v} for k, v in telemetry().items())
-        actual = [{k: v for k, v in item.items() if v is not None} for item in entries]
-        require(
-            sorted(actual, key=lambda e: e["name"])
-            == sorted(expected, key=lambda e: e["name"])
-        )
+    verify_migration_container(job["properties"]["template"], digest)
+
+
+def verify_migration_container(template, digest, execution=False):
+    require(not template.get("initContainers"))
+    (container,) = template["containers"]
+    require(container["name"] == "migrate" and not container.get("command"))
+    require(container["image"] == "alive.azurecr.io/hhc-ai-api@sha256:" + digest)
+    require(container["args"] == ["migrate"])
+    # Only executions may include the managed environment's telemetry block.
+    entries = container["env"]
+    expected = [{"name": "AI_DATABASE_URL", "secretRef": "database"}]
+    if execution and len(entries) > 1:
+        expected.extend({"name": k, "value": v} for k, v in telemetry().items())
+    actual = [{k: v for k, v in item.items() if v is not None} for item in entries]
+    require(
+        sorted(actual, key=lambda e: e["name"])
+        == sorted(expected, key=lambda e: e["name"])
+    )
 
 
 def main():
