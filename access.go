@@ -35,6 +35,7 @@ type accessSession struct {
 	state, verifier, access, user, role, localToken string
 }
 type accessGate struct {
+	worker         *workerQueue
 	policy         policyLogin
 	policySource   func(context.Context) (string, error)
 	seedMu         sync.Mutex
@@ -248,6 +249,10 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		denyUI(w)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, workerPath) {
+		g.workerDevice(w, r)
+		return
+	}
 	origin := r.Header.Get("Origin")
 	if (origin != "" && origin != g.origin) || (r.Method != "GET" && r.Method != "HEAD" && origin != g.origin) {
 		denyUI(w)
@@ -435,6 +440,9 @@ func webuiAccess() error {
 		}
 		go store.cleanup(context.Background())
 		g.desk = &desk{store: store, master: master, slots: make(chan struct{}, 2), client: &http.Client{Transport: tr, Timeout: 50 * time.Second, CheckRedirect: g.client.CheckRedirect}, ai: ai, token: token}
+	}
+	if err := g.initWorker(); err != nil {
+		return err
 	}
 	if err := g.initNAS(); err != nil {
 		return err

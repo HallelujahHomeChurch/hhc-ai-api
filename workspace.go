@@ -124,6 +124,8 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 	switch {
 	case r.URL.Path == "/hhc/usage" && v.role == "admin":
 		g.usagePanel(w, r, v)
+	case r.URL.Path == "/hhc/split" && v.role == "admin":
+		g.splitPanel(w, r, v)
 	case r.URL.Path == "/hhc/policy" && v.role == "admin":
 		g.globalSettings(w, r, v)
 	case r.URL.Path == "/hhc/skills/publish" && v.role == "admin":
