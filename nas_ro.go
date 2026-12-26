@@ -11,10 +11,38 @@ import (
 )
 
 // Pin the reviewed share inventory without publishing folder names.
-const nasROInventory = "37a3a68de252016ef79416988389b78926033c80c96d3a6c50eee9b04f1e609c"
+const nasROInventory = "e754b8042d06f3d73f9a50a87f5e8799a6d1e4113c8a1ee9de0f53771cc3e6de"
 const nasROPassword = "/run/secrets/nas-ro/password"
 
+const guideDigest = "293533df5e302762e8ebb7e4c54782124402fcb3e407142205ae829a0239e5c0"
+
+// Only reviewed topics and root positions reach the reader. No child directory names.
+type nasGuide struct {
+	GlobalRules string
+	NASRules    string
+	Hints       map[string][]int
+}
+
+func parseGuide(raw, digest string) (nasGuide, error) {
+	var guide nasGuide
+	if len(raw) > 32000 || fmt.Sprintf("%x", sha256.Sum256([]byte(raw))) != digest || json.Unmarshal([]byte(raw), &guide) != nil || !validPolicy(guide.GlobalRules) || !validPolicy(guide.NASRules) || len(guide.Hints) == 0 {
+		return nasGuide{}, ErrUnavailable
+	}
+	for topic, ids := range guide.Hints {
+		if strings.TrimSpace(topic) == "" || len(ids) == 0 {
+			return nasGuide{}, ErrUnavailable
+		}
+		for i, id := range ids {
+			if id < 0 || id >= 12 || slices.Contains(ids[:i], id) {
+				return nasGuide{}, ErrUnavailable
+			}
+		}
+	}
+	return guide, nil
+}
+
 type nasRO struct {
+	guide    nasGuide
 	roots    []string
 	password func() (string, error)
 }
@@ -25,7 +53,7 @@ func loadNASRO() (*nasRO, error) {
 	}
 	flag, roots := os.Getenv("NAS_SERVICE_RO_ENABLED"), os.Getenv("NAS_SERVICE_RO_ROOTS")
 	if flag == "" || flag == "false" {
-		if roots != "" {
+		if roots != "" || os.Getenv("NAS_SERVICE_RO_GUIDE") != "" {
 			return nil, ErrUnavailable
 		}
 		return nil, nil
@@ -37,6 +65,9 @@ func loadNASRO() (*nasRO, error) {
 	if err != nil {
 		return nil, err
 	}
+	if ro.guide, err = parseGuide(os.Getenv("NAS_SERVICE_RO_GUIDE"), guideDigest); err != nil {
+		return nil, err
+	}
 	if _, err = ro.password(); err != nil {
 		return nil, err
 	}
@@ -45,7 +76,7 @@ func loadNASRO() (*nasRO, error) {
 
 func parseNASRO(roots, digest string) (*nasRO, error) {
 	ro := &nasRO{password: readNASROPassword}
-	if json.Unmarshal([]byte(roots), &ro.roots) != nil || len(ro.roots) != 15 {
+	if json.Unmarshal([]byte(roots), &ro.roots) != nil || len(ro.roots) != 12 {
 		return nil, ErrUnavailable
 	}
 	slices.Sort(ro.roots)

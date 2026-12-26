@@ -204,6 +204,8 @@ def main():
     raw = env.pop("NAS_RO_BINDING", "")
     x = service.binding(raw) if stage in service.RO_STAGES else None
     require(not raw or x is not None)
+    if stage in (service.ACCOUNT, service.ACCOUNT_ROLLBACK):
+        x["guide"] = env.pop("NAS_GUIDE", "")
     require(az("account", "show")["id"] == sub)
     require(Path("receipt/revision").read_text().strip() == sha)
     published = images(Path("receipt/images").read_text().splitlines())["api"]

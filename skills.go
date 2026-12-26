@@ -20,7 +20,7 @@ var skillWrite = regexp.MustCompile(`^/id/([a-z0-9_-]{1,128})/(update|toggle|del
 
 func reservedName(name string) bool {
 	name = strings.TrimSpace(name)
-	return name == policyName || strings.HasPrefix(name, "共用 ·") || strings.HasPrefix(name, "已下架 ·")
+	return name == policyName || name == nasPolicyName || strings.HasPrefix(name, "共用 ·") || strings.HasPrefix(name, "已下架 ·")
 }
 
 func skillPage(path string) bool {
@@ -135,7 +135,7 @@ func selectedSkills(v any) ([]string, bool) {
 	var result []string
 	for _, value := range ids {
 		id, _ := value.(string)
-		if !skillSlug.MatchString(id) || id == policyID || seen[id] {
+		if !skillSlug.MatchString(id) || id == policyID || id == nasPolicyID || seen[id] {
 			return nil, false
 		}
 		seen[id] = true
@@ -158,7 +158,7 @@ func validMentions(ids []string, messages []any, user any) bool {
 		for _, match := range skillMention.FindAllStringSubmatch(text, -1) {
 			id := match[1] + match[2]
 			seen[id] = true
-			if !skillSlug.MatchString(id) || id == policyID || len(seen) > 8 {
+			if !skillSlug.MatchString(id) || id == policyID || id == nasPolicyID || len(seen) > 8 {
 				return false
 			}
 		}

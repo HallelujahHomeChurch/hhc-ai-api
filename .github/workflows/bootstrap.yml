@@ -8,7 +8,7 @@ on:
         required: true
       stage:
         type: choice
-        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-account, nas-ro-account-rollback]
+        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-scope, nas-ro-scope-rollback]
         required: true
       migration_execution:
         description: Exact verified execution name from the migration stage, required for inference
@@ -112,6 +112,7 @@ jobs:
           startsWith(inputs.stage, 'webui-global') || startsWith(inputs.stage, 'webui-staff')
         env:
           GH_TOKEN: ${{ github.token }}
+          NAS_GUIDE: ${{ startsWith(inputs.stage, 'nas-ro-scope') && secrets.AI_NAS_RO_GUIDE || '' }}
           NAS_RO_BINDING: ${{ startsWith(inputs.stage, 'nas-ro') && secrets.AI_NAS_RO_BINDING || '' }}
           NAS_BINDING: ${{ secrets.AI_NAS_FILES_BINDING }}
           STAGE: ${{ inputs.stage }}

@@ -83,13 +83,14 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 </main></dialog>
 <dialog id="policyPanel" aria-labelledby="policyTitle">
 <header><h1 id="policyTitle">AI 全域設定</h1><button id="policyClose">關閉</button></header>
-<main><p class="hint">發布後，所有同工的下一次聊天、私人文件及 NAS 問答都會套用。規則可能出現在模型回答中，請勿填入密碼或個資。</p>
+<main><p class="hint">全域規則套用於聊天與文件問答。NAS 規則只附加在 NAS 文件問答。規則可能出現在模型回答中，請勿填入密碼或個資。</p>
 <fieldset id="policyForm">
+<label>套用範圍<select id="policyScope"><option value="global">全域 AGENTS.md</option><option value="nas">NAS AGENTS.md</option></select></label>
 <label>AGENTS.md<textarea id="policyText" rows="10" maxlength="12000" spellcheck="false"></textarea></label>
 <small id="policySize"></small>
 <details id="policyPreview"><summary>測試草稿</summary>
 <label>測試問題<textarea id="policyQuestion" rows="2" maxlength="1000" placeholder="例如，請根據以下資料撰寫活動公告"></textarea></label>
-<small>僅傳送草稿及問題給 Luna，使用教會 OpenAI 額度，必要時轉 Azure。</small>
+<small>NAS 測試會帶入現行全域規則。草稿及測試問題送給 Luna，使用教會 OpenAI 額度，必要時轉 Azure。</small>
 <button id="policyTest">測試一次</button><pre id="policyResult" hidden></pre>
 </details>
 <details><summary>版本紀錄與回復</summary>
@@ -450,7 +451,17 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       el("policyResult").hidden = true;
       el("policyResult").textContent = "";
     };
-    let version, published;
+    let version, published, scope = "global";
+    const picker = el("policyScope");
+    const policyRequest = data => post("/hhc/policy", { ...data, scope });
+    picker.onchange = () => {
+      if (form.disabled || !discard()) { picker.value = scope; return; }
+      scope = picker.value;
+      version = published = text.value = el("policyQuestion").value = "";
+      el("policyHistory").replaceChildren();
+      changed();
+      runPolicy(loadPolicy);
+    };
     function changed() {
       const size = new TextEncoder().encode(text.value).length;
       el("policySize").textContent = size + " / 12000 位元組";
@@ -468,7 +479,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       } finally { form.disabled = false; }
     }
     async function loadPolicy() {
-      const current = await post("/hhc/policy", {action:"load"});
+      const current = await policyRequest({action:"load"});
       const history = el("policyHistory");
       history.replaceChildren();
       for (const item of current.history || []) {
@@ -484,6 +495,8 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     }
     el("policy").hidden = false;
     el("policy").onclick = () => {
+      picker.value = scope = "global";
+      picker.closest("label").hidden = !reader;
       panel.showModal();
       runPolicy(loadPolicy);
     };
@@ -493,6 +506,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       text.value = el("policyQuestion").value = "";
       el("policyHistory").replaceChildren();
       version = published = "";
+      changed();
       initial();
     };
     text.oninput = changed;
@@ -504,7 +518,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       if (!window.confirm("將草稿和問題送交教會共用 AI 測試一次？不會發布。")) return;
       runPolicy(async () => {
         initial();
-        const result = await post("/hhc/policy",{action:"test",text:text.value,question,confirm:true});
+        const result = await policyRequest({action:"test",text:text.value,question,confirm:true});
         el("policyResult").textContent = result.answer;
         el("policyResult").hidden = false;
         note("測試完成，草稿尚未發布。");
@@ -512,16 +526,16 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     };
     el("policyRestore").onclick = () => {
       if (discard()) runPolicy(async () => {
-        const prev = await post("/hhc/policy",{action:"history",version:el("policyHistory").value});
+        const prev = await policyRequest({action:"history",version:el("policyHistory").value});
         text.value = prev.text;
         changed();
         note("已載入歷史版本，請核對草稿後再發布。");
       });
     };
     el("policyPublish").onclick = () => {
-      if (!window.confirm("發布目前 AGENTS.md，套用至所有同工的新請求？")) return;
+      if (!window.confirm("發布目前「" + (scope === "nas" ? "NAS" : "全域") + "」規則，套用至所有同工的新請求？")) return;
       runPolicy(async () => {
-        await post("/hhc/policy",{action:"publish",text:text.value,version,confirm:true});
+        await policyRequest({action:"publish",text:text.value,version,confirm:true});
         await loadPolicy();
         note("已發布並核對版本 " + version.slice(0,8));
       });

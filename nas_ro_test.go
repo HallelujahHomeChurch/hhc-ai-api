@@ -4,17 +4,19 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNASROConfig(t *testing.T) {
 	var roots []string
-	for i := 0; i < 15; i++ {
+	for i := 0; i < 12; i++ {
 		roots = append(roots, fmt.Sprintf("/docs-%02d", i))
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(roots, "\n"))))
@@ -22,7 +24,7 @@ func TestNASROConfig(t *testing.T) {
 	if _, err := parseNASRO(string(data), digest); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"null", string(data) + "[]", strings.Replace(string(data), "/docs-01", "/other", 1)} {
+	for _, bad := range []string{"null", strings.TrimSuffix(string(data), "]") + `,"/old-a","/old-b","/old-c"]`, string(data) + "[]", strings.Replace(string(data), "/docs-01", "/other", 1)} {
 		if _, err := parseNASRO(bad, digest); err == nil {
 			t.Fatal("root list accepted")
 		}
@@ -76,7 +78,17 @@ func TestNASROPath(t *testing.T) {
 func serviceFixture(t *testing.T, role string) *nasFixture {
 	f := setupNAS(t, role)
 	f.g.nas.root = ""
-	f.g.nas.ro = &nasRO{roots: []string{"/docs"}, password: func() (string, error) { return "test&+", nil }}
+	f.g.policy.owner = "fixture"
+	f.g.policy.token = "test-login"
+	f.g.policy.until = time.Now().Add(time.Hour)
+	prior := f.g.client.Transport
+	f.g.client.Transport = localIAM(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get(trustedUser) == policyOwner && r.URL.Path == skillsPath+"/id/"+nasPolicyID && r.Method == "GET" {
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return prior.RoundTrip(r)
+	})
+	f.g.nas.ro = &nasRO{guide: nasGuide{NASRules: "reader-only", Hints: map[string][]int{"週報": {0}}}, roots: []string{"/docs"}, password: func() (string, error) { return "test&+", nil }}
 	f.provider.service = true
 	return f
 }
@@ -135,5 +147,21 @@ func TestNASRORequiresVerifiedMetadataBeforeDisclosure(t *testing.T) {
 		f.provider.check("login,start,list,clean,getinfo")
 		f.send(f.request("logout", ""), 200)
 		f.loggedOut()
+	}
+}
+
+func TestGuideIntegrity(t *testing.T) {
+	valid := `{"globalRules":"global","nasRules":"reader","hints":{"weekly":[2,1]}}`
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	if _, e := parseGuide(valid, digest(valid)); e != nil {
+		t.Fatal(e)
+	}
+	for _, bad := range []string{"{}", strings.Replace(valid, "2,1", "1,1", 1), strings.Replace(valid, "2,1", "12,1", 1), strings.Replace(valid, "reader", "", 1)} {
+		if _, e := parseGuide(bad, digest(bad)); e == nil {
+			t.Fatal("invalid guide")
+		}
+	}
+	if _, e := parseGuide(valid, digest("stale")); e == nil {
+		t.Fatal("unpinned guide")
 	}
 }

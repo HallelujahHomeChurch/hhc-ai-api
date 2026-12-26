@@ -20,7 +20,7 @@ func TestChatPolicyBoundary(t *testing.T) {
 		if !chatWithPolicy(r, "published") || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Messages) != 3 || body.Messages[0] != (turn{"system", "published"}) || body.Messages[1].Role != "user" {
 			t.Fatal(tier.ID)
 		}
-		for _, bad := range []*http.Request{req("personal", "system"), req("<$"+policyID+">", "user"), req("/NAS private", "user"), req("幫我找一下 NAS 文件", "user")} {
+		for _, bad := range []*http.Request{req("personal", "system"), req("<$"+nasPolicyID+">", "user"), req("<$"+policyID+">", "user"), req("/NAS private", "user"), req("幫我找一下 NAS 文件", "user")} {
 			if nativeChat(bad) {
 				t.Fatal("untrusted command")
 			}
@@ -35,9 +35,11 @@ func TestGlobalRules(t *testing.T) {
 	a := agentSetup(t, "ai:webui:use")
 	g := a.g
 	g.policySource = g.publishedText
+	g.nas = &nasWorkspace{ro: &nasRO{guide: nasGuide{GlobalRules: "main-rule", NASRules: "nas-rule"}}}
 	g.sessions["fixture"] = g.sessions["one"]
 	identity := g.client.Transport
 	writes := 0
+	var nasSaved policyRecord
 	record := policyRecord{ID: policyID, Name: policyName, Owner: "internal", Active: new(bool), Grants: []json.RawMessage{}}
 	revoke := false
 	g.client.Transport = localIAM(func(r *http.Request) (*http.Response, error) {
@@ -51,6 +53,15 @@ func TestGlobalRules(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/auths/signin", "/api/v1/auths/":
 			data = fmt.Sprintf(`{"id":"internal","email":%q,"role":"user","token":"fixture"}`, policyOwner)
+		case skillsPath + "/id/" + nasPolicyID:
+			if nasSaved.Text == "" {
+				status = 404
+			} else {
+				b, _ := json.Marshal(nasSaved)
+				data = string(b)
+			}
+		case skillsPath + "/id/" + nasPolicyID + "/history":
+			data = "[]"
 		case skillsPath + policyPath:
 			if revoke {
 				a.role = "user"
@@ -66,7 +77,20 @@ func TestGlobalRules(t *testing.T) {
 				Expected          string `json:"expected_version_id"`
 				Files, Operations []struct{ Op, Path, Content string }
 			}
-			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Expected != record.Version || body.ID != policyID || body.Active == nil || *body.Active || len(body.Grants) != 0 {
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Active == nil || *body.Active || len(body.Grants) != 0 {
+				t.Fatal("unsafe record")
+			}
+			if body.ID == nasPolicyID {
+				if body.Name != nasPolicyName || len(body.Files) != 1 || body.Files[0].Content != "reader only" || r.URL.Path != skillsPath+"/create" {
+					t.Fatal("NAS record isolation")
+				}
+				nasSaved = body.policyRecord
+				nasSaved.Version, nasSaved.Text, nasSaved.Owner = "nas-v1", body.Files[0].Content, "internal"
+				b, _ := json.Marshal(nasSaved)
+				data = string(b)
+				break
+			}
+			if body.Expected != record.Version || body.ID != policyID {
 				t.Fatal("unsafe publish")
 			}
 			files := append(body.Files, body.Operations...)
@@ -100,7 +124,12 @@ func TestGlobalRules(t *testing.T) {
 	}
 	const load = `{"action":"load"}`
 	const publish = `{"action":"publish","text":"first","confirm":true,"version":"initial"}`
-	if !strings.Contains(call(load, 200), "initial") {
+	call(`{"action":"load","scope":"other"}`, 400)
+	call(`{"action":"load","scope":null}`, 400)
+	if !strings.Contains(call(`{"action":"load","scope":"nas"}`, 200), "nas-rule") {
+		t.Fatal("incorrect NAS rules")
+	}
+	if !strings.Contains(call(load, 200), "main-rule") {
 		t.Fatal("no initial policy")
 	}
 	call(strings.Replace(publish, "true", "false", 1), 400)
@@ -116,6 +145,10 @@ func TestGlobalRules(t *testing.T) {
 	}
 	if p, e := g.globalText(t.Context()); e != nil || p != "second" {
 		t.Fatal("stale policy")
+	}
+	call(`{"action":"publish","scope":"nas","text":"reader only","version":"initial","confirm":true}`, 200)
+	if !strings.Contains(call(`{"action":"load","scope":"nas"}`, 200), "reader only") || !strings.Contains(call(load, 200), "second") {
+		t.Fatal("policies crossed")
 	}
 	*record.Active = true
 	call(load, 503)
@@ -134,6 +167,7 @@ func TestGlobalRules(t *testing.T) {
 	staff.role = "user"
 	g.sessions["fixture"] = staff
 	call(load, 403)
+	call(`{"action":"load","scope":"nas"}`, 403)
 	call(publish, 403)
 	if writes != 2 {
 		t.Fatal("unauthorized publish")

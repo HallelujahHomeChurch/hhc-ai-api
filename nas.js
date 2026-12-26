@@ -12,6 +12,31 @@ function initNASReader(scope, binding, panel, signal) {
   }
 
   const root = $("root");
+  const topic = $("topic"), suggestions = $("suggestions");
+  if (root) {
+    const hints = JSON.parse(suggestions.dataset.hints) || {};
+    const options = Array.from(root.options).slice(1);
+    topic.oninput = () => {
+      suggestions.replaceChildren();
+      root.value = "";
+      $("query").value = topic.value.trim();
+      const key = topic.value.normalize("NFKC").toLowerCase().replaceAll("周報","週報").trim();
+      if (!key) return;
+      const ids = new Set();
+      for (const [i,opt] of options.entries())
+        if (key.includes(opt.text.toLowerCase())) ids.add(i);
+      for (const term of Object.keys(hints).sort((a,b) => b.length-a.length))
+        if (key.includes(term)) for (const i of hints[term]) ids.add(i);
+      if (!ids.size) suggestions.textContent = "沒有符合的主題，仍可自行選擇資料夾。";
+      for (const i of ids) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = options[i].text;
+        button.onclick = () => { root.value = options[i].value; $("enter").focus(); };
+        suggestions.append(button);
+      }
+    };
+  }
   let current = null, closed = false, visibility = 0;
   const request = async (s, op, data = {}) => {
     const timeout = new AbortController();
@@ -66,6 +91,7 @@ function initNASReader(scope, binding, panel, signal) {
     clearFiles();
     $("search").reset();
     $("login").reset();
+    suggestions?.replaceChildren();
     $("session").textContent = "";
     $("reader").classList.add("login");
     $("welcome").hidden = false;
@@ -312,9 +338,10 @@ function initNASReader(scope, binding, panel, signal) {
     return query => {
       if (closed || panel.open || signal.aborted) return;
       $("reader").hidden = false;
-      $("query").value = query;
+      topic.value = query;
+      topic.oninput();
       panel.showModal();
-      $("root").focus();
+      (query ? root : topic).focus();
     };
   }
 }

@@ -283,6 +283,12 @@ func (g *accessGate) nasAPI(w http.ResponseWriter, r *http.Request, v accessSess
 			w.WriteHeader(401)
 			return
 		}
+		if n.ro != nil && (!e.session.service || !slices.Contains(n.ro.roots, e.session.root)) {
+			n.remove(k, e)
+			n.mu.Unlock()
+			w.WriteHeader(401)
+			return
+		}
 		if op == "dismiss" {
 			if e.preview.id == m["preview"] {
 				e.preview = nasPreview{}
