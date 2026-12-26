@@ -47,8 +47,8 @@ func tabID(r *http.Request) string {
 
 type workspaceKey struct{}
 type workspaceInfo struct {
-	tab               string
-	admin, files, nas bool
+	tab                       string
+	admin, files, nas, worker bool
 }
 
 // Attach only to the trusted SPA shell. Never inject credentials into
@@ -86,7 +86,7 @@ func attachWorkspace(res *http.Response) error {
 	if err != nil || len(raw) > 2<<20 || !bytes.Contains(raw, []byte("</head>")) {
 		return ErrUnavailable
 	}
-	tag := fmt.Sprintf(`<script src="/hhc/session.js" data-session="%s"></script><script defer src="/hhc/workspace.js" data-session="%s" data-admin="%t" data-files="%t" data-nas="%t"></script></head>`, info.tab, info.tab, info.admin, info.files, info.nas)
+	tag := fmt.Sprintf(`<script src="/hhc/session.js" data-session="%s"></script><script defer src="/hhc/workspace.js" data-session="%s" data-admin="%t" data-files="%t" data-nas="%t" data-worker="%t"></script></head>`, info.tab, info.tab, info.admin, info.files, info.nas, info.worker)
 	raw = bytes.Replace(raw, []byte("</head>"), []byte(tag), 1)
 	res.Body = io.NopCloser(bytes.NewReader(raw))
 	res.ContentLength = int64(len(raw))

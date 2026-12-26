@@ -2,7 +2,7 @@
 // browser storage, provider key or business bearer is exposed by this module.
 (() => {
   "use strict";
-  const { session: tab, admin, files, nas } = document.currentScript.dataset;
+  const { session: tab, admin, files, nas, worker } = document.currentScript.dataset;
   if (!tab || window.top !== window.self) return;
   const session = new AbortController();
   let expired = false,
@@ -50,7 +50,9 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 #libraryPanel .tools{display:flex;flex-wrap:wrap;margin:1rem 0}
 #libraryPanel [hidden]{display:none}
 #retireSkill{color:#97372a}
-#usageBody{overflow-wrap:anywhere}
+#usageBody,#splitPanel{overflow-wrap:anywhere}
+#splitSource{display:block;width:100%;font:inherit;border:1px solid #becfc9;border-radius:10px;margin:.35rem 0 .8rem;padding:.6rem}
+#splitMsg{margin:.7rem 0}
 #usagePanel table{width:100%;border-collapse:collapse;font-size:.88rem;font-variant-numeric:tabular-nums}
 #usagePanel caption{text-align:left;font-size:1.03rem;font-weight:650;margin:1.2rem 0 .35rem}
 #usagePanel :is(th,td){text-align:right;padding:.45rem .2rem;border-bottom:1px solid #d8e3df;overflow-wrap:anywhere}
@@ -69,6 +71,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <button id="documents">私人文件</button>
 <button id="nasChat" hidden>NAS 搜尋與問答 · /nas</button>
 <button id="nas" hidden>NAS 文件</button>
+<button id="split" hidden>主日影音分檔</button>
 <button id="usage" hidden>AI 用量</button>
 <button id="policy" hidden>AI 全域設定</button>
 <button id="agent">後台操作</button><button id="exit">登出 AI</button></nav>
@@ -92,6 +95,14 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <article id="preview" aria-live="polite"></article>
 <p class="hint">只會將本次指示和所選內容送交 AI。請勿提供未授權資料。文件不會發布到網站。</p>
 </main></dialog>
+<dialog id="splitPanel" aria-labelledby="splitTitle">
+<header><h1 id="splitTitle">主日影音分檔</h1><button id="splitClose">關閉</button></header>
+<main><p>由 Laptop-audio 依現場核准的分段匯出 MP3，檔案留在該電腦，不會發布。</p>
+<label>現場提供的素材識別碼<input id="splitSource" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+<div class="tools"><button id="splitPreview">預覽</button><button id="splitConfirm" class="primary" hidden>確認執行分檔</button></div>
+<div role="status" id="splitMsg"></div>
+<div class="tools"><strong>我的工作 · 近 30 天</strong><button id="splitList">重新整理</button></div>
+<div id="splitJobs" aria-live="polite"></div></main></dialog>
 <dialog id="usagePanel" aria-labelledby="usageTitle"><header><h1 id="usageTitle">AI 本月用量</h1><button id="usageReload">重新整理</button><button id="usageClose">關閉</button></header><main id="usageBody" aria-live="polite"></main></dialog>
 <dialog id="policyPanel" aria-labelledby="policyTitle">
 <header><h1 id="policyTitle">AI 全域設定</h1><button id="policyClose">關閉</button></header>
@@ -141,7 +152,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   async function post(path, value = {}, kind = "") {
     if (
       expired ||
-      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|policy|check|logout)$/.test(path)
+      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|policy|check|logout)$/.test(path)
     )
       throw Error("不支援的操作");
     const result = await fetch(path, {
@@ -457,6 +468,57 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     };
   } else el("documents").remove();
   if (admin === "true") {
+    if (worker === "true") {
+      const panel=el("splitPanel"), source=el("splitSource"), msg=el("splitMsg"), jobs=el("splitJobs");
+      const confirm=el("splitConfirm"), preview=el("splitPreview"), reload=el("splitList");
+      const states={queued:"等待領取",claimed:"已領取",running:"分檔中",completed:"已完成",failed:"失敗，請核對現場紀錄",unknown:"結果不明，請先核對現場紀錄",expired:"未領取，已逾時"};
+      let pending;
+      source.oninput=()=>{ pending=null; confirm.hidden=true; msg.textContent=""; };
+      panel.onclose=()=>{ source.value=""; source.oninput(); jobs.replaceChildren(); };
+      el("splitClose").onclick=()=>panel.close();
+      el("split").hidden=false;
+      el("split").onclick=()=>{ panel.showModal(); reload.click(); };
+      reload.onclick=async()=>{
+        reload.disabled=true;
+        try {
+          const rows=await post("/hhc/split",{action:"list"});
+          if (!panel.open) return;
+          jobs.textContent=rows.length?"":"尚無工作";
+          for (const j of rows) {
+            const row=document.createElement("p");
+            row.textContent=new Date(j.created*1000).toLocaleString("zh-TW")+" · "+states[j.state]+
+              (j.count?" · "+j.count+" 軌":"")+" · 素材 "+j.sourceId.slice(0,12)+" · 工作 "+j.jobId;
+            jobs.append(row);
+          }
+        } catch { jobs.textContent="無法讀取紀錄，請重新整理。"; }
+        finally { reload.disabled=false; }
+      };
+      preview.onclick=async()=>{
+        source.oninput();
+        const sourceId=source.value.trim();
+        if (!/^[a-f0-9]{64}$/.test(sourceId)) { msg.textContent="請貼上完整的 64 位素材識別碼。"; return; }
+        preview.disabled=true;
+        try {
+          const result=await post("/hhc/split",{action:"preview",sourceId});
+          if (!panel.open || source.value.trim()!==sourceId) return;
+          pending={action:"confirm",sourceId,ticket:result.ticket,until:result.until};
+          msg.textContent="將送至 Laptop-audio 分檔，請核對素材識別碼並在兩分鐘內確認。"+sourceId;
+          confirm.hidden=false;
+        } catch { msg.textContent="無法預覽，請再試一次。"; }
+        finally { preview.disabled=false; }
+      };
+      confirm.onclick=async()=>{
+        const request=pending;
+        source.oninput();
+        if (!request || Date.now()>=request.until*1000) { msg.textContent="請重新預覽。"; return; }
+        source.disabled=preview.disabled=true;
+        try {
+          const job=await post("/hhc/split",request);
+          msg.textContent="工作編號 "+job.jobId+"。請重新整理查看進度。";
+        } catch { msg.textContent="未確認派工結果，請先重新整理工作紀錄。"; }
+        finally { source.disabled=preview.disabled=false; if (panel.open) reload.click(); }
+      };
+    }
     const usage = el("usagePanel"), view = el("usageBody");
     const money = n => "US$" + (n / 1e6).toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:6});
     function showUsage(data) {

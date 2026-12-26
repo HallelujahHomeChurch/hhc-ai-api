@@ -11,6 +11,7 @@ from bootstrap import az, require
 import nas_files_release as files
 import nas_service_release as nas
 import webui_account as ui
+import worker_release as worker
 
 JOB = "8eeb99f66c66b353118408c8f9d0bd9ec121b553e941522c335e18b89dac5e4b"
 INFERENCE_BASE = "8bf103e72b4f8b97458db7d2848d498e04da230e404cf3a332b01f453a5c03f5"
@@ -23,6 +24,7 @@ STAGES = {
     "usage-webui": ("webui", True, False),
     "usage-webui-rollback": ("webui", True, True),
     "usage-inference-rollback": ("inference", True, False),
+    **{stage: ("webui", True, True) for stage in worker.STATES},
 }
 
 
@@ -61,7 +63,7 @@ def migration(sub, job, runs, target, pin, execution=""):
                                 env=[dict(name="AI_DATABASE_URL", secretRef="database")])]}
 
 
-def verify_app(app, sub, kind, digest, forwarding, bindings):
+def verify_app(app, sub, kind, digest, forwarding, bindings, change=None, after=False):
     require(app["id"].lower() == b.resource_id(sub, kind).lower())
     p = app["properties"]
     require(p["managedEnvironmentId"].lower() == environment_id(sub))
@@ -77,7 +79,8 @@ def verify_app(app, sub, kind, digest, forwarding, bindings):
                 and env["AI_AZURE_MONTHLY_MICROS"]["value"] == "5000000")
         require(json.loads(env["AI_ROUTES_JSON"]["value"]) == json.loads(os.environ["ROUTES"]))
     else:
-        nas.verify(app, sub, digest, *bindings, "restricted")
+        projected = change.project(app, after) if change else app
+        nas.verify(projected, sub, digest, *bindings, "restricted")
         chat = files.index(p["template"]["containers"])["chat"]
         env = files.index(chat["env"])
         require(not chat.get("command") and not chat.get("args"))
@@ -95,14 +98,24 @@ def verify_app(app, sub, kind, digest, forwarding, bindings):
     return rev
 
 
-def preview(apps, sub, stage, sha, target, bindings, proof):
+def source_images(stage, target, change):
+    _, upgraded, forwarding = STAGES[stage]
+    require(bool(change) == (stage in worker.STATES))
+    if change:
+        require((change.source, change.destination) == worker.STATES[stage])
+        require(change.usage not in (INFERENCE_BASE, JOB, ACCOUNT))
+        return change.usage, change.before
+    return target if upgraded else INFERENCE_BASE, target if forwarding else ACCOUNT
+
+
+def preview(apps, sub, stage, sha, target, bindings, proof, change=None):
     kind, upgraded, forwarding = STAGES[stage]
     require(re.fullmatch("[0-9a-f]{40}", sha) and re.fullmatch("[0-9a-f]{64}", target))
     require(target not in (INFERENCE_BASE, JOB, ACCOUNT))
     require(bool(proof) == (kind == "migrate" or stage == "usage-inference"))
-    for name, digest in (("inference", target if upgraded else INFERENCE_BASE),
-                         ("webui", target if forwarding else ACCOUNT)):
-        verify_app(apps[name], sub, name, digest, forwarding, bindings)
+    api, account = source_images(stage, target, change)
+    verify_app(apps["inference"], sub, "inference", api, False, bindings)
+    verify_app(apps["webui"], sub, "webui", account, forwarding, bindings, change)
     inference = apps["inference"]["properties"]["configuration"]
     web = apps["webui"]["properties"]
     account_env = files.index(files.index(web["template"]["containers"])["account"]["env"])
@@ -114,6 +127,10 @@ def preview(apps, sub, stage, sha, target, bindings, proof):
             == files.index(web["configuration"]["secrets"])["chat"]["keyVaultUrl"])
     if kind == "migrate":
         body = proof["body"]
+    elif change:
+        app = deepcopy(apps[kind])
+        body = {"properties": change.delta(app)}
+        verify_app(app, sub, kind, change.after, True, bindings, change, after=True)
     else:
         app = deepcopy(apps[kind])
         t = app["properties"]["template"]
@@ -142,12 +159,15 @@ def preview(apps, sub, stage, sha, target, bindings, proof):
 def main():
     env = os.environ
     stage, sub, sha = env["STAGE"], env["SUBSCRIPTION"], env["GITHUB_SHA"]
-    kind, upgraded, forwarding = STAGES[stage]
+    kind, _, forwarding = STAGES[stage]
     rollback = stage.endswith("-rollback")
     execution = env.get("MIGRATION_EXECUTION", "")
     require(bool(execution) == (stage == "usage-inference"))
     require(az("account", "show")["id"] == sub and Path("receipt/revision").read_text().strip() == sha)
     target = b.images(Path("receipt/images").read_text().splitlines())["api"]
+    raw = env.pop("WORKER_BINDING", "")
+    require(bool(raw) == (stage in worker.STATES))
+    change = worker.Transition(stage, sub, target, raw) if raw else None
     pins = json.loads(env["PINS"])
     b.parameters("migrate", pins, {}, {"api": target})
     base = files.binding(env.pop("NAS_BINDING"))
@@ -161,8 +181,8 @@ def main():
     def read(name, path=""):
         return az("rest", "--method", "get", "--url", url(name, path))
 
-    def active(app, name, digest, enabled, reverting=False):
-        rev = verify_app(app, sub, name, digest, enabled, bindings)
+    def active(app, name, digest, enabled, reverting=False, after=False):
+        rev = verify_app(app, sub, name, digest, enabled, bindings, change, after)
         revision = read(name, "/revisions/" + rev)
         template = app["properties"]["template"]
         if name == "webui":
@@ -179,9 +199,9 @@ def main():
         role = az("identity", "show", "--name", "hhc-ai-api-nas-files", "--resource-group", b.GROUP)
         require(role["id"].lower() == files.identity(sub, "nas-files").lower()
                 and all(role[k] == base[k] for k in ("clientId", "principalId")))
-        active(apps["inference"], "inference", target if upgraded else INFERENCE_BASE, False, rollback)
-        active(apps["webui"], "webui", target if forwarding else ACCOUNT, forwarding,
-               stage == "usage-webui-rollback")
+        api, account = source_images(stage, target, change)
+        active(apps["inference"], "inference", api, False, stage == "usage-inference-rollback")
+        active(apps["webui"], "webui", account, forwarding, rollback and kind == "webui")
         proof = None
         if kind == "migrate" or execution:
             job, runs = read("migrate"), read("migrate", "/executions")
@@ -189,16 +209,19 @@ def main():
             proof = dict(body=body, execution=execution, prior=sorted(r["name"] for r in runs["value"]),
                          job=job["properties"]["configuration"], template=job["properties"]["template"],
                          identity=job["identity"])
-        return (*preview(apps, sub, stage, sha, target, bindings, proof), apps)
+        return (*preview(apps, sub, stage, sha, target, bindings, proof, change), apps)
 
     digest, body, apps = prepare()
     if kind == "migrate":
         print(stage, "one execution override only", JOB, "->", target, flush=True)
     else:
-        old = ACCOUNT if kind == "webui" else INFERENCE_BASE
-        print(stage, apps[kind]["properties"]["latestReadyRevisionName"],
-              target if rollback else old, "->", old if rollback else target, flush=True)
-        if kind == "webui":
+        baseline = ACCOUNT if kind == "webui" else INFERENCE_BASE
+        old, new = (target, baseline) if rollback else (baseline, target)
+        if change:
+            old, new = change.before, change.after
+            print("HHC_WORKER_TOKEN account only", change.source, "->", change.destination, flush=True)
+        print(stage, apps[kind]["properties"]["latestReadyRevisionName"], old, "->", new, flush=True)
+        if kind == "webui" and not change:
             print(FORWARD["name"], "removed" if rollback else "true (loopback only)", flush=True)
     print("Review SHA256", digest, flush=True)
     if not env["REVIEWED"]:
@@ -224,20 +247,27 @@ def main():
 
     previous = apps[kind]
     old_props = previous["properties"]
-    baseline = ACCOUNT if kind == "webui" else INFERENCE_BASE
-    new = baseline if rollback else target
+    delta = body["properties"]
+    expected_config = {**old_props["configuration"], **delta.get("configuration", {})}
+    expected_template = delta.get("template", old_props["template"])
+    cleanup = stage == worker.CLEANUP
 
     def ready():
         current = read(kind)
         p = current["properties"]
-        if (p["latestReadyRevisionName"] == old_props["latestReadyRevisionName"]
+        if ((not cleanup and p["latestReadyRevisionName"] == old_props["latestReadyRevisionName"])
                 or p["latestRevisionName"] != p["latestReadyRevisionName"]
                 or p["provisioningState"] != "Succeeded" or p["runningStatus"] != "Running"):
             return False
         require(files.normalized_identity(current["identity"]) == files.normalized_identity(previous["identity"]))
-        require(files.normalized_config(p["configuration"]) == files.normalized_config(old_props["configuration"]))
-        require(files.normalize(p["template"]) == files.normalize(body["properties"]["template"]))
-        active(current, kind, new, not rollback)
+        actual_config = files.normalized_config(p["configuration"])
+        if cleanup and actual_config == files.normalized_config(old_props["configuration"]):
+            return False
+        require(actual_config == files.normalized_config(expected_config))
+        require(files.normalize(p["template"]) == files.normalize(expected_template))
+        active(current, kind, new, bool(change) or not rollback, after=True)
+        if change:
+            active(read("inference"), "inference", change.usage, False)
         return True
 
     try:
@@ -245,7 +275,7 @@ def main():
         b.wait(ready)
     except Exception:
         ui.serving(read(kind, "/revisions/" + old_props["latestReadyRevisionName"]),
-                   target if rollback else baseline, kind == "inference")
+                   old, kind == "inference")
         print("Previous revision healthy at 100%. Check rollout state before retrying.", flush=True)
         raise
     print("Verified", kind, new)
@@ -255,4 +285,4 @@ if __name__ == "__main__":
     try:
         main()
     except Exception:
-        raise SystemExit("Usage release stopped. Check revision and execution history before retrying.") from None
+        raise SystemExit("Private release stopped. Check revision and execution history before retrying.") from None

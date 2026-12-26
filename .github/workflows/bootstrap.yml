@@ -8,7 +8,7 @@ on:
         required: true
       stage:
         type: choice
-        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-scope, nas-ro-scope-rollback, usage-migrate, usage-inference, usage-webui, usage-webui-rollback, usage-inference-rollback]
+        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-scope, nas-ro-scope-rollback, usage-migrate, usage-inference, usage-webui, usage-webui-rollback, usage-inference-rollback, worker-webui, worker-webui-rollback, worker-webui-cleanup]
         required: true
       migration_execution:
         description: Exact verified execution name from the migration stage, required for inference and usage-inference
@@ -124,9 +124,10 @@ jobs:
           unset GH_TOKEN
           python3 infra/nas_files_release.py
 
-      - name: Review or run one usage migration, inference or WebUI step
-        if: startsWith(inputs.stage, 'usage-')
+      - name: Review or run one usage or worker step
+        if: startsWith(inputs.stage, 'usage-') || startsWith(inputs.stage, 'worker-')
         env:
+          WORKER_BINDING: ${{ startsWith(inputs.stage, 'worker-') && vars.AI_WORKER_BINDING || '' }}
           GH_TOKEN: ${{ github.token }}
           SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           STAGE: ${{ inputs.stage }}
