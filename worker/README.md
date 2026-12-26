@@ -15,7 +15,9 @@
 | `HHC_WORKER_BIN` | 包含受信任的 `ffmpeg.exe` 和 `ffprobe.exe` 的目錄絕對路徑 |
 | `HHC_WORKER_TOKEN` | 僅在正式 `run` 程序啟動時由安全儲存區注入的 43 字元專用 Bearer。勿寫入檔案、命令列、系統全域環境或工作排程參數 |
 
-所有範例均從受保護的 `worker` 安裝目錄操作。原生主機驗收前先在開發環境從儲存庫根目錄執行 `python3 -B -m unittest discover -s worker`。這批測試使用合成替身，沒有遠端要求。原生 Windows 的下列驗收指令只用四秒靜音合成檔及實際受核准腳本，在獨立暫存目錄驗證兩軌 MP3 與重播防護，完成後清理該測試目錄。不需 token、不連派工端，不會註冊排程。
+所有範例均從受保護的 `worker` 安裝目錄操作。原生主機驗收前先在開發環境從儲存庫根目錄執行 `python3 -B -m unittest discover -s worker`。這批測試使用合成替身，沒有遠端要求。
+
+原生 Windows 驗收會在獨立暫存目錄執行兩組合成 Python 程序，模擬心跳失敗與工作機程序遭強制終止。兩次都要確認孫程序釋放檔案鎖，再用四秒靜音合成檔與受核准腳本驗證兩軌 MP3 和重播防護。完成後清理測試目錄。不需 token、不連派工端，不會註冊排程或終止其他程序。
 
 ```powershell
 python -I -B -S -X utf8 native_check.py
@@ -43,7 +45,9 @@ python -I -B -S -X utf8 worker.py prepare "D:\Approved\manifest.json"
 python -I -B -S -X utf8 worker.py run
 ```
 
-每次先補送未確認的最終回報，再領至多一件工作。開始前需收到 204 確認並重新比對輸入，逾期不開始。約每 30 秒回報心跳，若心跳失敗，終止該次分檔程序樹並回報 `unknown`。工作最長四小時，心跳超過 120 秒停止。成功必須通過原生 `export`、`validate` 和輸出檔名集合比對。回報僅含工作號、狀態與檔數。
+每次 `run` 先將自身加入專用的 [Windows Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。若無法加入就停止，不領工作。分檔程序與 FFmpeg 繼承此限制。分檔期間若心跳失敗，工作機程序立即以代碼 70 退出。正常與異常退出都會由 Windows 關閉唯一控制代碼並終止同組的殘留程序。下次啟動時先補報 `unknown`，收到確認後才可領取新工作。
+
+每次最多領一件工作。開始前需收到 204 確認並重新比對輸入，逾期不開始。約每 30 秒回報心跳。工作最長四小時，心跳超過 120 秒停止。成功必須通過原生 `export`、`validate` 和輸出檔名集合比對。回報僅含工作號、狀態與檔數。
 
 - 成果位於私有工作目錄的 `<jobId>\out`。目錄已存在就停止，不覆寫舊檔或自動上傳。失敗或中斷的目錄可能有部分檔案，不可直接交付。
 - `receipts.sqlite` 在執行前記錄工作號及來源識別碼。重啟時未確認的執行狀態改為 `unknown`。同一工作只補送回報，永不重做。斷電或強制結束後應檢查現場有無殘留程序和檔案，先比對伺服器收據再決定後續動作。

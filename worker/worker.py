@@ -18,6 +18,45 @@ TOOL = "split-sunday-video-to-mp3"
 PIPELINE = "fe17841406f73b5b52cfd927f4879c31cb19b2d3400b6a4feb4fd2d090880c36"
 JOB = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 SOURCE = re.compile(r"[0-9a-f]{64}")
+_job_handle = None
+
+
+def contain_process_tree():
+    """Own a non-inheritable kill-on-close Job handle for this one-shot process."""
+    global _job_handle
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class BasicLimits(c.Structure):
+        _fields_ = [("process_time", c.c_int64), ("job_time", c.c_int64),
+                    ("flags", w.DWORD), ("min_ws", c.c_size_t), ("max_ws", c.c_size_t),
+                    ("active", w.DWORD), ("affinity", c.c_size_t),
+                    ("priority", w.DWORD), ("scheduling", w.DWORD)]
+
+    class ExtendedLimits(c.Structure):
+        _fields_ = [("basic", BasicLimits), ("io", c.c_uint64 * 6),
+                    ("memory", c.c_size_t * 4)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [c.c_void_p, w.LPCWSTR]
+    kernel.CreateJobObjectW.restype = w.HANDLE
+    kernel.SetInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
+    kernel.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    limits = ExtendedLimits()
+    limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, no breakaway
+    handle = kernel.CreateJobObjectW(None, None)
+    if not handle:
+        raise c.WinError(c.get_last_error())
+    # JobObjectExtendedLimitInformation = 9, current process pseudo-handle = -1.
+    if not (kernel.SetInformationJobObject(handle, 9, c.byref(limits), c.sizeof(limits))
+            and kernel.AssignProcessToJobObject(handle, w.HANDLE(-1))):
+        error = c.get_last_error()
+        kernel.CloseHandle(handle)
+        raise c.WinError(error)
+    # The OS must close this last handle at process exit, including forced exit.
+    # Child processes inherit membership, never this private handle.
+    _job_handle = handle
 
 
 def require(condition):
@@ -198,15 +237,13 @@ def invoke(script, tools, command, manifest, destination, pulse):
                 except subprocess.TimeoutExpired:
                     pulse()
         except BaseException:
+            if _job_handle is not None:
+                # Stop the entire job immediately, without waiting for another
+                # network call. The committed running receipt becomes unknown
+                # on next startup, before any new work can be claimed.
+                os._exit(70)
             if process.poll() is None:
-                try:
-                    if os.name == "nt":
-                        stop = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
-                        subprocess.run([str(stop), "/T", "/F", "/PID", str(process.pid)], timeout=8,
-                                       env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                finally:
-                    if process.poll() is None:
-                        process.kill()
+                process.kill()  # Uncontained portable test process only.
             raise
     if status != 0:
         raise Rejected()
@@ -317,6 +354,7 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "prepare":
         print(prepare(root, Path(sys.argv[2])))
     elif sys.argv[1:] == ["run"]:
+        contain_process_tree()
         poll(root, lambda data=None: exchange(token, data), split)
     else:
         raise ValueError()

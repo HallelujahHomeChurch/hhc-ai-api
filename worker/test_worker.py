@@ -49,15 +49,34 @@ class Worker(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.local(link)
 
+    def test_no_poll_if_containment_fails(self):
+        with patch("worker.sys", version_info=(3, 13), argv=["worker.py", "run"]), \
+                patch("worker.os", environ={"HHC_WORKER_ROOT": str(self.root)}) as os_api, \
+                patch("worker.local", return_value=self.root), patch("worker.poll") as poll, \
+                patch("worker.contain_process_tree", side_effect=OSError()), self.assertRaises(OSError):
+            os_api.name = "nt"
+            worker.main()
+        poll.assert_not_called()
+
+    @patch("worker.subprocess.Popen")
+    def test_contained_worker_exits_on_lost_heartbeat(self, popen):
+        proc = popen.return_value.__enter__.return_value
+        proc.wait.side_effect = subprocess.TimeoutExpired("synthetic", 2)
+        with patch("worker._job_handle", 123), patch("worker.os._exit", side_effect=SystemExit) as stop, \
+                self.assertRaises(SystemExit):
+            worker.invoke(self.root / "split.py", self.root, "export",
+                          self.root / "input.json", self.root / "out", Mock(side_effect=ConnectionError()))
+        stop.assert_called_once_with(70)
+        proc.kill.assert_not_called()
+
     @patch("worker.subprocess.Popen")
     def test_timeout_aborts_without_secrets(self, popen):
         proc = popen.return_value.__enter__.return_value
         proc.wait.side_effect = subprocess.TimeoutExpired("synthetic", 2)
         proc.poll.return_value = None
-        proc.pid = 123
         pulse = Mock(side_effect=ConnectionError())
         with patch.dict(os.environ, {"HHC_WORKER_TOKEN": "private", "OTHER_SECRET": "test"}), \
-                patch("worker.subprocess.run"), self.assertRaises(ConnectionError):
+                self.assertRaises(ConnectionError):
             worker.invoke(self.root / "split.py", self.root, "export",
                           self.root / "input.json", self.root / "out", pulse)
         proc.kill.assert_called_once()
