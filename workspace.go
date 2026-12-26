@@ -123,7 +123,7 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 	}
 	switch {
 	case r.URL.Path == "/hhc/skills/publish" && v.role == "admin":
-		g.publishSkill(w, r)
+		g.publishSkill(w, r, v)
 	case r.URL.Path == "/hhc/check":
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, "{}")
