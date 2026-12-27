@@ -224,6 +224,7 @@ class Usage(unittest.TestCase):
                 self.worker_plan(u.worker.REFRESH, new="f"*64)
 
     @patch.object(u.worker, "BOUND_IMAGE", "e"*64)
+    @patch.object(u.worker, "HISTORY_IMAGE", "f"*64)
     def test_enforce_preview_and_exact_execution(self):
         base, ro = self.bindings
         env = dict(SUBSCRIPTION=SUB, GITHUB_SHA=SHA, PINS=json.dumps(dict.fromkeys(u.b.PINS, PIN)),
@@ -312,16 +313,19 @@ class Usage(unittest.TestCase):
             invoke()
             upgraded = deepcopy(self.apps["inference"])
             change.side_effect = update_web
-            for stage in (u.worker.DEPLOY, u.worker.REFRESH, u.worker.REVERT, u.worker.ROLLBACK, u.worker.CLEANUP):
+            for stage in (u.worker.DEPLOY, u.worker.REFRESH, u.worker.SESSION, u.worker.UNDO_SESSION, u.worker.REVERT, u.worker.ROLLBACK, u.worker.CLEANUP):
                 prior = change.call_count
-                refresh = stage in (u.worker.REFRESH, u.worker.REVERT)
+                session = stage in (u.worker.SESSION, u.worker.UNDO_SESSION)
+                refresh = session or stage in (u.worker.REFRESH, u.worker.REVERT)
                 if refresh:
-                    receipt = receipt.replace("e"*64, "f"*64)
+                    receipt = receipt.replace("e"*64, "f"*64).replace("9"*64, "f"*64)
+                    if session:
+                        receipt = receipt.replace("f"*64, "9"*64)
                     expected = deepcopy(web["template"])
-                    digest = "f"*64 if stage == u.worker.REFRESH else "e"*64
+                    digest = {u.worker.REFRESH:"f", u.worker.REVERT:"e", u.worker.SESSION:"9", u.worker.UNDO_SESSION:"f"}[stage]*64
                     u.files.index(expected["containers"])["account"]["image"] = u.ui.image("account", digest)
                     chat = u.files.index(expected["containers"])["chat"]
-                    u.files.index(chat["env"])[u.worker.TEMPORARY]["value"] = "false" if stage == u.worker.REFRESH else "true"
+                    u.files.index(chat["env"])[u.worker.TEMPORARY]["value"] = "true" if stage == u.worker.REVERT else "false"
                     config = deepcopy(web["configuration"])
                 else:
                     receipt = receipt.replace("f"*64, "e"*64)

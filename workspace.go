@@ -121,7 +121,7 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		}
 		return
 	}
-	if r.Method != "POST" || r.Header.Get("Origin") != g.origin || r.Header.Get("Content-Encoding") != "" || r.Header.Get("X-Document-Session") != tabID(r) {
+	if r.Method != "POST" || r.Header.Get("Origin") != g.origin || r.Header.Get("Content-Encoding") != "" || len(r.Header.Values("X-Document-Session")) != 1 || tabID(r) == "" || r.Header.Get("X-Document-Session") != tabID(r) {
 		denyUI(w)
 		return
 	}
@@ -138,11 +138,9 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		g.publishSkill(w, r, v)
 	case r.URL.Path == "/hhc/check":
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, "{}")
+		g.checkRenewal(w, r, v)
 	case r.URL.Path == "/hhc/logout":
-		g.session(r, true)
-		http.SetCookie(w, &http.Cookie{Name: sid, Secure: true, HttpOnly: true, Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode})
-		clearBrowserStorage(w)
+		g.logout(w, r)
 		io.WriteString(w, "{}")
 	case v.role == "admin" && strings.HasPrefix(r.URL.Path, "/hhc/agent/"):
 		g.agent(w, r, v)

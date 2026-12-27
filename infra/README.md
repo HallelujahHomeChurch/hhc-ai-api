@@ -8,7 +8,7 @@
 4. 唯一對外入口是 Gateway 的 https://ai.alive.org.tw，核對憑證、DNS、固定路由標頭和內部目的地。入口先驗 HHC Account 才回傳 WebUI 頁面、靜態檔、模型列表或資料。拒絕公網私有路由、偽造身分標頭、WebSocket 升級及未授權輪詢。OAuth 回呼查詢字串不得出現在記錄中。
 5. 核准並註冊 confidential OAuth 用戶端 hhc-webui，token_delivery 為 browser_cookie，唯一回呼 https://ai.alive.org.tw/hhc/callback。Account FE 精確允許此回呼。授權請求只帶 openid profile，完整 Agent 的用戶端 AllowedScopes 使用 [範圍清單](webui-scopes.txt)。入口以 Account 的 /me 確認全域 admin 角色或明授的 ai:webui:use。Account 僅為全域管理員產生供既有下游使用的 ai:webui:admin 相容範圍。該字串、萬用碼和 WebUI 本地角色皆不能單獨授予管理權。驗收同工與管理員的權杖差異。用戶端許可清單不會替任何人授權。
 6. 先用 bootstrap，僅 HHC 全域管理員允許首次登入。入口只透過回環用固定的合成擁有者初始化四款聊天模型，給所有已通過入口的 WebUI 使用者這些模型的讀取權，隨即將擁有者降回 user。沒有任何同工會收到原生 admin 憑證。若初始化或降權失敗，拒絕登入並檢查本機帳號狀態。驗明一般使用者不能修改模型、工具或連線，確認乾淨 DB 與重新啟動後都可選擇模型。再切 staff 以納入 ai:webui:use。業務授權管理仍用既有後台。
-7. 登入採一次性 state、PKCE S256、Secure HttpOnly Cookie，入口只在記憶體持有最長 15 分鐘的存取權杖，重啟後重新登入。不轉送帳號 Cookie。每個資料請求重驗 /me 與本機身分。只允許臨時文字對話，停用原生上傳、連線管理、執行工具、網路搜尋與外部模型。驗收不同帳號切換、Socket.IO 短輪詢、登出、撤權、升降權、權限服務故障及舊分頁。共用設備使用獨立瀏覽器設定檔。
+7. 登入採一次性 state、PKCE S256、Secure HttpOnly Cookie，入口只在記憶體持有最長 15 分鐘的存取權杖，重啟後重新登入。不轉送帳號 Cookie。每個資料請求重驗 /me 與本機身分。初始模式只允許臨時文字對話，個人歷史及續期分別由下列階段啟用。停用原生上傳、連線管理、執行工具、網路搜尋與外部模型。驗收不同帳號切換、Socket.IO 短輪詢、登出、撤權、升降權、權限服務故障及舊分頁。共用設備使用獨立瀏覽器設定檔。
 8. 驗收失敗時關閉 Gateway 入口並撤銷工作階段，保留資料庫，依上版流程回復最後驗收過的映像和設定。舊副本和工作排空後才撤回既有 LINE 與 CMS 的舊授權。
 
 ## 同工私人文件
@@ -121,3 +121,9 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 `worker-webui-history` 僅接受既有 2f382886 的 account 與 inference、原工作機綁定和固定版本。沿用原 AI_WORKER_BINDING。預覽只換 account 映像並將 chat 的 USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED 從 true 變為 false。若任一分享、管理員閱覽、跨對話記憶、工具伺服器或持久化設定開啟，拒絕操作。不得以一般 bootstrap 取代此步驟。沒有新增資料庫或 migration。
 
 正式切換前須核准將普通聊天及標題保存於 WebUI 資料庫，向同工說明臨時聊天及刪除方式。以兩個測試帳號分別核對側欄、重登、續聊、跨帳號拒絕、臨時對話不留存、撤權及單筆刪除。不要使用真實同工資料。`worker-webui-history-rollback` 另行預覽，回復原 account 和強制臨時模式。回復不清除已保存的對話，保留資料待另行核准處理。
+
+### AI 工作階段續期
+
+個人聊天已啟用後，`worker-webui-session` 只切換 account 映像，`worker-webui-session-rollback` 回到 2de07698 的個人歷史版本。沿用原發布收據格式及 AI_WORKER_BINDING。兩方向均核對原推論版本、工作機綁定、個人聊天及停用的分享與工具設定。依序核對發布收據、預覽摘要、核准與正式流量。換版會重建記憶體工作階段。
+
+預設登入仍走 HHC Account。可見且最近有操作的分頁會在到期前三分鐘要求一次性 PKCE 挑戰，經相同站台的 HTTPS 子網域以 prompt=none 取得新授權。回呼不呈現頁面、不改 Cookie，也不要求放寬 Gateway 的框架限制。瀏覽器需允許同站台 HHC Cookie。驗收時以兩個測試身分檢查跨過 15 分鐘後的續聊、登出及舊分頁、換帳號和撤權，禁止在日誌保存授權網址或權杖。

@@ -805,10 +805,46 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
         changes.postMessage("logout");
         changes.close();
       }
+      location.replace("/");
     } catch {
       if (!expired) window.alert("尚未完成登出，請再試一次。");
     }
   };
+  if ("BroadcastChannel" in window) {
+    const changes = new BroadcastChannel("hhc-session-ended");
+    changes.onmessage = event => {
+      if (event.data === "logout") expire();
+    };
+    session.signal.addEventListener("abort", () => changes.close());
+  }
+  // A visible, recently used tab may ask Account for a new authorization.
+  // Heartbeats alone must not keep an unattended browser signed in.
+  let activeAt = Date.now();
+  for (const event of ["pointerdown", "keydown", "wheel", "touchstart"])
+    window.addEventListener(event, e => {
+      if (e.isTrusted && !document.hidden) activeAt = Date.now();
+    }, { capture: true, passive: true, signal: session.signal });
+  function renew(address) {
+    const url = new URL(address);
+    if (url.origin !== "https://account.alive.org.tw" ||
+        url.pathname !== "/api/account/v1/oauth/authorize" ||
+        url.searchParams.get("prompt") !== "none" ||
+        url.searchParams.get("client_id") !== "hhc-webui" ||
+        url.searchParams.get("redirect_uri") !== location.origin + "/hhc/callback")
+      throw Error("無法確認登入來源");
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.referrerPolicy = "no-referrer";
+    frame.src = url.href;
+    document.body.append(frame);
+    // The callback returns 204. No document or token is read from the frame.
+    const remove = () => {
+      frame.remove();
+      session.signal.removeEventListener("abort", remove);
+    };
+    session.signal.addEventListener("abort", remove);
+    setTimeout(remove, 45000);
+  }
   let epoch = 0;
   async function verify() {
     if (expired) return;
@@ -818,7 +854,9 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       return;
     }
     try {
-      await post("/hhc/check");
+      const recent = Date.now() - activeAt < 10 * 60 * 1000;
+      const { authorize } = await post("/hhc/check", "", recent ? "renew" : "");
+      if (authorize && !document.hidden) renew(authorize);
       if (current === epoch && !expired)
         document.body.style.visibility = "visible";
     } catch {
