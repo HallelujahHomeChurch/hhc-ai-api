@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -51,6 +50,7 @@ type accessGate struct {
 	backend        http.Handler
 	mu             sync.Mutex
 	sessions       map[string]accessSession
+	renewals       map[string]renewal
 }
 
 func opaque() string {
@@ -65,6 +65,7 @@ func (g *accessGate) store(w http.ResponseWriter, s accessSession) bool {
 	for k, v := range g.sessions {
 		if !v.expiry.After(time.Now()) {
 			delete(g.sessions, k)
+			delete(g.renewals, k)
 		} else if v.state != "" {
 			pending++
 		}
@@ -74,7 +75,13 @@ func (g *accessGate) store(w http.ResponseWriter, s accessSession) bool {
 	}
 	key := opaque()
 	g.sessions[key] = s
-	http.SetCookie(w, &http.Cookie{Name: sid, Value: key, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteLaxMode, Expires: s.expiry})
+	// The live handle is a browser-session cookie. Only the server clock
+	// and a fresh Account authorization can keep the session alive.
+	cookie := chatCookie(key)
+	if s.state != "" {
+		cookie.Expires = s.expiry
+	}
+	http.SetCookie(w, cookie)
 	return true
 }
 func (g *accessGate) session(r *http.Request, consume bool) accessSession {
@@ -87,6 +94,7 @@ func (g *accessGate) session(r *http.Request, consume bool) accessSession {
 	v := g.sessions[c.Value]
 	if consume || !v.expiry.After(time.Now()) {
 		delete(g.sessions, c.Value)
+		delete(g.renewals, c.Value)
 		if g.nas != nil {
 			g.nas.revoke(c.Value)
 		}
@@ -157,6 +165,11 @@ func (g *accessGate) callback(w http.ResponseWriter, r *http.Request) bool {
 	if g.session(r, true).state != v.state {
 		return false
 	}
+	next, ok := g.exchange(r, v, q)
+	return ok && g.store(w, next)
+}
+func (g *accessGate) exchange(r *http.Request, v accessSession, q url.Values) (accessSession, bool) {
+	start := time.Now()
 	form := url.Values{"client_id": {"hhc-webui"}, "client_secret": {g.secret}, "code_verifier": {v.verifier}, "code": {q.Get("code")}, "grant_type": {"authorization_code"}, "redirect_uri": {g.origin + loginPath}}
 	req, _ := http.NewRequestWithContext(r.Context(), "POST", accountBase+"/oauth/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -166,22 +179,22 @@ func (g *accessGate) callback(w http.ResponseWriter, r *http.Request) bool {
 		Kind   string `json:"token_type"`
 	}
 	if !g.read(req, &grant) || grant.Access == "" || grant.TTL <= 0 || grant.Kind != "Bearer" {
-		return false
+		return accessSession{}, false
 	}
 	user, role := g.profile(r.Context(), grant.Access)
-	if role == "" {
-		return false
+	if role == "" || (v.user != "" && (v.user != user || v.role != role)) {
+		return accessSession{}, false
 	}
 	// Synchronize trusted role even when an older browser WebUI token still
 	// exists. A failed downgrade must not revive the previous admin session.
 	if g.initial && !g.seedChat(r.Context()) {
-		return false
+		return accessSession{}, false
 	}
 	localToken := g.syncRole(r.Context(), user, "user")
 	if localToken == "" {
-		return false
+		return accessSession{}, false
 	}
-	return g.store(w, accessSession{access: grant.Access, localToken: localToken, user: user, role: role, expiry: time.Now().Add(time.Duration(min(900, grant.TTL)) * time.Second)})
+	return accessSession{access: grant.Access, localToken: localToken, user: user, role: role, expiry: start.Add(time.Duration(min(900, grant.TTL)) * time.Second)}, true
 }
 func (g *accessGate) syncRole(ctx context.Context, user, role string) string {
 	req, _ := http.NewRequestWithContext(ctx, "POST", webuiLocal+"/api/v1/auths/signin", strings.NewReader(`{"email":"","password":""}`))
@@ -272,7 +285,18 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		denyUI(w)
 		return
 	}
+	if len(r.CookiesNamed(sid)) > 1 {
+		denyUI(w)
+		return
+	}
+	if signedOutPage(w, r) {
+		return
+	}
 	if r.URL.Path == loginPath {
+		if r.Method == "GET" && g.session(r, false).access != "" {
+			g.finishRenewal(w, r)
+			return
+		}
 		if r.Method != "GET" || !g.callback(w, r) {
 			denyUI(w)
 			return
@@ -291,15 +315,12 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			denyUI(w)
 			return
 		}
-		returnTo := g.origin + loginPath
 		state, verifier := opaque(), opaque()
-		hash := sha256.Sum256([]byte(verifier))
 		if !g.store(w, accessSession{expiry: time.Now().Add(5 * time.Minute), state: state, verifier: verifier}) {
 			denyUI(w)
 			return
 		}
-		args := url.Values{"client_id": {"hhc-webui"}, "redirect_uri": {returnTo}, "scope": {"openid profile"}, "response_type": {"code"}, "state": {state}, "code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(hash[:])}}
-		http.Redirect(w, r, accountBase+"/oauth/authorize?"+args.Encode(), 302)
+		http.Redirect(w, r, g.authorizationURL(state, verifier, false), 302)
 		return
 	}
 	var display displayProfile
@@ -409,8 +430,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.URL.Path == "/api/v1/auths/signout" {
-		g.session(r, true)
-		clearBrowserStorage(w)
+		g.logout(w, r)
 	}
 	r.Header.Del("X-OpenWebUI-User-Email")
 	r.Header.Del("X-HHC-AI-Actor")

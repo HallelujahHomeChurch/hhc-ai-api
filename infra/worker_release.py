@@ -9,10 +9,13 @@ import webui_account as ui
 
 DEPLOY, ROLLBACK, CLEANUP = "worker-webui", "worker-webui-rollback", "worker-webui-cleanup"
 REFRESH, REVERT = "worker-webui-history", "worker-webui-history-rollback"
+SESSION, UNDO_SESSION = "worker-webui-session", "worker-webui-session-rollback"
+HISTORY_IMAGE = "2de076985cb54d621a9c0b2bf304c1a3d7dd5e30a04357b631351619327f5773"
 TEMPORARY = "USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED"
 BOUND_IMAGE = "2f382886161db4f3a3f90e3e70030b71f3bd13e4948c425accc28e4e2c146cb3"
 STATES = {DEPLOY: ("off", "bound"), ROLLBACK: ("bound", "detached"), CLEANUP: ("detached", "off"),
-          REFRESH: ("bound", "bound"), REVERT: ("bound", "bound")}
+          REFRESH: ("bound", "bound"), REVERT: ("bound", "bound"),
+          SESSION: ("bound", "bound"), UNDO_SESSION: ("bound", "bound")}
 ENV = {"name": "HHC_WORKER_TOKEN", "secretRef": "worker-token"}
 
 
@@ -32,13 +35,14 @@ class Transition:
         self.usage = cfg["usageDigest"]
         self.before = target if self.source == "bound" else self.usage
         self.after = target if self.destination == "bound" else self.usage
-        if stage in (REFRESH, REVERT):
-            require(target != BOUND_IMAGE)
+        if stage in (REFRESH, REVERT, SESSION, UNDO_SESSION):
+            base = HISTORY_IMAGE if stage in (SESSION, UNDO_SESSION) else BOUND_IMAGE
+            require(target not in (BOUND_IMAGE, base))
             self.api = BOUND_IMAGE
-            if stage == REFRESH:
-                self.before = BOUND_IMAGE
+            if stage in (REFRESH, SESSION):
+                self.before = base
             else:
-                self.after = BOUND_IMAGE
+                self.after = base
         self.secret = dict(name=ENV["secretRef"], identity=files.identity(sub, "caller-webui"),
                            keyVaultUrl=files.VAULT + "hhc-webui-worker-token/" + cfg["version"])
 
@@ -47,10 +51,10 @@ class Transition:
         state = self.destination if after else self.source
         projected = deepcopy(app)
         p = projected["properties"]
-        if self.stage in (REFRESH, REVERT):
+        if self.stage in (REFRESH, REVERT, SESSION, UNDO_SESSION):
             chat = files.index(p["template"]["containers"])["chat"]
             env = files.index(chat["env"])
-            enabled = after == (self.stage == REFRESH)
+            enabled = self.stage in (SESSION, UNDO_SESSION) or after == (self.stage == REFRESH)
             for key in ("USER_PERMISSIONS_CHAT_SHARE", "ENABLE_ADMIN_CHAT_ACCESS",
                         "ENABLE_MEMORIES", "ENABLE_TOOLS", "ENABLE_TOOL_SERVERS", "ENABLE_PERSISTENT_CONFIG"):
                 require(env.get(key) == dict(name=key, value="false"))
@@ -80,6 +84,8 @@ class Transition:
         account = files.index(p["template"]["containers"])["account"]
         account["image"] = ui.image("account", self.after)
         change = {"template": p["template"]}
+        if self.stage in (SESSION, UNDO_SESSION):
+            return change
         if self.stage in (REFRESH, REVERT):
             chat = files.index(p["template"]["containers"])["chat"]
             files.index(chat["env"])[TEMPORARY]["value"] = "false" if self.stage == REFRESH else "true"
