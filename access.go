@@ -199,13 +199,26 @@ func (g *accessGate) currentRole(ctx context.Context, v accessSession) bool {
 	return ok
 }
 func (g *accessGate) localUser(ctx context.Context, v accessSession) (string, bool) {
+	id, _, ok := g.localProfile(ctx, v)
+	return id, ok
+}
+func (g *accessGate) localProfile(ctx context.Context, v accessSession) (string, bool, bool) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", webuiLocal+"/api/v1/auths/", nil)
 	req.Header.Set("Authorization", "Bearer "+v.localToken)
 	req.Header.Set(trustedUser, v.user)
 	req.Header.Set(trustedRole, "user")
-	var local struct{ ID, Email, Role string }
+	var local struct {
+		ID, Email, Role string
+		Permissions     struct {
+			Chat struct {
+				Enforced *bool `json:"temporary_enforced"`
+				Share    *bool
+			}
+		}
+	}
 	ok := v.localToken != "" && g.read(req, &local) && local.Email == v.user && local.Role == "user"
-	return local.ID, ok
+	chat := local.Permissions.Chat
+	return local.ID, ok && local.ID != "" && chat.Enforced != nil && !*chat.Enforced && chat.Share != nil && !*chat.Share, ok
 }
 
 // Account owns all provisioning and connection settings. Permit only
@@ -269,6 +282,10 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	v := g.session(r, false)
 	if v.access == "" {
+		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/c/") && chatKey.MatchString(strings.TrimPrefix(r.URL.Path, "/c/")) {
+			http.Redirect(w, r, "/", 303)
+			return
+		}
 		if r.Method != "GET" || r.URL.Path != "/" {
 			denyUI(w)
 			return
@@ -285,12 +302,14 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var display displayProfile
+	var historyEnabled bool
 	// Static bundles contain no account data. All data and auth endpoints
 	// re-read live permissions, with no stale cache on an outage or role change.
 	if r.Method != "GET" || !strings.HasPrefix(r.URL.Path, "/_app/immutable/") {
 		user, role, profile := g.identity(r.Context(), v.access)
 		display = profile
-		localID, verified := g.localUser(r.Context(), v)
+		localID, enabled, verified := g.localProfile(r.Context(), v)
+		historyEnabled = enabled
 		display.localID = localID
 		if role == "" || role != v.role || user != v.user || !verified {
 			g.session(r, true)
@@ -336,7 +355,16 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, skillsPath+"/") {
+	var owns historyAccess
+	if bound && historyEnabled && len(r.Header.Values("Authorization")) == 0 {
+		owns = g.historyAccess(r, v, display.localID)
+	}
+	if (r.URL.Path == "/api/v1/chats" || strings.HasPrefix(r.URL.Path, historyPath)) && !ephemeralRun.MatchString(r.URL.Path) {
+		if !historyRequest(r, owns) {
+			denyUI(w)
+			return
+		}
+	} else if strings.HasPrefix(r.URL.Path, skillsPath+"/") {
 		if !skillRequest(r, bound) {
 			denyUI(w)
 			return
@@ -374,7 +402,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "policy unavailable", 503)
 			return
 		}
-		if !chatWithPolicy(r, policy) {
+		if !filterChat(r, policy, owns) {
 			denyUI(w)
 			return
 		}
