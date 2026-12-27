@@ -59,13 +59,16 @@ func (g *accessGate) grantChat(ctx context.Context, owner, token string, tier ch
 	return a.Type == "user" && a.Principal == "*" && a.Permission == "read"
 }
 
-// Restrict native WebUI to a temporary text conversation. In particular,
+// Restrict native WebUI to text conversations. In particular,
 // reject files and remote tools before WebUI middleware can act on them.
 // Mirror the workspace shortcuts. Never forward a missed command to inference.
 var nasCommand = regexp.MustCompile(`(?i)^(?:/nas(?:[[:space:]]|$)|(?:請)?(?:幫我)?(?:找一下|搜尋|查找|找)[[:space:]]*nas(?:[[:space:]：:]|$))`)
 
 func nativeChat(r *http.Request) bool { return chatWithPolicy(r, defaultPolicy) }
 func chatWithPolicy(r *http.Request, policy string) bool {
+	return filterChat(r, policy, nil)
+}
+func filterChat(r *http.Request, policy string, owns historyAccess) bool {
 	if r.Method != "POST" || r.Body == nil || r.Header.Get("Content-Encoding") != "" || r.URL.RawQuery != "" {
 		return false
 	}
@@ -80,11 +83,12 @@ func chatWithPolicy(r *http.Request, policy string) bool {
 		return false
 	}
 	chat, _ := m["chat_id"].(string)
-	if !strings.HasPrefix(chat, "temporary:") && !strings.HasPrefix(chat, "local:") {
+	saved := !strings.HasPrefix(chat, "temporary:") && !strings.HasPrefix(chat, "local:")
+	if saved && !savedTurn(m, chat, owns) {
 		return false
 	}
 	messages, _ := m["messages"].([]any)
-	if len(messages) == 0 || len(messages) > 64 {
+	if (!saved && len(messages) == 0) || len(messages) > 64 {
 		return false
 	}
 	for i, entry := range messages {
@@ -117,6 +121,9 @@ func chatWithPolicy(r *http.Request, policy string) bool {
 		}
 	}
 	out := map[string]any{"model": model, "messages": messages, "params": map[string]string{"function_calling": "legacy"}}
+	if saved && chat == "" {
+		out["background_tasks"] = map[string]bool{"title_generation": false}
+	}
 	if ids, ok := selectedSkills(m["skill_ids"]); !ok || !validMentions(ids, messages, m["user_message"]) {
 		return false
 	} else if len(ids) > 0 {

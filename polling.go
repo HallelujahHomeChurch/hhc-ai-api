@@ -29,6 +29,10 @@ var engineID = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,128}$`)
 // A native browser refresh can acknowledge only a UUID request on this socket.
 var refreshAck = regexp.MustCompile(`^42[0-9]{1,9}\["session:refresh","[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"\]$`)
 
+// WebUI v0.14 sends a numeric ack for join. Admit the exact client events
+// only. The local socket resolves the user and checks chat membership.
+var chatRoomPacket = regexp.MustCompile(`^42[0-9]{0,9}\["events:chat",\{"chat_id":"` + chatUUID + `","data":\{"type":(?:"(?:join|leave|last_read_at)"|"typing","data":\{"typing":(?:true|false)\})\}\}\]$`)
+
 const pollingPath = "/ws/socket.io/"
 
 func (p *pollingSessions) register(res *http.Response, tab string) error {
@@ -101,6 +105,9 @@ func (g *accessGate) polling(r *http.Request, v accessSession) bool {
 		return false
 	}
 	for i, m := range packets {
+		if chatRoomPacket.MatchString(m) {
+			continue
+		}
 		if m == "1" || m == "3" || m == "41" || refreshAck.MatchString(m) {
 			continue
 		}

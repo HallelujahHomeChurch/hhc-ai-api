@@ -115,3 +115,9 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 3. 另審工作機專用隨機認證、安全交付與 caller-webui 僅限 hhc-webui-worker-token 的讀權。受保護環境 ai-bootstrap 的 AI_WORKER_BINDING 僅填 usageDigest（用量版 64 位映像摘要）及 version（Key Vault 秘密的 32 位版本），均為小寫十六進位。禁止填入密碼、Bearer 或自訂網址。
 4. `worker-webui` 僅更新 account 映像並加入 HHC_WORKER_TOKEN 的固定版本參照。caller-webui 為同一 App 的共用身分，容器之間無獨立 Azure 身分隔離。原生工作機僅以合成資料驗證。一般同工、未登入及無效裝置認證均應被拒，核對兩位管理員互不可查、撤權、重播、結果未知與斷線補報。
 5. 回復時先停派並核對現場結果。`worker-webui-rollback` 還原用量版 account 並移除環境參照。舊修訂退出後以 `worker-webui-cleanup` 單獨移除 App 的 worker-token 參照，最後才可用 `worker-inference-rollback` 回復 API。保留工作表與收據。憑證及權限撤除另審，不盲目重送失聯工作。
+
+## 既有工作機版本後啟用個人聊天
+
+`worker-webui-history` 僅接受既有 2f382886 的 account 與 inference、原工作機綁定和固定版本。沿用原 AI_WORKER_BINDING。預覽只換 account 映像並將 chat 的 USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED 從 true 變為 false。若任一分享、管理員閱覽、跨對話記憶、工具伺服器或持久化設定開啟，拒絕操作。不得以一般 bootstrap 取代此步驟。沒有新增資料庫或 migration。
+
+正式切換前須核准將普通聊天及標題保存於 WebUI 資料庫，向同工說明臨時聊天及刪除方式。以兩個測試帳號分別核對側欄、重登、續聊、跨帳號拒絕、臨時對話不留存、撤權及單筆刪除。不要使用真實同工資料。`worker-webui-history-rollback` 另行預覽，回復原 account 和強制臨時模式。回復不清除已保存的對話，保留資料待另行核准處理。

@@ -106,9 +106,9 @@ def source_images(stage, target, change):
     _, upgraded, forwarding = STAGES[stage]
     require(bool(change) == (stage in worker.STATES))
     if change:
-        require((change.source, change.destination) == worker.STATES[stage])
+        require(change.stage == stage)
         require(change.usage == USAGE)
-        return target, change.before
+        return change.api, change.before
     if stage.startswith("worker-"):
         require(target != USAGE)
         return target if upgraded else USAGE, USAGE
@@ -226,7 +226,10 @@ def main():
         old, new = (target, baseline) if rollback else (baseline, target)
         if change:
             old, new = change.before, change.after
-            print("HHC_WORKER_TOKEN account only", change.source, "->", change.destination, flush=True)
+            if change.source == change.destination:
+                print("account image and temporary chat enforcement only, binding unchanged, inference pinned", change.api, flush=True)
+            else:
+                print("HHC_WORKER_TOKEN account only", change.source, "->", change.destination, flush=True)
         print(stage, apps[kind]["properties"]["latestReadyRevisionName"], old, "->", new, flush=True)
         if kind == "webui" and not change:
             print(FORWARD["name"], "removed" if rollback else "true (loopback only)", flush=True)
@@ -274,7 +277,7 @@ def main():
         require(files.normalize(p["template"]) == files.normalize(expected_template))
         active(current, kind, new, bool(change) or not rollback, after=True)
         if change:
-            active(read("inference"), "inference", target, False)
+            active(read("inference"), "inference", change.api, False)
         return True
 
     try:

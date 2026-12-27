@@ -8,7 +8,7 @@ on:
         required: true
       stage:
         type: choice
-        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-scope, nas-ro-scope-rollback, usage-migrate, usage-inference, usage-webui, usage-webui-rollback, usage-inference-rollback, worker-migrate, worker-inference, worker-inference-rollback, worker-webui, worker-webui-rollback, worker-webui-cleanup]
+        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-scope, nas-ro-scope-rollback, usage-migrate, usage-inference, usage-webui, usage-webui-rollback, usage-inference-rollback, worker-migrate, worker-inference, worker-inference-rollback, worker-webui, worker-webui-rollback, worker-webui-cleanup, worker-webui-history, worker-webui-history-rollback]
         required: true
       migration_execution:
         description: Exact verified execution name from the migration stage, required for each forward inference update
