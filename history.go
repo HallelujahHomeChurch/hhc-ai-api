@@ -74,6 +74,8 @@ func historyRequest(r *http.Request, owns historyAccess) bool {
 		return false
 	}
 	switch action {
+	case "view":
+		return privateChatView(r) && owns(id)
 	case "pin", "archive", "runs/cancel", "runs/resume":
 		return r.ContentLength == 0 && owns(id)
 	case "":
@@ -100,6 +102,44 @@ func historyRequest(r *http.Request, owns historyAccess) bool {
 		return owns(id)
 	}
 	return false
+}
+
+// Open WebUI validates the split tree and tab references. Restrict the
+// capability here to the main chat, without machine, file or other chat tabs.
+func privateChatView(r *http.Request) bool {
+	const limit = 1 << 20 // Open WebUI read_bounded_view
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 || r.Body == nil || r.ContentLength > limit {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	r.Body.Close()
+	if err != nil || len(raw) > limit || !utf8.Valid(raw) || !json.Valid(raw) || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) {
+		return false
+	}
+	var form struct {
+		State struct {
+			SchemaVersion     int
+			SelectedMachineID *string
+			Panels            struct {
+				Tabs                    []struct{ ID, Kind, Label string }
+				ActiveID, ActiveGroupID string
+				History                 []string
+				Groups, Layout          json.RawMessage
+			}
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&form) != nil || form.State.SchemaVersion != 1 || form.State.SelectedMachineID != nil {
+		return false
+	}
+	tabs := form.State.Panels.Tabs
+	if tabs == nil || len(tabs) > 1 || len(tabs) == 1 && (tabs[0].Kind != "chat" || tabs[0].ID != "main-chat") {
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	return true
 }
 
 // Pinned WebUI creates the chat on the first turn. It reloads earlier turns

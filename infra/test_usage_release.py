@@ -225,6 +225,7 @@ class Usage(unittest.TestCase):
 
     @patch.object(u.worker, "BOUND_IMAGE", "e"*64)
     @patch.object(u.worker, "HISTORY_IMAGE", "f"*64)
+    @patch.object(u.worker, "SESSION_IMAGE", "9"*64)
     def test_enforce_preview_and_exact_execution(self):
         base, ro = self.bindings
         env = dict(SUBSCRIPTION=SUB, GITHUB_SHA=SHA, PINS=json.dumps(dict.fromkeys(u.b.PINS, PIN)),
@@ -313,23 +314,36 @@ class Usage(unittest.TestCase):
             invoke()
             upgraded = deepcopy(self.apps["inference"])
             change.side_effect = update_web
-            for stage in (u.worker.DEPLOY, u.worker.REFRESH, u.worker.SESSION, u.worker.UNDO_SESSION, u.worker.REVERT, u.worker.ROLLBACK, u.worker.CLEANUP):
+            # Each rollback uses its corresponding forward receipt.
+            for stage, published, destination in (
+                (u.worker.DEPLOY, "e", None),
+                (u.worker.REFRESH, "f", "f"),
+                (u.worker.SESSION, "9", "9"),
+                (u.worker.VIEW, "8", "8"),
+                (u.worker.UNDO_VIEW, "8", "9"),
+                (u.worker.UNDO_SESSION, "9", "f"),
+                (u.worker.REVERT, "f", "e"),
+                (u.worker.ROLLBACK, "e", None),
+                (u.worker.CLEANUP, "e", None),
+            ):
                 prior = change.call_count
-                session = stage in (u.worker.SESSION, u.worker.UNDO_SESSION)
-                refresh = session or stage in (u.worker.REFRESH, u.worker.REVERT)
-                if refresh:
-                    receipt = receipt.replace("e"*64, "f"*64).replace("9"*64, "f"*64)
-                    if session:
-                        receipt = receipt.replace("f"*64, "9"*64)
+                receipt = u.ui.image("account", published*64) + "\n" + receipt.split("\n", 1)[1]
+                if destination:
                     expected = deepcopy(web["template"])
-                    digest = {u.worker.REFRESH:"f", u.worker.REVERT:"e", u.worker.SESSION:"9", u.worker.UNDO_SESSION:"f"}[stage]*64
-                    u.files.index(expected["containers"])["account"]["image"] = u.ui.image("account", digest)
-                    chat = u.files.index(expected["containers"])["chat"]
-                    u.files.index(chat["env"])[u.worker.TEMPORARY]["value"] = "true" if stage == u.worker.REVERT else "false"
+                    u.files.index(expected["containers"])["account"]["image"] = u.ui.image("account", destination*64)
+                    if stage in (u.worker.REFRESH, u.worker.REVERT):
+                        chat = u.files.index(expected["containers"])["chat"]
+                        u.files.index(chat["env"])[u.worker.TEMPORARY]["value"] = "true" if stage == u.worker.REVERT else "false"
                     config = deepcopy(web["configuration"])
-                else:
-                    receipt = receipt.replace("f"*64, "e"*64)
                 env.update(REVIEWED="", STAGE=stage, MIGRATION_EXECUTION="", WORKER_BINDING=json.dumps(dict(usageDigest=TARGET, version=PIN)))
+                if stage in (u.worker.VIEW, u.worker.UNDO_VIEW):
+                    current = u.files.index(web["template"]["containers"])
+                    flags = u.files.index(current["chat"]["env"])
+                    for key in (u.worker.TEMPORARY, "USER_PERMISSIONS_CHAT_SHARE", "ENABLE_ADMIN_CHAT_ACCESS"):
+                        with patch.dict(flags[key], value="true"), self.assertRaises(ValueError):
+                            invoke()
+                    with patch.dict(current["account"], image=u.ui.image("account", "f"*64)), self.assertRaises(ValueError):
+                        invoke()
                 env["REVIEWED"] = invoke()
                 with patch.dict(env, REVIEWED="stale"), self.assertRaises(ValueError):
                     invoke()
@@ -337,7 +351,7 @@ class Usage(unittest.TestCase):
                 invoke()
                 self.assertEqual(change.call_count, prior+1)
                 self.assertEqual(self.apps["inference"], upgraded)
-                if refresh:
+                if destination:
                     self.assertEqual(change.call_args.args[1], {"properties": {"template": expected}})
                     self.assertEqual(web["configuration"], config)
                     with patch.dict(env, REVIEWED=""), self.assertRaises(ValueError):

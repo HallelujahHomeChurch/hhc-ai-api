@@ -226,7 +226,9 @@ def main():
         old, new = (target, baseline) if rollback else (baseline, target)
         if change:
             old, new = change.before, change.after
-            if change.source == change.destination:
+            if stage in worker.IMAGE_ONLY:
+                print("account image only, binding unchanged, inference pinned", change.api, flush=True)
+            elif change.source == change.destination:
                 print("account image and temporary chat enforcement only, binding unchanged, inference pinned", change.api, flush=True)
             else:
                 print("HHC_WORKER_TOKEN account only", change.source, "->", change.destination, flush=True)
