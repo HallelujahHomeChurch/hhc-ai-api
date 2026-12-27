@@ -66,6 +66,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <button id="launcher" aria-expanded="false" aria-controls="actions">同工工具</button>
 <nav id="actions" hidden aria-label="同工工具">
 <small>聊天使用教會共用 OpenAI API，供應商額度用完時改用 Azure 同款模型。</small>
+<button id="mcp" hidden>唯讀工具 · /mcp</button>
 <button id="library">共用 Skills</button>
 <button id="skills">我的 Skills</button>
 <button id="documents">私人文件</button>
@@ -122,6 +123,14 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <small>載入只會替換草稿，確認發布後才生效。</small></details>
 <div class="tools"><button id="policyReload">重新載入</button><button id="policyPublish" class="primary">確認發布</button></div>
 </fieldset><div id="policyMsg" role="status"></div></main></dialog>
+<dialog id="mcpPanel" aria-labelledby="mcpTitle">
+<header><h1 id="mcpTitle">唯讀工具</h1><button id="closeMcp">關閉</button></header>
+<main><p>預覽會使用一次共用模型額度，只送出這次問題、共用技能與選項。查詢結果不加入聊天。</p>
+<fieldset id="mcpFields"><label for="mcpMenu">選擇工具</label><select id="mcpMenu"></select>
+<label for="mcpQuestion">想查什麼？</label><textarea id="mcpQuestion" rows="3" maxlength="160"></textarea>
+<button id="mcpPreview" disabled>預覽查詢</button>
+<pre id="mcpStatus" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+<button id="mcpConfirm" class="primary" hidden>確認查詢</button></fieldset></main></dialog>
 <dialog id="libraryPanel" aria-labelledby="libraryTitle">
 <header><h1 id="libraryTitle">共用 Skills</h1><button id="closeLibrary">關閉</button></header>
 <main><p>在聊天框輸入 $，選擇「共用」開頭的技能。複製後可到「我的 Skills」自行修改。</p>
@@ -152,7 +161,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   async function post(path, value = {}, kind = "") {
     if (
       expired ||
-      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|policy|check|logout)$/.test(path)
+      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|mcp|policy|check|logout)$/.test(path)
     )
       throw Error("不支援的操作");
     const result = await fetch(path, {
@@ -318,6 +327,79 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     el("actions").hidden = !show;
     el("launcher").setAttribute("aria-expanded", String(show));
   };
+  if (/*MCP_ENABLED*/false) {
+    const panel = el("mcpPanel"), menu = el("mcpMenu"), question = el("mcpQuestion");
+    const note = el("mcpStatus"), preview = el("mcpPreview"), confirm = el("mcpConfirm");
+    let generation = 0, proposal;
+    const reset = () => {
+      generation++;
+      proposal = undefined;
+      confirm.hidden = true;
+      note.textContent = "";
+      preview.disabled = !menu.value || !question.value.trim();
+    };
+    const runMCP = async (body, ready) => {
+      reset();
+      const current = generation;
+      el("mcpFields").disabled = true;
+      note.textContent = "處理中…";
+      try {
+        const data = await post("/hhc/mcp", body);
+        if (generation === current && panel.open) ready(data);
+      } catch (error) {
+        if (generation === current) note.textContent = body.ticket
+          ? "未能確認結果。請先核對狀態，系統不會自動重送。"
+          : error.status === 422 ? "無法確定要查的項目，請再說明。" : "工具或授權已變更，請重新開啟。";
+      } finally {
+        if (generation === current) el("mcpFields").disabled = false;
+      }
+    };
+    const openMCP = value => {
+      toggle(false);
+      menu.replaceChildren();
+      question.value = value;
+      panel.showModal();
+      runMCP({}, items => {
+        for (const item of items) menu.add(new Option(item.label, item.id));
+        note.textContent = items.length ? "" : "目前沒有可用的唯讀工具。";
+        preview.disabled = !menu.value || !question.value.trim();
+        question.focus();
+      });
+    };
+    el("mcp").hidden = false;
+    el("mcp").onclick = () => openMCP("");
+    el("closeMcp").onclick = () => panel.close();
+    panel.onclose = () => { reset(); question.value = ""; menu.replaceChildren(); };
+    menu.onchange = question.oninput = reset;
+    preview.onclick = () => runMCP({id:menu.value,question:question.value.trim()}, data => {
+      proposal = {id:menu.value,choice:data.choice,ticket:data.ticket};
+      note.textContent = [data.label, data.tool, JSON.stringify(data.args,null,2), "兩分鐘內確認才會送出以上參數。"].join("\n");
+      confirm.hidden = false;
+    });
+    confirm.onclick = () => {
+      if (proposal) runMCP(proposal, data => {
+        note.textContent = "收到回覆時間 " + new Date(data.received).toLocaleString("zh-TW") + "\n" + data.result;
+      });
+    };
+    const shortcut = event => {
+      const editor = document.getElementById("chat-input");
+      if (!editor || panel.open || expired || event.isComposing) return;
+      if (event.type === "keydown") {
+        if (event.key !== "Enter" || event.shiftKey || !editor.contains(event.target)) return;
+      } else if (!event.target.closest?.("#send-message-button")) return;
+      const text = (editor.value ?? editor.innerText).trim();
+      if (!/^\/mcp(?:\s|$)/i.test(text)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (text.slice(4).trim().length > 160) return window.alert("請將查詢縮短至 160 字。");
+      if ("value" in editor) editor.value = "";
+      else editor.replaceChildren();
+      editor.dispatchEvent(new Event("input",{bubbles:true}));
+      openMCP(text.slice(4).trim());
+    };
+    window.addEventListener("keydown",shortcut,true);
+    window.addEventListener("click",shortcut,true);
+  }
   const lib = el("libraryPanel"), list = el("sharedList"), manager = admin === "true";
   // Template names are not native skill IDs. Only the publisher allocates an ID.
   const templates = [

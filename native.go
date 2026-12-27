@@ -62,7 +62,7 @@ func (g *accessGate) grantChat(ctx context.Context, owner, token string, tier ch
 // Restrict native WebUI to text conversations. In particular,
 // reject files and remote tools before WebUI middleware can act on them.
 // Mirror the workspace shortcuts. Never forward a missed command to inference.
-var nasCommand = regexp.MustCompile(`(?i)^(?:/nas(?:[[:space:]]|$)|(?:請)?(?:幫我)?(?:找一下|搜尋|查找|找)[[:space:]]*nas(?:[[:space:]：:]|$))`)
+var nasCommand = regexp.MustCompile(`(?i)^(?:/(?:nas|mcp)(?:[[:space:]]|$)|(?:請)?(?:幫我)?(?:找一下|搜尋|查找|找)[[:space:]]*nas(?:[[:space:]：:]|$))`)
 
 func nativeChat(r *http.Request) bool { return chatWithPolicy(r, defaultPolicy) }
 func chatWithPolicy(r *http.Request, policy string) bool {

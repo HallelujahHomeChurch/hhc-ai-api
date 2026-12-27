@@ -109,7 +109,11 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		case r.URL.Path == "/hhc/session.js":
 			w.Write(sessionJS)
 		case r.URL.Path == "/hhc/workspace.js":
-			w.Write(withNASChat(workspaceJS, g.nas))
+			script := withNASChat(workspaceJS, g.nas)
+			if g.mcp != nil && g.desk != nil {
+				script = bytes.Replace(script, []byte("/*MCP_ENABLED*/false"), []byte("true"), 1)
+			}
+			w.Write(script)
 		case r.URL.Path == "/hhc/agent.js" && v.role == "admin":
 			w.Write(agentJS)
 		default:
@@ -122,6 +126,8 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		return
 	}
 	switch {
+	case r.URL.Path == "/hhc/mcp":
+		g.mcpPanel(w, r, v)
 	case r.URL.Path == "/hhc/usage" && v.role == "admin":
 		g.usagePanel(w, r, v)
 	case r.URL.Path == "/hhc/split" && v.role == "admin":
