@@ -146,3 +146,7 @@ Only the sidecar calls the private worker endpoint using its WebUI credential.
 The inference service stores job metadata in its existing PostgreSQL database.
 No audio, file paths, account names or credentials enter the queue.
 See the [staged release and rollback](infra/README.md) before activation.
+
+## 共用 Skill 與 MCP
+
+[工具登錄與權限契約](MCP.md) 說明如何讓相容的唯讀工具重用同一個查詢入口。未掛載登錄資料時停用。啟用後可從同工工具或聊天欄輸入 `/mcp` 預覽查詢，再確認參數。模型無權自行送出。此入口不會自動發現個人電腦上的工具。

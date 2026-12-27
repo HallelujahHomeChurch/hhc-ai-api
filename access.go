@@ -36,6 +36,7 @@ type accessSession struct {
 }
 type accessGate struct {
 	worker         *workerQueue
+	mcp            *mcpRegistry
 	policy         policyLogin
 	policySource   func(context.Context) (string, error)
 	seedMu         sync.Mutex
@@ -441,6 +442,11 @@ func webuiAccess() error {
 		go store.cleanup(context.Background())
 		g.desk = &desk{store: store, master: master, slots: make(chan struct{}, 2), client: &http.Client{Transport: tr, Timeout: 50 * time.Second, CheckRedirect: g.client.CheckRedirect}, ai: ai, token: token}
 	}
+	reg, err := loadMCP()
+	if err != nil {
+		return err
+	}
+	g.mcp = reg
 	if err := g.initWorker(); err != nil {
 		return err
 	}
