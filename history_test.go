@@ -18,7 +18,7 @@ func TestPrivateChatTurns(t *testing.T) {
 	check := func(body string, owns historyAccess, ok bool) {
 		t.Helper()
 		r := httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(body))
-		if filterChat(r, defaultPolicy, owns) != ok {
+		if filterChat(r, defaultPolicy, owns, nil) != ok {
 			t.Fatal("unexpected chat admission")
 		}
 		if !ok {

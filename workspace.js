@@ -49,7 +49,10 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 #libraryPanel input,#libraryPanel textarea,#libraryPanel select{font:inherit;width:100%;padding:.55rem;border:1px solid #becfc9;border-radius:.6rem;background:white;color:inherit}
 #libraryPanel .tools{display:flex;flex-wrap:wrap;margin:1rem 0}
 #libraryPanel [hidden]{display:none}
-#retireSkill{color:#97372a}
+#retireSkill,#memoryClear{color:#97372a}
+#memoryPanel textarea{margin:.35rem 0;border:1px solid #becfc9;border-radius:10px}
+#memoryPanel .tools,#memoryMsg:not(:empty){margin-top:.8rem}
+#memoryLearned{overflow-wrap:anywhere}
 #usageBody,#splitPanel{overflow-wrap:anywhere}
 #splitSource{display:block;width:100%;font:inherit;border:1px solid #becfc9;border-radius:10px;margin:.35rem 0 .8rem;padding:.6rem}
 #splitMsg{margin:.7rem 0}
@@ -69,6 +72,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <button id="mcp" hidden>唯讀工具 · /mcp</button>
 <button id="library">共用 Skills</button>
 <button id="skills">我的 Skills</button>
+<button id="memory">我的記憶</button>
 <button id="documents">私人文件</button>
 <button id="nasChat" hidden>NAS 搜尋與問答 · /nas</button>
 <button id="nas" hidden>NAS 文件</button>
@@ -96,6 +100,19 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <article id="preview" aria-live="polite"></article>
 <p class="hint">只會將本次指示和所選內容送交 AI。請勿提供未授權資料。文件不會發布到網站。</p>
 </main></dialog>
+<dialog id="memoryPanel" aria-labelledby="memoryTitle">
+<header><h1 id="memoryTitle">我的記憶</h1><button id="memoryClose">關閉</button></header>
+<main><fieldset id="memoryForm" disabled>
+<div class="row"><label><input id="memoryEnabled" type="checkbox" autocomplete="off"> 在一般對話使用並學習我的偏好</label></div>
+<p class="hint">預設關閉。開啟後，偏好會送給模型。連續兩次明確要求同一種語言、篇幅或格式，才會記住這項偏好。臨時對話不讀取也不更新記憶。</p>
+<p id="memoryLearned"></p>
+<label for="memoryText">其他偏好 · MEMORY.md</label>
+<textarea id="memoryText" rows="4" autocomplete="off" spellcheck="false" aria-describedby="memorySize memoryHint" placeholder="例如，先列出結論，再說明原因。"></textarea>
+<small id="memorySize"></small>
+<p class="hint" id="memoryHint">請勿填入個資、密碼或其他秘密。取消勾選並儲存會停用記憶，保留原有偏好。</p>
+</fieldset>
+<div class="tools"><button id="memoryClear">全部清除</button><button id="memoryReload">重新載入</button><button id="memorySave" class="primary">儲存</button></div>
+<div id="memoryMsg" role="status"></div></main></dialog>
 <dialog id="splitPanel" aria-labelledby="splitTitle">
 <header><h1 id="splitTitle">主日影音分檔</h1><button id="splitClose">關閉</button></header>
 <main><p>由 Laptop-audio 依現場核准的分段匯出 MP3，檔案留在該電腦，不會發布。</p>
@@ -161,7 +178,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   async function post(path, value = {}, kind = "") {
     if (
       expired ||
-      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|mcp|policy|check|logout)$/.test(path)
+      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|mcp|memory|policy|check|logout)$/.test(path)
     )
       throw Error("不支援的操作");
     const result = await fetch(path, {
@@ -327,6 +344,83 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     el("actions").hidden = !show;
     el("launcher").setAttribute("aria-expanded", String(show));
   };
+  if (files === "true") {
+    const panel = el("memoryPanel"), form = el("memoryForm"), msg = el("memoryMsg");
+    const enabled = el("memoryEnabled"), text = el("memoryText"), learned = el("memoryLearned");
+    const save = el("memorySave"), clear = el("memoryClear"), reload = el("memoryReload");
+    let current, generation = 0, stale = false;
+    const dirty = () => current && (current.enabled !== enabled.checked || current.text !== text.value);
+    const discard = () => !dirty() || window.confirm("要捨棄未儲存的記憶設定嗎？");
+    function update() {
+      const bytes = new TextEncoder().encode(text.value).length;
+      el("memorySize").textContent = bytes + " / 2000 UTF-8 位元組" + (bytes > 2000 ? "，請縮短內容。" : "");
+      form.disabled = reload.disabled || !current;
+      clear.disabled = form.disabled || stale;
+      save.disabled = clear.disabled || !dirty() || bytes > 2000;
+    }
+    function reset() {
+      generation++;
+      current = undefined;
+      stale = enabled.checked = reload.disabled = false;
+      text.value = learned.textContent = msg.textContent = "";
+      update();
+    }
+    async function request(body) {
+      if (expired || reload.disabled || !panel.open) return;
+      const id = ++generation;
+      reload.disabled = true;
+      update();
+      msg.textContent = "處理中…";
+      try {
+        const data = await post("/hhc/memory", body);
+        if (id !== generation || !panel.open) return;
+        if (!data || typeof data.enabled !== "boolean" ||
+            !["version","text","language","length","format"].every(key => typeof data[key] === "string"))
+          throw Error();
+        current = data;
+        stale = false;
+        enabled.checked = data.enabled;
+        text.value = data.text;
+        learned.textContent = "常用語言 " + (data.language || "尚未學到") + " · 篇幅 " +
+          (data.length || "尚未學到") + " · 格式 " + (data.format || "尚未學到");
+        msg.textContent = body.action === "clear" ? "已清除全部記憶並停用。" :
+          body.action === "save" ? data.enabled ? "已儲存並啟用記憶。" : "已儲存，記憶已停用。" : "";
+      } catch (e) {
+        if (id !== generation || !panel.open) return;
+        stale = true;
+        msg.textContent = e.status === 409 ? "記憶已更新。請先複製草稿，再重新載入比對。" :
+          "無法確認結果，請重新載入。";
+      } finally {
+        if (id === generation) {
+          reload.disabled = false;
+          update();
+        }
+      }
+    }
+    el("memory").onclick = () => {
+      reset();
+      panel.showModal();
+      request({action:"load"});
+    };
+    text.oninput = enabled.onchange = () => {
+      if (!stale) msg.textContent = "";
+      update();
+    };
+    save.onclick = () => request({action:"save",version:current.version,enabled:enabled.checked,text:text.value});
+    clear.onclick = () => {
+      if (window.confirm("要清除手填內容與已學到的偏好，並停用記憶嗎？此操作無法復原，不會刪除原對話。"))
+        request({action:"clear",version:current.version});
+    };
+    reload.onclick = () => { if (discard()) request({action:"load"}); };
+    el("memoryClose").onclick = () => { if (discard()) panel.close(); };
+    panel.oncancel = e => { if (!discard()) e.preventDefault(); };
+    panel.onclose = () => { if (!panel.open) reset(); };
+    session.signal.addEventListener("abort", reset);
+    window.addEventListener("pagehide", reset);
+  } else {
+    el("memory").remove();
+    el("memoryPanel").remove();
+  }
   if (/*MCP_ENABLED*/false) {
     const panel = el("mcpPanel"), menu = el("mcpMenu"), question = el("mcpQuestion");
     const note = el("mcpStatus"), preview = el("mcpPreview"), confirm = el("mcpConfirm");

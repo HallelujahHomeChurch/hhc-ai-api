@@ -307,7 +307,7 @@ func TestWebUIOriginAndCSRF(t *testing.T) {
 func TestBridgeOnlyInjectsServerCredentialOnPrivateRoutes(t *testing.T) {
 	token := opaque()
 	calls := 0
-	h := chatBridge("https://hhc-ai-api.internal.test.region.azurecontainerapps.io", token, localIAM(func(r *http.Request) (*http.Response, error) {
+	h := new(accessGate).chatBridge("https://hhc-ai-api.internal.test.region.azurecontainerapps.io", token, localIAM(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Cookie") != "" || r.URL.Path != uiBase+"/models" {
 			t.Fatal("wrong bridge destination")

@@ -66,9 +66,9 @@ var nasCommand = regexp.MustCompile(`(?i)^(?:/(?:nas|mcp)(?:[[:space:]]|$)|(?:шл
 
 func nativeChat(r *http.Request) bool { return chatWithPolicy(r, defaultPolicy) }
 func chatWithPolicy(r *http.Request, policy string) bool {
-	return filterChat(r, policy, nil)
+	return filterChat(r, policy, nil, nil)
 }
-func filterChat(r *http.Request, policy string, owns historyAccess) bool {
+func filterChat(r *http.Request, policy string, owns historyAccess, memory func(string, string) string) bool {
 	if r.Method != "POST" || r.Body == nil || r.Header.Get("Content-Encoding") != "" || r.URL.RawQuery != "" {
 		return false
 	}
@@ -171,6 +171,10 @@ func filterChat(r *http.Request, policy string, owns historyAccess) bool {
 	}
 	if len(messages) >= 64 || !validPolicySize(policy, 2*policyLimit+len(soulBoundary)) {
 		return false
+	}
+	if saved && memory != nil {
+		msg := out["user_message"].(map[string]any)
+		policy = memory(msg["id"].(string), msg["content"].(string)) + policy
 	}
 	out["messages"] = append([]any{turn{"system", policy}}, messages...)
 	b, err := json.Marshal(out)
