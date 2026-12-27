@@ -125,9 +125,12 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 </fieldset><div id="policyMsg" role="status"></div></main></dialog>
 <dialog id="mcpPanel" aria-labelledby="mcpTitle">
 <header><h1 id="mcpTitle">唯讀工具</h1><button id="closeMcp">關閉</button></header>
-<main><p>預覽會使用一次共用模型額度，只送出這次問題、共用技能與選項。查詢結果不加入聊天。</p>
+<main><p id="mcpIntro">預覽會使用一次共用模型額度，只送出這次問題、共用技能與選項。查詢結果不加入聊天。</p>
 <fieldset id="mcpFields"><label for="mcpMenu">選擇工具</label><select id="mcpMenu"></select>
-<label for="mcpQuestion">想查什麼？</label><textarea id="mcpQuestion" rows="3" maxlength="160"></textarea>
+<div hidden id="mcpLink"><p id="linkNote"></p><button id="linkAction">連結</button>
+<a id="linkOAuth" target="_blank" rel="noopener noreferrer" hidden>前往 Google 授權</a>
+<button id="linkCheck">更新連結狀態</button></div>
+<label id="mcpPrompt" for="mcpQuestion">想查什麼？</label><textarea id="mcpQuestion" rows="3" maxlength="160"></textarea>
 <button id="mcpPreview" disabled>預覽查詢</button>
 <pre id="mcpStatus" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
 <button id="mcpConfirm" class="primary" hidden>確認查詢</button></fieldset></main></dialog>
@@ -331,12 +334,15 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     const panel = el("mcpPanel"), menu = el("mcpMenu"), question = el("mcpQuestion");
     const note = el("mcpStatus"), preview = el("mcpPreview"), confirm = el("mcpConfirm");
     let generation = 0, proposal;
+    const cloud = () => menu.selectedOptions[0]?.dataset.provider === "drive";
+    const linked = () => menu.selectedOptions[0]?.dataset.linked === "true";
+    const oauth = el("linkOAuth");
     const reset = () => {
       generation++;
       proposal = undefined;
       confirm.hidden = true;
       note.textContent = "";
-      preview.disabled = !menu.value || !question.value.trim();
+      preview.disabled = !menu.value || !question.value.trim() || (cloud() && !linked());
     };
     const runMCP = async (body, ready) => {
       reset();
@@ -354,25 +360,64 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
         if (generation === current) el("mcpFields").disabled = false;
       }
     };
+    const changeTool = () => {
+      reset();
+      oauth.hidden = true;
+      oauth.removeAttribute("href");
+      el("mcpIntro").hidden = cloud();
+      el("mcpLink").hidden = !cloud();
+      el("mcpPrompt").textContent = cloud() ? "要搜尋的檔名片段" : "想查什麼？";
+      el("linkNote").textContent = linked()
+        ? "已連結本次登入。只搜尋檔名，不傳給模型。解除連結不會撤銷 Google 端的授權。"
+        : "以個人帳號允許讀取 Google Drive 中繼資料。只顯示檔名，不讀文件內容。登出或授權到期須重新連結。";
+      el("linkAction").textContent = linked() ? "解除本次連結" : "連結 Google Drive";
+    };
+    const loadMenu = () => {
+      const selected = menu.value;
+      runMCP({}, items => {
+        menu.replaceChildren();
+        for (const item of items) {
+          const option = new Option(item.label, item.id);
+          option.dataset.provider = item.provider || "";
+          option.dataset.linked = item.linked || "";
+          menu.add(option);
+        }
+        if (items.some(item => item.id === selected)) menu.value = selected;
+        changeTool();
+        el("mcpFields").disabled = false;
+        if (!items.length) note.textContent = "目前沒有可用的唯讀工具。";
+        question.focus();
+      });
+    };
+    el("linkCheck").onclick = loadMenu;
+    el("linkAction").onclick = () => {
+      const remove = linked();
+      if (remove && !window.confirm("解除本次登入的 Google Drive 連結？")) return;
+      runMCP({id:menu.value, connection:remove ? "forget" : "connect"}, data => {
+        if (remove) return loadMenu();
+        const url = new URL(data.authorize);
+        if (url.origin !== "https://accounts.google.com" || url.pathname !== "/o/oauth2/v2/auth") throw Error();
+        oauth.href = url.href;
+        oauth.hidden = false;
+        note.textContent = "請前往 Google 授權，完成後回來更新連結狀態。";
+      });
+    };
     const openMCP = value => {
       toggle(false);
       menu.replaceChildren();
       question.value = value;
       panel.showModal();
-      runMCP({}, items => {
-        for (const item of items) menu.add(new Option(item.label, item.id));
-        note.textContent = items.length ? "" : "目前沒有可用的唯讀工具。";
-        preview.disabled = !menu.value || !question.value.trim();
-        question.focus();
-      });
+      loadMenu();
     };
     el("mcp").hidden = false;
     el("mcp").onclick = () => openMCP("");
     el("closeMcp").onclick = () => panel.close();
-    panel.onclose = () => { reset(); question.value = ""; menu.replaceChildren(); };
-    menu.onchange = question.oninput = reset;
+    panel.onclose = () => { if (panel.open) return; reset(); oauth.removeAttribute("href"); oauth.hidden = true; question.value = ""; menu.replaceChildren(); };
+    menu.onchange = changeTool;
+    question.oninput = reset;
     preview.onclick = () => runMCP({id:menu.value,question:question.value.trim()}, data => {
-      proposal = {id:menu.value,choice:data.choice,ticket:data.ticket};
+      proposal = cloud() ? {id:menu.value,question:question.value.trim(),ticket:data.ticket}
+        : {id:menu.value,choice:data.choice,ticket:data.ticket};
       note.textContent = [data.label, data.tool, JSON.stringify(data.args,null,2), "兩分鐘內確認才會送出以上參數。"].join("\n");
       confirm.hidden = false;
     });

@@ -23,6 +23,7 @@ import (
 const mcpFile = "/run/secrets/hhc-mcp/catalog.json"
 
 type mcpBinding struct {
+	OAuth                                         *personalOAuth
 	ID, Label, Role, Skill, Endpoint, Token, Tool string
 	Choices                                       []map[string]string
 }
@@ -64,8 +65,15 @@ func (reg *mcpRegistry) catalog() []mcpBinding {
 	seen := map[string]bool{}
 	for _, b := range entries {
 		if seen[b.ID] || !skillSlug.MatchString(b.ID) || !mcpAlias.MatchString(b.Label) || !sharedID.MatchString(b.Skill) ||
-			!mcpURL.MatchString(b.Endpoint) || !validToken.MatchString(b.Token) || !mcpName.MatchString(b.Tool) ||
-			(b.Role != "admin" && b.Role != "user") || len(b.Choices) == 0 || len(b.Choices) > 64 {
+			!mcpName.MatchString(b.Tool) ||
+			(b.Role != "admin" && b.Role != "user") {
+			return nil
+		}
+		if b.OAuth != nil {
+			if !b.personalValid() {
+				return nil
+			}
+		} else if !mcpURL.MatchString(b.Endpoint) || !validToken.MatchString(b.Token) || len(b.Choices) == 0 || len(b.Choices) > 64 {
 			return nil
 		}
 		for _, args := range b.Choices {
@@ -105,37 +113,52 @@ func (t mcpHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 	res.Body = http.MaxBytesReader(nil, res.Body, 256<<10)
 	return res, nil
 }
-func (t mcpHTTP) query(ctx context.Context, index int, active func() bool) (string, bool) {
+func readMCP(ctx context.Context, transport *http.Client, endpoint, name string, args any, pages int, active func() bool) (*mcp.CallToolResult, bool) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "hhc-chat", Version: "1"}, &mcp.ClientOptions{Logger: slog.New(slog.DiscardHandler)})
-	tr := &mcp.StreamableClientTransport{Endpoint: t.binding.Endpoint, DisableStandaloneSSE: true, MaxRetries: -1, MaxEventSize: 256 << 10,
-		HTTPClient: &http.Client{Transport: t, Timeout: 75 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	session, err := client.Connect(ctx, tr, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint, DisableStandaloneSSE: true, MaxRetries: -1, MaxEventSize: 256 << 10, HTTPClient: transport}, nil)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	defer session.Close()
-	list, err := session.ListTools(ctx, nil)
-	if err != nil || list.NextCursor != "" || len(list.Tools) > 128 {
-		return "", false
-	}
 	found := false
-	for _, tool := range list.Tools {
-		if tool == nil {
-			return "", false
+	var params mcp.ListToolsParams
+	for page := 0; page < pages; page++ {
+		list, err := session.ListTools(ctx, &params)
+		if err != nil || len(list.Tools) > 128 {
+			return nil, false
 		}
-		if tool.Name == t.binding.Tool {
+		for _, tool := range list.Tools {
+			if tool == nil {
+				return nil, false
+			}
+			if tool.Name != name {
+				continue
+			}
 			a := tool.Annotations
 			if found || a == nil || !a.ReadOnlyHint || a.DestructiveHint != nil && *a.DestructiveHint {
-				return "", false
+				return nil, false
 			}
 			found = true
 		}
+		params.Cursor = list.NextCursor
+		if params.Cursor == "" {
+			break
+		}
 	}
-	if !found || !active() {
-		return "", false
+	if !found || params.Cursor != "" || !active() {
+		return nil, false
 	}
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: t.binding.Tool, Arguments: t.binding.Choices[index]})
-	if err != nil || result.IsError || len(result.Content) != 1 {
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil || result == nil || result.IsError || !active() {
+		return nil, false
+	}
+	return result, true
+}
+
+func (t mcpHTTP) query(ctx context.Context, index int, active func() bool) (string, bool) {
+	client := &http.Client{Transport: t, Timeout: 75 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	result, ok := readMCP(ctx, client, t.binding.Endpoint, t.binding.Tool, t.binding.Choices[index], 1, active)
+	if !ok || len(result.Content) != 1 {
 		return "", false
 	}
 	plain, ok := result.Content[0].(*mcp.TextContent)
@@ -177,7 +200,17 @@ func (g *accessGate) mcpPanel(w http.ResponseWriter, r *http.Request, v accessSe
 		if item.Role != v.role && v.role != "admin" {
 			continue
 		}
-		menu = append(menu, map[string]string{"id": item.ID, "label": item.Label})
+		row := map[string]string{"id": item.ID, "label": item.Label}
+		if item.OAuth != nil {
+			if v.links == nil {
+				continue
+			}
+			row["provider"] = item.OAuth.Provider
+			if v.links.get(item) != nil {
+				row["linked"] = "true"
+			}
+		}
+		menu = append(menu, row)
 		if item.ID == id {
 			b = item
 		}
@@ -221,6 +254,10 @@ func (g *accessGate) mcpPanel(w http.ResponseWriter, r *http.Request, v accessSe
 		return false
 	}
 	owner := agentHash("mcp", v.user, tabID(r), v.role)
+	if b.OAuth != nil {
+		g.personalPanel(ctx, w, v, b, d, owner, skill, active)
+		return
+	}
 	ticket := workerString(d, "ticket")
 	if ticket == "" {
 		question := strings.TrimSpace(workerString(d, "question"))

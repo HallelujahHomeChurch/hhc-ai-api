@@ -9,6 +9,7 @@ const fs = require("node:fs");
       const page = await browser.newPage({ viewport: {width,height:800} });
       page.setDefaultTimeout(4000);
       const failures = [], requests = [];
+      let drive=false, linked=false;
       page.on("pageerror", err => failures.push(err.message));
       await page.route("**/*", route => {
         const req = route.request(), path = new URL(req.url()).pathname;
@@ -19,7 +20,21 @@ const fs = require("node:fs");
               body: fs.readFileSync("workspace.js","utf8").replace("/*MCP_ENABLED*/false",String(enabled)) });
           case "/hhc/check": return route.fulfill({json:{}});
           case "/hhc/mcp":
-            requests.push(req.postDataJSON());
+            const body=req.postDataJSON();
+            requests.push(body);
+            if (drive) {
+              if (!body.id) return route.fulfill({json:[{id:"drive",provider:"drive",label:"雲端檔名",linked:String(linked)}]});
+              if (body.connection==="connect") {
+                linked=true;
+                return route.fulfill({json:{authorize:"https://accounts.google.com/o/oauth2/v2/auth?state=fixture"}});
+              }
+              if (body.connection==="forget") {
+                linked=false;
+                return route.fulfill({json:{}});
+              }
+              return route.fulfill({json:body.ticket ? {received:"2026-01-01T00:00:00Z",result:"1. 週報"}
+                :{ticket:"test",label:"雲端檔名",tool:"search_files",args:{query:"title contains '週報'"}}});
+            }
             return route.fulfill({json:requests.length===1 ? [{id:"fixture",label:"測試項目"}] :
               requests.length===2 ? {label:"測試項目",tool:"lookup",ticket:"nonce",args:{target:"left"},choice:"0"} :
               {received:"2026-01-01T00:00:00Z",result:"<em>untrusted</em>"}});
@@ -48,6 +63,24 @@ const fs = require("node:fs");
         assert.equal(await page.locator("#mcpStatus em").count(),0);
         assert.deepEqual(requests[2],{id:"fixture",ticket:"nonce",choice:"0"});
         assert.ok(await page.locator("#mcpConfirm").isHidden());
+        await page.click("#closeMcp");
+        drive=true;
+        await page.fill("#chat-input","/mcp 週報");
+        await page.press("#chat-input","Enter");
+        await page.locator("#linkAction").waitFor();
+        assert.ok(await page.locator("#mcpPreview").isDisabled());
+        await page.click("#linkAction");
+        await page.locator("#linkOAuth").waitFor();
+        assert.equal(await page.locator("#linkOAuth").getAttribute("rel"),"noopener noreferrer");
+        await page.click("#linkCheck");
+        await page.click("#mcpPreview");
+        await page.click("#mcpConfirm");
+        await page.getByText(/1. 週報/).waitFor();
+        assert.deepEqual(requests.at(-1),{id:"drive",ticket:"test",question:"週報"});
+        page.once("dialog",d=>d.accept());
+        await page.click("#linkAction");
+        await page.getByText("連結 Google Drive",{exact:true}).waitFor();
+        assert.ok(await page.locator("#mcpPreview").isDisabled());
         await page.click("#closeMcp");
       }
       assert.deepEqual(failures,[]);

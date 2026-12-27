@@ -49,3 +49,13 @@
 ## 離線驗收
 
 執行 `go test -race -run TestMCP .`。測試以本機 TLS 和官方 Go SDK 伺服器驗證不同端點、角色、版本、重送和無效選項。設定 MCP_TEST_PLAYWRIGHT 為本機 Playwright 套件絕對路徑後執行 `node mcp.browser.test.js`，只用瀏覽器合成回應。
+
+## 個人 OAuth 唯讀查詢（隔離驗收）
+
+Google Drive 是第一個個人 OAuth 來源。沿用相同目錄、共用 Skill、角色與本人二次確認機制。身分憑證保留在登入代理，不將 HHC 身分標頭傳送給外部供應商。現階段只提供檔名查詢。尚未掛載正式設定。
+
+- 建立多人使用的 [Google Drive MCP](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server) Web OAuth 用戶端，啟用 AI agent 選項。以 AI 入口加上 `/hhc/connections/callback` 作為唯一回呼。不要沿用 Account 的登入用戶端。
+- 目錄保留 ID、Label、Role、Skill。Tool 固定為 `search_files`，OAuth 物件包含 Provider（drive）、ClientID、ClientSecret。三項靜態服務欄位 Endpoint、Token、Choices 不得同時配置。整份目錄由受保護的服務端掛載，禁止提交到 Git。未配置時保持關閉。
+- 同工在唯讀工具選擇該項目，點「連結 Google Drive」，前往 Google 授權，再回原分頁更新狀態。每次連結以五分鐘一次性 state 與 PKCE 綁定當前 AI 工作階段及工具設定。僅接受 `drive.metadata.readonly`。記憶體連結可跨同一人的背景續期，主動登出或授權到期須重新連結。「解除本次連結」只中止 AI 存取，Google 端撤銷另由本人管理。
+- 依 [search_files 結構](https://developers.google.com/workspace/drive/api/reference/mcp/tools_list/search_files) 接受檔名片段。固定查詢條件、最多十筆、排除內容片段，僅顯示檔名。不讓模型組查詢式，不將檔名或結果傳給模型。更換連結、切換工作階段、改參數、撤權或重送均不得沿用舊確認。
+- 隔離驗收以 `go test -race -run 'TestDriveMetadataOnly|TestPersonalMCPIsolation|TestMCP' .` 和 `node mcp.browser.test.js` 執行。真實驗收需另核對 Google 專案與同意畫面、組織政策、實際工具清單與回傳格式，先限測試帳號與無敏感性的檔名。沒有登入代理專用的正式掛載、發布預覽與回復證據前不得開通。
