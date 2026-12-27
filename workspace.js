@@ -71,6 +71,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <button id="documents">私人文件</button>
 <button id="nasChat" hidden>NAS 搜尋與問答 · /nas</button>
 <button id="nas" hidden>NAS 文件</button>
+<button id="projectors" hidden>投影機狀態</button>
 <button id="split" hidden>主日影音分檔</button>
 <button id="usage" hidden>AI 用量</button>
 <button id="policy" hidden>AI 全域設定</button>
@@ -95,6 +96,15 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <article id="preview" aria-live="polite"></article>
 <p class="hint">只會將本次指示和所選內容送交 AI。請勿提供未授權資料。文件不會發布到網站。</p>
 </main></dialog>
+<dialog id="projectorPanel" aria-labelledby="projectorTitle">
+<header><h1 id="projectorTitle">投影機狀態</h1><button id="projectorClose">關閉</button></header>
+<main><p class="hint">只查詢電源狀態。30 秒內重複查詢會顯示同一份回報。</p>
+<div role="status" aria-atomic="true">
+<div class="usageBars">
+<section>左投影機<br><small>EPSON L200SW</small><br><strong id="projectorLeft">尚未查詢</strong></section>
+<section>中投影機<br><small>EPSON L635SU/L630SU</small><br><strong id="projectorCenter">尚未查詢</strong></section>
+</div><p id="projectorMsg"></p></div>
+<button class="primary" id="projectorRead">查詢狀態</button></main></dialog>
 <dialog id="splitPanel" aria-labelledby="splitTitle">
 <header><h1 id="splitTitle">主日影音分檔</h1><button id="splitClose">關閉</button></header>
 <main><p>由 Laptop-audio 依現場核准的分段匯出 MP3，檔案留在該電腦，不會發布。</p>
@@ -149,10 +159,10 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     document.body.replaceChildren(link);
     document.body.style.visibility = "visible";
   }
-  async function post(path, value = {}, kind = "") {
+  async function post(path, value = {}, kind = "", signal = session.signal) {
     if (
       expired ||
-      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|policy|check|logout)$/.test(path)
+      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|projectors|split|policy|check|logout)$/.test(path)
     )
       throw Error("不支援的操作");
     const result = await fetch(path, {
@@ -164,7 +174,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       },
       body: kind ? value : JSON.stringify(value),
       redirect: "error",
-      signal: session.signal,
+      signal,
     });
     if (result.status === 403 || expired) {
       expire();
@@ -467,6 +477,62 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       run(refresh, "讀取檔案中…");
     };
   } else el("documents").remove();
+  if (worker === "true") {
+    const panel = el("projectorPanel"), read = el("projectorRead"), msg = el("projectorMsg");
+    const left = el("projectorLeft"), center = el("projectorCenter");
+    const labels = new Map(Object.entries({
+      standby: "待機", on: "開機", cooling: "冷卻中", warming: "暖機中",
+      mismatch: "無法確認（位址與設備不符）", auth: "無法確認（需要驗證）",
+      unavailable: "無法確認",
+    }));
+    let current;
+    el("projectors").hidden = false;
+    el("projectors").onclick = () => panel.showModal();
+    el("projectorClose").onclick = () => panel.close();
+    panel.onclose = () => {
+      current?.abort();
+      current = null;
+      read.disabled = false;
+      left.textContent = center.textContent = "尚未查詢";
+      msg.textContent = "";
+    };
+    read.onclick = async () => {
+      if (read.disabled || !panel.open || expired) return;
+      read.disabled = true;
+      left.textContent = center.textContent = "查詢中…";
+      msg.textContent = "等待現場工作機回報，最久約 90 秒。";
+      const request = new AbortController();
+      current = request;
+      try {
+        const signal = AbortSignal.any([session.signal, request.signal, AbortSignal.timeout(95000)]);
+        let action = "refresh";
+        while (!signal.aborted && panel.open) {
+          const data = await post("/hhc/projectors", { action }, "", signal);
+          if (signal.aborted || !panel.open) break;
+          if (data.state === "ready" && Number.isSafeInteger(data.observed) && data.observed > 0) {
+            const time = new Date(data.observed * 1000).toLocaleString("zh-TW", {
+              timeZone: "Asia/Taipei", hour12: false,
+            });
+            left.textContent = labels.get(data.l200) || "無法確認";
+            center.textContent = labels.get(data.l635) || "無法確認";
+            msg.textContent = "回報時間（台北）" + time;
+            return;
+          }
+          if (data.state !== "waiting") break;
+          action = "status";
+          await new Promise(resolve => setTimeout(resolve, 3000));
+        }
+      } catch {
+        // A failed request gives no evidence about either power state.
+      } finally {
+        if (current === request) read.disabled = false;
+      }
+      if (current === request && panel.open && !expired) {
+        left.textContent = center.textContent = "無法確認";
+        msg.textContent = "查詢逾時或連線中斷，請稍後再試。";
+      }
+    };
+  }
   if (admin === "true") {
     if (worker === "true") {
       const panel=el("splitPanel"), source=el("splitSource"), msg=el("splitMsg"), jobs=el("splitJobs");
