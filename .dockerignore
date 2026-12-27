@@ -4,6 +4,7 @@
 !go.sum
 !schema.sql
 !chat-policy.md
+!SOUL.md
 *_test.go
 !workspace.js
 !agent.js

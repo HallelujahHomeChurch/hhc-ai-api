@@ -36,8 +36,9 @@ type accessSession struct {
 type accessGate struct {
 	worker         *workerQueue
 	mcp            *mcpRegistry
+	memory         memoryState
 	policy         policyLogin
-	policySource   func(context.Context) (string, error)
+	policySource   func(context.Context, policySpec) (string, error)
 	seedMu         sync.Mutex
 	seeded         bool
 	polls          pollingSessions
@@ -357,6 +358,10 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		denyUI(w)
 		return
 	}
+	if strings.TrimSuffix(r.URL.Path, "/") == settingsPath && !bound {
+		denyUI(w)
+		return
+	}
 	if bound && r.Method == "GET" && r.URL.Path == "/api/v1/auths/" {
 		r = r.WithContext(context.WithValue(r.Context(), displayKey{}, display))
 	}
@@ -419,12 +424,12 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if path := strings.TrimSuffix(r.URL.Path, "/"); path == "/api/chat/completions" || path == "/api/v1/chat/completions" {
-		policy, err := g.globalText(r.Context())
+		policy, err := g.chatText(r.Context(), "", "")
 		if err != nil {
 			http.Error(w, "policy unavailable", 503)
 			return
 		}
-		if !filterChat(r, policy, owns) {
+		if !filterChat(r, policy, owns, func(id, text string) string { return g.personalize(r, v, id, text) }) {
 			denyUI(w)
 			return
 		}
@@ -502,7 +507,7 @@ func webuiAccess() error {
 		return err
 	}
 	server := http.Server{Addr: ":8081", Handler: gatewayOnly(g), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
-	bridge := http.Server{Addr: "127.0.0.1:8082", Handler: chatBridge(ai, token, tr), ReadHeaderTimeout: server.ReadHeaderTimeout, ReadTimeout: server.ReadTimeout, WriteTimeout: server.WriteTimeout, IdleTimeout: server.IdleTimeout, ErrorLog: server.ErrorLog}
+	bridge := http.Server{Addr: "127.0.0.1:8082", Handler: g.chatBridge(ai, token, tr), ReadHeaderTimeout: server.ReadHeaderTimeout, ReadTimeout: server.ReadTimeout, WriteTimeout: server.WriteTimeout, IdleTimeout: server.IdleTimeout, ErrorLog: server.ErrorLog}
 	stopped := make(chan error, 2)
 	go func() { stopped <- bridge.ListenAndServe() }()
 	go func() { stopped <- server.ListenAndServe() }()

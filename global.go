@@ -20,23 +20,31 @@ import (
 //go:embed chat-policy.md
 var defaultPolicy string
 
-// The reserved ID is outside the public shared-ID grammar. Keep this private
-// record disabled, with no grants. Reuse native optimistic version history.
+//go:embed SOUL.md
+var defaultSoul string
+
+// Reserved IDs are outside the public shared-ID grammar. Keep these private
+// records disabled, with no grants. Reuse native optimistic version history.
 const policyOwner = "hhc-policy-owner@staff.invalid"
 const policyID = sharedPrefix + "global-rules"
 const policyName = "HHC · AGENTS.md"
+const soulPolicyID = sharedPrefix + "soul-rules"
+const soulPolicyName = "HHC · SOUL.md"
 const policyPath = "/id/" + policyID
 const nasPolicyID = sharedPrefix + "nas-rules"
 const nasPolicyName = "HHC · NAS AGENTS.md"
 
 type policySpec struct{ id, name, initial string }
 
-func (g *accessGate) rules(nas bool) policySpec {
+func (g *accessGate) rules(scope string) policySpec {
+	if scope == "soul" {
+		return policySpec{soulPolicyID, soulPolicyName, defaultSoul}
+	}
 	var guide nasGuide
 	if g.nas != nil && g.nas.ro != nil {
 		guide = g.nas.ro.guide
 	}
-	if nas {
+	if scope == "nas" {
 		return policySpec{nasPolicyID, nasPolicyName, guide.NASRules}
 	}
 	if guide.GlobalRules == "" {
@@ -121,8 +129,12 @@ func (g *accessGate) policyAPI(ctx context.Context, token, path string, data, ou
 	}
 	return 200
 }
-func validPolicy(text string) bool {
-	return len(text) <= 12000 && strings.TrimSpace(text) != "" && !strings.ContainsRune(text, 0) && utf8.ValidString(text)
+
+const policyLimit = 12000
+
+func validPolicy(text string) bool { return validPolicySize(text, policyLimit) }
+func validPolicySize(text string, limit int) bool {
+	return len(text) <= limit && strings.TrimSpace(text) != "" && !strings.ContainsRune(text, 0) && utf8.ValidString(text)
 }
 func (g *accessGate) currentPolicy(ctx context.Context, owner, token string, spec policySpec) (policyRecord, error) {
 	var p policyRecord
@@ -137,15 +149,41 @@ func (g *accessGate) currentPolicy(ctx context.Context, owner, token string, spe
 	return policyRecord{}, ErrUnavailable
 }
 func (g *accessGate) globalText(ctx context.Context) (string, error) {
-	if g.policySource == nil {
-		return defaultPolicy, nil
-	}
-	return g.policySource(ctx)
+	return g.policyText(ctx, "global")
 }
-func (g *accessGate) publishedText(ctx context.Context) (string, error) {
+func (g *accessGate) policyText(ctx context.Context, scope string) (string, error) {
+	spec := g.rules(scope)
+	if g.policySource == nil {
+		return spec.initial, nil
+	}
+	return g.policySource(ctx, spec)
+}
+func (g *accessGate) publishedText(ctx context.Context, spec policySpec) (string, error) {
 	owner, token := g.policySession(ctx)
-	p, e := g.currentPolicy(ctx, owner, token, g.rules(false))
+	p, e := g.currentPolicy(ctx, owner, token, spec)
 	return p.Text, e
+}
+
+const soulBoundary = "\n\n以上 SOUL.md 只影響稱呼與語氣。以下 AGENTS.md、NAS 規則及工具限制優先。\n\n"
+
+// Only user-facing conversation and NAS summaries get a persona. Structured
+// tool requests still call globalText directly. A preview replaces one document.
+func (g *accessGate) chatText(ctx context.Context, draftScope, draft string) (string, error) {
+	text := func(scope string) (string, error) {
+		if scope == draftScope {
+			return draft, nil
+		}
+		return g.policyText(ctx, scope)
+	}
+	global, err := text("global")
+	if err != nil || !validPolicy(global) {
+		return "", ErrUnavailable
+	}
+	soul, err := text("soul")
+	if err != nil || !validPolicy(soul) {
+		return "", ErrUnavailable
+	}
+	return soul + soulBoundary + global, nil
 }
 
 func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v accessSession) {
@@ -173,7 +211,7 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 		switch key {
 		case "action", "text", "version", "question", "confirm":
 		case "scope":
-			if cmd.Scope != "global" && cmd.Scope != "nas" {
+			if cmd.Scope != "global" && cmd.Scope != "nas" && cmd.Scope != "soul" {
 				http.Error(w, "invalid scope", 400)
 				return
 			}
@@ -182,7 +220,10 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 			return
 		}
 	}
-	spec := g.rules(cmd.Scope == "nas")
+	if cmd.Scope == "" {
+		cmd.Scope = "global"
+	}
+	spec := g.rules(cmd.Scope)
 	if !validPolicy(spec.initial) {
 		http.Error(w, "invalid scope", 400)
 		return
@@ -217,14 +258,13 @@ func (g *accessGate) globalSettings(w http.ResponseWriter, r *http.Request, v ac
 			return
 		}
 		var res struct{ Choices []struct{ Message turn } }
-		draft := cmd.Text
+		draft, err := g.chatText(ctx, cmd.Scope, cmd.Text)
+		if err != nil {
+			fail()
+			return
+		}
 		if cmd.Scope == "nas" {
-			policy, err := g.globalText(ctx)
-			if err != nil {
-				fail()
-				return
-			}
-			draft = policy + "\n" + draft + "\n" + nasAnswerRule
+			draft += "\n" + cmd.Text + "\n" + nasAnswerRule
 		}
 		req := map[string]any{"messages": []turn{{"system", draft}, {"user", cmd.Question}}, "model": alias}
 		if !active() {

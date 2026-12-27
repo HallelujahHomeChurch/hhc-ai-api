@@ -41,11 +41,11 @@ func (g *accessGate) askNAS(ctx context.Context, s *nasSession, owner string, p 
 	if !time.Now().Before(p.until) {
 		return "", ErrUnavailable
 	}
-	policy, err := g.globalText(ctx)
+	policy, err := g.chatText(ctx, "", "")
 	if err != nil {
 		return "", ErrUnavailable
 	}
-	spec := g.rules(true)
+	spec := g.rules("nas")
 	if !validPolicy(spec.initial) {
 		return "", ErrUnavailable
 	}

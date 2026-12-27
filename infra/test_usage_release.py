@@ -226,6 +226,7 @@ class Usage(unittest.TestCase):
     @patch.object(u.worker, "BOUND_IMAGE", "e"*64)
     @patch.object(u.worker, "HISTORY_IMAGE", "f"*64)
     @patch.object(u.worker, "SESSION_IMAGE", "9"*64)
+    @patch.object(u.worker, "VIEW_IMAGE", "8"*64)
     def test_enforce_preview_and_exact_execution(self):
         base, ro = self.bindings
         env = dict(SUBSCRIPTION=SUB, GITHUB_SHA=SHA, PINS=json.dumps(dict.fromkeys(u.b.PINS, PIN)),
@@ -320,6 +321,8 @@ class Usage(unittest.TestCase):
                 (u.worker.REFRESH, "f", "f"),
                 (u.worker.SESSION, "9", "9"),
                 (u.worker.VIEW, "8", "8"),
+                (u.worker.SOUL, "7", "7"),
+                (u.worker.UNDO_SOUL, "7", "8"),
                 (u.worker.UNDO_VIEW, "8", "9"),
                 (u.worker.UNDO_SESSION, "9", "f"),
                 (u.worker.REVERT, "f", "e"),
@@ -336,7 +339,7 @@ class Usage(unittest.TestCase):
                         u.files.index(chat["env"])[u.worker.TEMPORARY]["value"] = "true" if stage == u.worker.REVERT else "false"
                     config = deepcopy(web["configuration"])
                 env.update(REVIEWED="", STAGE=stage, MIGRATION_EXECUTION="", WORKER_BINDING=json.dumps(dict(usageDigest=TARGET, version=PIN)))
-                if stage in (u.worker.VIEW, u.worker.UNDO_VIEW):
+                if stage in (u.worker.VIEW, u.worker.UNDO_VIEW, u.worker.SOUL, u.worker.UNDO_SOUL):
                     current = u.files.index(web["template"]["containers"])
                     flags = u.files.index(current["chat"]["env"])
                     for key in (u.worker.TEMPORARY, "USER_PERMISSIONS_CHAT_SHARE", "ENABLE_ADMIN_CHAT_ACCESS"):

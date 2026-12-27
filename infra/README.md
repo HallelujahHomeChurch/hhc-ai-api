@@ -133,3 +133,7 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 `worker-webui-view` 僅從已啟用自動續期的 87c91fdb 切換 account 映像。推論版本固定為 2f382886，聊天容器、個人歷史、臨時對話選項、工作機綁定、NAS 與權限設定均不變。以同一份發布收據分別預覽、核准切換或 `worker-webui-view-rollback` 回復。回復只將 account 映像還原至 87c91fdb，不清除已有的版面或聊天資料。換版後可能需要重新登入。
 
 驗收時以合成對話測試本人儲存和重開版面，確認臨時對話、已分享對話、其他帳號及撤權後的舊分頁不能寫入。勿記錄對話內容或識別碼。
+
+## 共用人格
+
+`worker-webui-soul` 只從 #38 的 cbc4bdff 更新 account 映像，需先確認版面修正已上線。沿用同一份發布收據預覽、核准與 `worker-webui-soul-rollback` 回復。回復時還原 cbc4bdff，保留已存的人格版本，舊版不載入。聊天、NAS、工具與推論設定不變。日後管理員可直接在「AI 全域設定」調整 SOUL.md。

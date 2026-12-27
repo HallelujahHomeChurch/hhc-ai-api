@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"regexp"
@@ -11,7 +12,7 @@ var chatOrigin = regexp.MustCompile(`^https://hhc-ai-api\.internal\.[a-z0-9-]+\.
 
 // Local only. Build a fresh request to one fixed origin, never relay browser
 // or WebUI headers, cookies, redirects or upstream error bodies.
-func chatBridge(origin, token string, transport http.RoundTripper) http.Handler {
+func (g *accessGate) chatBridge(origin, token string, transport http.RoundTripper) http.Handler {
 	client := &http.Client{Transport: transport, Timeout: 50 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.EscapedPath()
@@ -21,7 +22,21 @@ func chatBridge(origin, token string, transport http.RoundTripper) http.Handler 
 		}
 		var body io.Reader
 		if r.Method == "POST" {
-			body = http.MaxBytesReader(w, r.Body, 1<<20)
+			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			if err != nil {
+				denyUI(w)
+				return
+			}
+			user := ""
+			if users := r.Header.Values("X-OpenWebUI-User-Email"); len(users) == 1 {
+				user = users[0]
+			}
+			raw, ok := g.preferenceBody(raw, user)
+			if !ok {
+				denyUI(w)
+				return
+			}
+			body = bytes.NewReader(raw)
 		}
 		req, err := http.NewRequestWithContext(r.Context(), r.Method, origin+uiBase+path, body)
 		if err != nil {
