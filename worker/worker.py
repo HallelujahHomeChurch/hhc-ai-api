@@ -3,15 +3,18 @@ from contextlib import closing, ExitStack
 from datetime import datetime
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import ssl
 import stat
 import subprocess
 import sys
+import threading
 import time
 
 TOOL = "split-sunday-video-to-mp3"
@@ -77,6 +80,98 @@ def validate(job):
     require(type(job["expiresAt"]) is int and time.time() < job["expiresAt"] <= time.time() + 960)
 
 
+# The private host pins the address and hardware identity of each projector.
+# No endpoint or PJLink command can be supplied through the worker protocol.
+def neighbor(ip):
+    import ctypes
+    address = int.from_bytes(socket.inet_aton(ip), "little")
+    data, length = ctypes.create_string_buffer(8), ctypes.c_ulong(8)
+    if ctypes.windll.iphlpapi.SendARP(ctypes.c_ulong(address), 0, data, ctypes.byref(length)) or length.value != 6:
+        raise OSError("no neighbor")
+    return data.raw[:6].hex()
+
+
+def local_mac(ip):
+    # SendARP has no timeout parameter. A late lookup must never open a socket.
+    result = []
+
+    def resolve():
+        try:
+            result.append(neighbor(ip))
+        except OSError:
+            pass
+
+    lookup = threading.Thread(target=resolve, daemon=True)
+    lookup.start()
+    lookup.join(3)
+    if lookup.is_alive() or not result:
+        raise TimeoutError()
+    return result[0]
+
+
+def projector(device, model):
+    if not isinstance(device, dict) or set(device) != {"ip", "mac"}:
+        return "unavailable"
+    ip, mac = device["ip"], device["mac"]
+    if not isinstance(ip, str) or not isinstance(mac, str) or not re.fullmatch("[a-f0-9]{12}", mac):
+        return "unavailable"
+    if mac == "0" * 12 or int(mac[:2], 16) & 1:
+        return "unavailable"
+    addr = ipaddress.IPv4Address(ip)
+    if not any(addr in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        return "unavailable"
+    if local_mac(ip) != mac:
+        return "mismatch"
+    end = time.monotonic() + 3
+    with socket.create_connection((ip, 4352), timeout=2) as conn:
+        def line():
+            buf = bytearray()
+            while len(buf) < 80:
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError()
+                conn.settimeout(left)
+                c = conn.recv(1)
+                if c == b"\r":
+                    return bytes(buf)
+                if not c:
+                    raise OSError("incomplete reply")
+                buf.extend(c)
+            raise ValueError("oversized reply")
+
+        hello = line()
+        if hello != b"PJLINK 0":
+            return "auth" if hello.startswith(b"PJLINK 1 ") else "unavailable"
+        conn.sendall(b"%1INF1 ?\r")
+        if line() != b"%1INF1=EPSON":
+            return "mismatch"
+        conn.sendall(b"%1INF2 ?\r")
+        if line() != b"%1INF2=EPSON " + model:
+            return "mismatch"
+        conn.sendall(b"%1POWR ?\r")
+        return {b"%1POWR=0": "standby", b"%1POWR=1": "on",
+                b"%1POWR=2": "cooling", b"%1POWR=3": "warming"}.get(line(), "unavailable")
+
+
+def projectors():
+    result = {"l200": "unavailable", "l635": "unavailable"}
+    try:
+        with locked_file(Path(__file__).with_name("projectors.json")) as f:
+            require(os.fstat(f.fileno()).st_nlink == 1)
+            raw = f.read(1025)
+        require(len(raw) <= 1024)
+        devices = json.loads(raw.decode(), object_pairs_hook=unique)
+        require(isinstance(devices, dict) and set(devices) <= set(result))
+    except (OSError, ValueError, RecursionError):
+        return result
+    for key, model in (("l200", b"L200SW"), ("l635", b"L635SU/L630SU")):
+        try:
+            result[key] = projector(devices.get(key), model)
+        except (OSError, ValueError):
+            pass
+    return result
+
+
 def exchange(token, report=None):
     """No caller-provided URLs, proxies, redirects, cookies or diagnostic bodies."""
     require(isinstance(token, str) and re.fullmatch(r"[a-zA-Z0-9_-]{43}", token))
@@ -88,6 +183,9 @@ def exchange(token, report=None):
             "Content-Type": "application/json", "Authorization": "Bearer " + token})
         response = conn.getresponse()
         if response.status == 204:
+            probes = response.headers.get_all("X-Projector-Probe", [])
+            if report is None and len(probes) == 1 and re.fullmatch("[a-zA-Z0-9_-]{43}", probes[0]):
+                exchange(token, {"probe": probes[0], **projectors()})
             return None
         require(report is None and response.status == 200)
         require(response.headers.get_content_type() == "application/json")

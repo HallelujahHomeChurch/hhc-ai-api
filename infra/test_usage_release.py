@@ -196,6 +196,28 @@ class Usage(unittest.TestCase):
         self.assertEqual(apply(u.worker.CLEANUP), {"configuration"})
         self.assertEqual(self.apps, before)
 
+    @patch.object(u.worker, "BOUND_IMAGE", "e"*64)
+    def test_refresh_requires_bound_pair_and_pinned_version(self):
+        for stage in ("usage-inference", "usage-webui"):
+            _, body = self.preview(stage)
+            self.apps[u.STAGES[stage][0]]["properties"].update(body["properties"])
+        self.upgrade_worker_api()
+        with self.assertRaises(ValueError):
+            self.worker_plan(u.worker.REFRESH, new="f"*64)
+        _, body = self.worker_plan(u.worker.DEPLOY)
+        web = self.apps["webui"]["properties"]
+        web["configuration"].update(body["properties"]["configuration"])
+        web["template"] = body["properties"]["template"]
+        for stage, args in [(u.worker.REFRESH, {}), (u.worker.REVERT, {"new":"f"*64}),
+                            (u.worker.REFRESH, {"new":"f"*64, "version":"b"*32})]:
+            with self.assertRaises(ValueError):
+                self.worker_plan(stage, **args)
+        for name in ("webui", "inference"):
+            container = self.apps[name]["properties"]["template"]["containers"][0]
+            with patch.dict(container, image=u.ui.image(container["name"], "f"*64)), self.assertRaises(ValueError):
+                self.worker_plan(u.worker.REFRESH, new="f"*64)
+
+    @patch.object(u.worker, "BOUND_IMAGE", "e"*64)
     def test_enforce_preview_and_exact_execution(self):
         base, ro = self.bindings
         env = dict(SUBSCRIPTION=SUB, GITHUB_SHA=SHA, PINS=json.dumps(dict.fromkeys(u.b.PINS, PIN)),
@@ -284,8 +306,17 @@ class Usage(unittest.TestCase):
             invoke()
             upgraded = deepcopy(self.apps["inference"])
             change.side_effect = update_web
-            for stage in u.worker.STATES:
+            for stage in (u.worker.DEPLOY, u.worker.REFRESH, u.worker.REVERT, u.worker.ROLLBACK, u.worker.CLEANUP):
                 prior = change.call_count
+                refresh = stage in (u.worker.REFRESH, u.worker.REVERT)
+                if refresh:
+                    receipt = receipt.replace("e"*64, "f"*64)
+                    expected = deepcopy(web["template"])
+                    digest = "f"*64 if stage == u.worker.REFRESH else "e"*64
+                    u.files.index(expected["containers"])["account"]["image"] = u.ui.image("account", digest)
+                    config = deepcopy(web["configuration"])
+                else:
+                    receipt = receipt.replace("f"*64, "e"*64)
                 env.update(REVIEWED="", STAGE=stage, MIGRATION_EXECUTION="", WORKER_BINDING=json.dumps(dict(usageDigest=TARGET, version=PIN)))
                 env["REVIEWED"] = invoke()
                 with patch.dict(env, REVIEWED="stale"), self.assertRaises(ValueError):
@@ -294,6 +325,11 @@ class Usage(unittest.TestCase):
                 invoke()
                 self.assertEqual(change.call_count, prior+1)
                 self.assertEqual(self.apps["inference"], upgraded)
+                if refresh:
+                    self.assertEqual(change.call_args.args[1], {"properties": {"template": expected}})
+                    self.assertEqual(web["configuration"], config)
+                    with patch.dict(env, REVIEWED=""), self.assertRaises(ValueError):
+                        invoke()
                 if stage != u.worker.CLEANUP:
                     with patch.dict(env, STAGE="worker-inference-rollback", WORKER_BINDING="", REVIEWED=""), self.assertRaises(ValueError):
                         invoke()

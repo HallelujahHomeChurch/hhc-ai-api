@@ -12,3 +12,4 @@ secrets/
 *.env.*
 __pycache__/
 *.pyc
+projectors.json

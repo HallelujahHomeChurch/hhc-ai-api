@@ -8,7 +8,10 @@ import nas_files_release as files
 import webui_account as ui
 
 DEPLOY, ROLLBACK, CLEANUP = "worker-webui", "worker-webui-rollback", "worker-webui-cleanup"
-STATES = {DEPLOY: ("off", "bound"), ROLLBACK: ("bound", "detached"), CLEANUP: ("detached", "off")}
+REFRESH, REVERT = "worker-webui-refresh", "worker-webui-refresh-rollback"
+BOUND_IMAGE = "2f382886161db4f3a3f90e3e70030b71f3bd13e4948c425accc28e4e2c146cb3"
+STATES = {DEPLOY: ("off", "bound"), ROLLBACK: ("bound", "detached"), CLEANUP: ("detached", "off"),
+          REFRESH: ("bound", "bound"), REVERT: ("bound", "bound")}
 ENV = {"name": "HHC_WORKER_TOKEN", "secretRef": "worker-token"}
 
 
@@ -22,10 +25,19 @@ class Transition:
         require(set(cfg) == {"usageDigest", "version"})
         require(re.fullmatch("[0-9a-f]{64}", cfg["usageDigest"]) and cfg["usageDigest"] != target)
         require(re.fullmatch("[0-9a-f]{32}", cfg["version"]))
+        self.stage = stage
         self.source, self.destination = STATES[stage]
+        self.api = target
         self.usage = cfg["usageDigest"]
         self.before = target if self.source == "bound" else self.usage
         self.after = target if self.destination == "bound" else self.usage
+        if stage in (REFRESH, REVERT):
+            require(target != BOUND_IMAGE)
+            self.api = BOUND_IMAGE
+            if stage == REFRESH:
+                self.before = BOUND_IMAGE
+            else:
+                self.after = BOUND_IMAGE
         self.secret = dict(name=ENV["secretRef"], identity=files.identity(sub, "caller-webui"),
                            keyVaultUrl=files.VAULT + "hhc-webui-worker-token/" + cfg["version"])
 
@@ -36,7 +48,8 @@ class Transition:
         p = projected["properties"]
         if state != "off":
             secrets = p["configuration"]["secrets"]
-            entry = files.index(secrets)[self.secret["name"]]
+            entry = files.index(secrets).get(self.secret["name"])
+            require(entry is not None)
             require({**entry, "identity": entry["identity"].lower()} ==
                     {**self.secret, "identity": self.secret["identity"].lower()})
             secrets.remove(entry)
@@ -58,6 +71,8 @@ class Transition:
         account = files.index(p["template"]["containers"])["account"]
         account["image"] = ui.image("account", self.after)
         change = {"template": p["template"]}
+        if self.stage in (REFRESH, REVERT):
+            return change
         if self.destination == "bound":
             account["env"].append(ENV.copy())
             secrets.append(self.secret.copy())

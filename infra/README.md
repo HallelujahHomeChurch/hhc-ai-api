@@ -115,3 +115,11 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 3. 另審工作機專用隨機認證、安全交付與 caller-webui 僅限 hhc-webui-worker-token 的讀權。受保護環境 ai-bootstrap 的 AI_WORKER_BINDING 僅填 usageDigest（用量版 64 位映像摘要）及 version（Key Vault 秘密的 32 位版本），均為小寫十六進位。禁止填入密碼、Bearer 或自訂網址。
 4. `worker-webui` 僅更新 account 映像並加入 HHC_WORKER_TOKEN 的固定版本參照。caller-webui 為同一 App 的共用身分，容器之間無獨立 Azure 身分隔離。原生工作機僅以合成資料驗證。一般同工、未登入及無效裝置認證均應被拒，核對兩位管理員互不可查、撤權、重播、結果未知與斷線補報。
 5. 回復時先停派並核對現場結果。`worker-webui-rollback` 還原用量版 account 並移除環境參照。舊修訂退出後以 `worker-webui-cleanup` 單獨移除 App 的 worker-token 參照，最後才可用 `worker-inference-rollback` 回復 API。保留工作表與收據。憑證及權限撤除另審，不盲目重送失聯工作。
+
+### 已綁定工作機的 account 映像更新
+
+這兩步都沿用受保護的 Bootstrap private AI、當前 main 的 publication 收據及原有 AI_WORKER_BINDING。先以空白 reviewed 預覽，migration_execution 留空。核對來源和目標摘要、單副本、健康修訂、100% 流量、既有權限與固定版本參照。基準為 worker_release.py 的 BOUND_IMAGE。任何漂移先停止。每個方向均需獨立審核當次 Review SHA256，套用前重新預覽比對。
+
+1. 確認沒有待領或執行中分檔，排空工作階段。以 `worker-webui-refresh` 將 account 從基準換成收據的 API 映像。僅送 WebUI template，只有 account.image 改變。保留環境、秘密參照、chat、document-worker 和掛載。inference 必須持續使用基準映像。無 migration。
+2. 核對新修訂健康、流量與登入。驗收未授權拒絕、同工只能查詢、管理員可見原分檔、閒置 204 標頭可穿過 Gateway。舊工作機尚未更新時查詢會逾時。工作機程式與私有清冊另審，核對兩機身分後逐台唯讀驗收。若未解決位址衝突，省略該機。
+3. 如需回復，先核對實際流量。若前版仍健康承接全部流量，停止並核對候選修訂。若新版已接手，以同一 publication 預覽 `worker-webui-refresh-rollback`，只還原 account 至基準。重新核對健康、登入、分檔與 inference。必要時依獨立核准還原本機程式。勿使用會解除綁定的 worker-webui-rollback。

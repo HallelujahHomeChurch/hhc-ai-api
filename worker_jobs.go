@@ -20,7 +20,8 @@ const workerPath = "/hhc/worker/v1/"
 const splitTool = "split-sunday-video-to-mp3"
 
 type workerQueue struct {
-	token string
+	projectors projectorCheck
+	token      string
 }
 type splitJob struct {
 	ID      string `json:"jobId"`
@@ -131,6 +132,10 @@ func (g *accessGate) workerDevice(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	c := workerCommand{Action: "claim"}
 	if !claim {
+		if _, probe := d["probe"]; probe {
+			q.projectors.report(w, d)
+			return
+		}
 		count, err := strconv.Atoi(string(d["count"]))
 		c = workerCommand{Action: "report", ID: workerString(d, "jobId"), State: workerString(d, "state"), Count: count}
 		if err != nil || !validReport(c.State, count) || c.ID == "" {
@@ -149,6 +154,9 @@ func (g *accessGate) workerDevice(w http.ResponseWriter, r *http.Request) {
 		}
 		result := g.desk.workerCall(ctx, lookup)
 		if result.Status != 200 {
+			if claim && result.Status == 204 {
+				q.projectors.offer(w)
+			}
 			w.WriteHeader(result.Status)
 			return
 		}

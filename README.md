@@ -146,3 +146,11 @@ Only the sidecar calls the private worker endpoint using its WebUI credential.
 The inference service stores job metadata in its existing PostgreSQL database.
 No audio, file paths, account names or credentials enter the queue.
 See the [staged release and rollback](infra/README.md) before activation.
+
+## 投影機狀態
+
+已啟用工作機的環境中，授權同工與全域管理員都可以開啟「同工工具 → 投影機狀態」。按「查詢狀態」才會要求讀取左投影機（EPSON L200SW）和中投影機（EPSON L635SU/L630SU）。分檔仍限全域管理員。查詢不經模型，沒有控制功能。
+
+兩台分別顯示開機、暖機中、冷卻中、待機或無法確認。回報時間是伺服器收到結果的台北時間。30 秒內共用同一次結果。遇到「位址與設備不符」請現場核對位址和清冊。工作機忙碌、離線、設備拒絕連線或無回應都不能推斷關機。
+
+單副本 account 在記憶體合併查詢。瀏覽器以同源、綁定分頁的 POST `/hhc/projectors` 送出單一 action。只有 refresh 可以建立查詢，status 每三秒等候結果。每次都重新驗證登入和角色。關閉視窗停止輪詢，已送出的共用查詢仍會自行到期。重啟後不補送。詳見[工作機限制](worker/README.md)與[上版及回復](infra/README.md)。
