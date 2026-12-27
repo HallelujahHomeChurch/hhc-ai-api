@@ -31,6 +31,8 @@ button.primary{background:#146457;color:white;font-weight:600}fieldset{min-width
 dialog{border:0;border-radius:18px;margin:auto;padding:0;width:min(660px,96vw);max-height:90dvh;overflow:auto}
 dialog::backdrop{background:rgba(16,30,35,.53)}
 header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
+#preview fieldset{margin:.8rem 0;border:1px solid #becfc9;border-radius:12px;padding:.75rem;white-space:normal}
+#preview input{width:100%;border:1px solid #becfc9;border-radius:8px;padding:.6rem;font:inherit}
 #preview{white-space:pre-wrap;overflow-wrap:anywhere}
 #launcher,#actions{position:fixed;z-index:10000;right:12px;top:35%;color:#204e4a;background:white;border:1px solid #becdc8;border-radius:16px;box-shadow:0 2px 9px #0001;font:14px system-ui}
 #actions{padding:6px;right:70px;display:grid;gap:6px;width:min(220px,80vw);max-height:60dvh;overflow:auto}
@@ -286,6 +288,62 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     upload([...e.dataTransfer.files]);
   };
 
+  function slideUpload(id) {
+    const area = document.createElement("fieldset"),
+      legend = document.createElement("legend"),
+      title = document.createElement("input"),
+      info = document.createElement("p"),
+      actions = document.createElement("div");
+    legend.textContent = "另存至教會 OneDrive";
+    title.placeholder = "輸入簡報檔名，不含副檔名";
+    title.setAttribute("aria-label", "簡報檔名");
+    title.maxLength = 80;
+    title.autocomplete = "off";
+    actions.className = "tools";
+    info.setAttribute("role", "status");
+    let pending;
+    function reset() {
+      pending = null;
+      info.textContent = "僅新增 PPTX。同名檔案會保留，請先下載核對內容。";
+      publish.hidden = true;
+    }
+    const check = button("預覽上傳", async () => {
+      reset();
+      const name = title.value.trim();
+      if (!name) return "請輸入簡報檔名。";
+      const result = await call("slides", { id, title: name });
+      if (title.value.trim() !== name || !area.isConnected) return;
+      pending = { id, title: name, ticket: result.ticket };
+      info.textContent = "文件／" + result.folder + "／" + result.name + "（" +
+        Math.ceil(result.bytes / 1024) + " KiB）。有資料夾權限的人可看到這份檔案，請在兩分鐘內確認。";
+      publish.hidden = false;
+    });
+    const publish = button("確認上傳", async () => {
+      if (!pending) return;
+      const request = pending;
+      pending = null;
+      area.disabled = true;
+      info.textContent = "正在確認上傳結果…";
+      let outcome;
+      try {
+        outcome = (await call("slides", request)).outcome;
+      } catch {
+        // A lost response is not evidence that a write failed.
+      }
+      info.textContent = ({
+        created: "已上傳 " + request.title + ".pptx，未另行分享。",
+        conflict: "同名檔案或版本衝突，未覆寫。請核對 OneDrive。",
+        blocked: "未通過目的地或權限檢查，未上傳。",
+      })[outcome] || "無法確認上傳結果。請先核對 OneDrive，勿重複上傳。";
+    });
+    publish.className = "primary";
+    title.oninput = reset;
+    reset();
+    actions.append(check, publish);
+    area.append(legend, title, info, actions);
+    return area;
+  }
+
   el("send").onclick = () =>
     run(async () => {
       const question = el("question").value.trim(),
@@ -303,6 +361,8 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       preview.textContent = a.text;
       if (a.file) {
         const id = a.file.id;
+        if (admin === "true" && a.canPublish && ext(id) === "pptx")
+          preview.prepend(slideUpload(id));
         names.set(id, "新版-" + id.slice(0, 6) + "." + ext(id));
         preview.prepend(
           button("下載 " + label(id), () => download(id)),
