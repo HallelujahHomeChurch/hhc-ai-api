@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 )
 
@@ -28,18 +26,6 @@ func TestDriveMetadataOnly(t *testing.T) {
 		t.Fatal("term")
 	}
 	var calls atomic.Int32
-	server := mcp.NewServer(&mcp.Implementation{Name: "synthetic", Version: "1"}, nil)
-	server.AddTool(&mcp.Tool{Name: "search_files", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		calls.Add(1)
-		var request map[string]any
-		if json.Unmarshal(r.Params.Arguments, &request) != nil || len(request) != 3 || request["query"] != "title contains '主日週報'" || request["excludeContentSnippets"] != true || request["pageSize"] != float64(10) {
-			t.Error("unexpected arguments")
-		}
-		return &mcp.CallToolResult{StructuredContent: map[string]any{"files": []any{map[string]any{"title": "週報", "parentId": "hidden", "snippet": "never forward"}}}}, nil
-	})
-	endpoint := httptest.NewTLSServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
-	defer endpoint.Close()
-	loop, _ := url.Parse(endpoint.URL)
 	cfg := driveSearch.config("fixture", "secret")
 	verifier := oauth2.GenerateVerifier()
 	address, _ := url.Parse(cfg.AuthCodeURL("test", oauth2.S256ChallengeOption(verifier)))
@@ -59,12 +45,13 @@ func TestDriveMetadataOnly(t *testing.T) {
 			}
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"access_token":"synthetic","token_type":"Bearer","expires_in":3600,"refresh_token":%q,"scope":%q}`, refresh, grant)))}, nil
 		}
-		if r.URL.String() != driveSearch.endpoint || r.Header.Get("Authorization") != "Bearer synthetic" {
-			t.Error("unexpected provider")
+		calls.Add(1)
+		q := r.URL.Query()
+		if r.Method != "GET" || r.URL.Scheme != "https" || r.URL.Host != "www.googleapis.com" || r.URL.Path != "/drive/v3/files" || r.Header.Get("Authorization") != "Bearer synthetic" ||
+			len(q) != 3 || q.Get("q") != "trashed = false and name contains '主日週報'" || q.Get("fields") != "files(name)" || q.Get("pageSize") != "10" {
+			t.Error("unexpected Drive lookup")
 		}
-		rr := r.Clone(r.Context())
-		rr.URL.Host, rr.Host = loop.Host, loop.Host
-		return endpoint.Client().Transport.RoundTrip(rr)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"files":[{"name":"週報","snippet":"never forward","id":"hidden"}]}`))}, nil
 	})
 	token, ok := driveSearch.authorize(t.Context(), transport, cfg, "code", verifier, active.Load)
 	if !ok {

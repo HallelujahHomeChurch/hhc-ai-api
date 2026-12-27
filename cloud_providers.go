@@ -67,7 +67,7 @@ func (p cloudProvider) arguments(term string) (map[string]any, bool) {
 	}
 	switch p.tool {
 	case "search_files":
-		return map[string]any{"query": "title contains '" + term + "'", "pageSize": 10, "excludeContentSnippets": true}, true
+		return map[string]any{"query": term}, true
 	case "onedrive_search_names":
 		if strings.ContainsAny(term, "/#?%*") {
 			return nil, false

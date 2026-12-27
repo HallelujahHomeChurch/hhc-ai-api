@@ -54,12 +54,12 @@
 
 Google Drive 是第一個個人 OAuth 來源。沿用相同目錄、共用 Skill、角色與本人二次確認機制。身分憑證保留在登入代理，不將 HHC 身分標頭傳送給外部供應商。首批只顯示檔案名稱或設計標題，每次最多十筆。尚未掛載正式設定。
 
-- 建立多人使用的 [Google Drive MCP](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server) Web OAuth 用戶端，啟用 AI agent 選項。以 AI 入口加上 `/hhc/connections/callback` 作為唯一回呼。不要沿用 Account 的登入用戶端。
+- 建立多人使用的 Google Web OAuth 用戶端並啟用 Drive API。以 AI 入口加上 `/hhc/connections/callback` 作為唯一回呼。不要沿用 Account 的登入用戶端。
 - 目錄保留 ID、Label、Role、Skill。Tool 固定為 `search_files`，OAuth 物件包含 Provider（drive）、ClientID、ClientSecret。三項靜態服務欄位 Endpoint、Token、Choices 不得同時配置。整份目錄由受保護的服務端掛載，禁止提交到 Git。未配置時保持關閉。
 - 同工在唯讀工具選擇該項目，點「連結 Google Drive」，前往 Google 授權，再回原分頁更新狀態。每次連結以五分鐘一次性 state 與 PKCE 綁定當前 AI 工作階段及工具設定。僅接受 `drive.metadata.readonly`。未取得 refresh token 則拒絕建立連結。
 - 個人授權綁定 HHC 帳號、供應商、租戶、OAuth 用戶端與 scope。登出終止 AI 工作階段，同一人重新登入且仍有權限時可沿用連結。管理員也不能代用。使用前自動續期，同一人並行請求在資料列上序列化。供應商回覆 invalid_grant 時清除連結，暫時故障保留原授權且不重送操作。「解除連結」即清除此帳號在所有裝置上的本地授權，未完成的回呼和舊確認同步失效。Google 端撤銷另由本人管理。
 - 正式啟用前須獨立預覽並核准資料庫、密鑰和掛載。由遷移身分在 hhc_ai 執行 mcp_links.sql，僅授予 hhc_mcp_links 對該表 SELECT、INSERT、UPDATE。登入代理單獨掛入 HHC_MCP_DATABASE_URL（postgresql、sslmode=verify-full）和 HHC_MCP_DATA_KEY（Key Vault 的獨立隨機 32 bytes，標準 Base64）。授權資料以 AES-256-GCM 加密並綁定所有者及連結版本。部署不自動建表。更換資料金鑰前須另行規劃重加密和索引搬移，直接更換會使舊連結失效。停用時移除目錄與專用掛載。
-- 依 [search_files 結構](https://developers.google.com/workspace/drive/api/reference/mcp/tools_list/search_files) 接受檔名片段。固定查詢條件、最多十筆、排除內容片段，僅顯示檔名。不讓模型組查詢式，不將檔名或結果傳給模型。更換連結、切換工作階段、改參數、撤權或重送均不得沿用舊確認。
+- [Google 遠端 MCP 公告範圍](https://drivemcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1self) 缺少 drive.metadata.readonly，故使用與 OneDrive 相同的程序內 MCP，只呼叫 [Drive files.list](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list)。指定 files(name)、排除垃圾桶、最多十筆，僅顯示檔名。不讓模型組查詢式，不將檔名或結果傳給模型。更換連結、切換工作階段、改參數、撤權或重送均不得沿用舊確認。
 - 隔離驗收須將 AI_TEST_DATABASE_URL 指向可拋棄的 PostgreSQL，再以 `go test -race -run 'TestCloudOffline|TestOneDriveMCP|TestCanvaMCP|TestDurableMCPGrant|TestDriveMetadataOnly|TestPersonalMCPIsolation|TestMCP' .` 和 `node mcp.browser.test.js` 執行。真實驗收需另核對 Google 專案與同意畫面、組織政策、實際工具清單與回傳格式，先限測試帳號與無敏感性的檔名。沒有登入代理專用的正式掛載、發布預覽與回復證據前不得開通。
 
 ### OneDrive 與 Canva

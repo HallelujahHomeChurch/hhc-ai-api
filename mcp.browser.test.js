@@ -38,7 +38,7 @@ const fs = require("node:fs");
                 return route.fulfill({json:{}});
               }
               return route.fulfill({json:body.ticket ? {received:"2026-01-01T00:00:00Z",result:"1. 週報"}
-                :{ticket:"test",label:"雲端檔名",tool:"search_files",args:{query:"title contains '週報'"}}});
+                :{ticket:"test",label:"雲端檔名",tool:"search_files",args:{query:"週報"}}});
             }
             return route.fulfill({json:requests.length===1 ? [{id:"fixture",label:"測試項目"}] :
               requests.length===2 ? {label:"測試項目",tool:"lookup",ticket:"nonce",args:{target:"left"},choice:"0"} :

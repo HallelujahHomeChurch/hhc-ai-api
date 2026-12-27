@@ -23,7 +23,6 @@ type cloudProvider struct {
 
 var driveSearch = cloudProvider{
 	callback: "/hhc/connections/callback",
-	endpoint: "https://drivemcp.googleapis.com/mcp/v1self",
 	tool:     "search_files",
 	scope:    "https://www.googleapis.com/auth/drive.metadata.readonly",
 	oauth:    oauth2.Endpoint{AuthURL: "https://accounts.google.com/o/oauth2/v2/auth", TokenURL: "https://oauth2.googleapis.com/token", AuthStyle: oauth2.AuthStyleInParams},
@@ -108,8 +107,8 @@ func (p cloudProvider) read(ctx context.Context, base http.RoundTripper, tok *oa
 	if tok == nil || !tok.Valid() || !p.accepts(tok.Extra("scope")) || !active() {
 		return nil, false
 	}
-	if p.tool == "onedrive_search_names" {
-		return oneDriveRead(ctx, base, tok.AccessToken, args, active)
+	if p.endpoint == "" {
+		return p.searchNames(ctx, base, tok.AccessToken, args, active)
 	}
 	tr := cloudHTTP{base, p.endpoint, tok.AccessToken, active}
 	return readMCP(ctx, tr.client(), p.endpoint, p.tool, args, 5, active)
