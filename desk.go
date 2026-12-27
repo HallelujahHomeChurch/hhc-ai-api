@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ const deskPath = "/hhc/files"
 type usageUserKey struct{}
 
 type desk struct {
+	slides    *slidesDrive
 	master    []byte
 	store     fileStore
 	writes    sync.Mutex
@@ -105,8 +107,10 @@ var formats = map[string]string{
 }
 
 type answer struct {
-	Text string  `json:"text"`
-	File *object `json:"file,omitempty"`
+	CanPublish bool `json:"canPublish,omitempty"`
+	digest     [32]byte
+	Text       string  `json:"text"`
+	File       *object `json:"file,omitempty"`
 }
 
 func (d *desk) ask(ctx context.Context, user string, c command, active func() bool) (answer, error) {
@@ -174,6 +178,9 @@ func (d *desk) ask(ctx context.Context, user string, c command, active func() bo
 		obj, e := d.save(ctx, user, kind, j.Data, active)
 		if e == nil {
 			a.File = &obj
+			if kind == "pptx" {
+				a.digest = sha256.Sum256(j.Data)
+			}
 		}
 	}
 	return a, nil
@@ -222,6 +229,10 @@ func (g *accessGate) documents(w http.ResponseWriter, r *http.Request, v accessS
 		}
 		http.Error(w, "Document unavailable", 422)
 	}
+	if op == "slides" {
+		g.publishSlides(ctx, w, r, v)
+		return
+	}
 	if op == "upload" {
 		kind := r.Header.Get("X-Document-Type")
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxFile))
@@ -247,7 +258,12 @@ func (g *accessGate) documents(w http.ResponseWriter, r *http.Request, v accessS
 		case "ask":
 			c.policy, e = g.globalText(ctx)
 			if e == nil {
-				result, e = d.ask(ctx, v.user, c, active)
+				var a answer
+				a, e = d.ask(ctx, v.user, c, active)
+				if e == nil && d.slides != nil && v.role == "admin" && a.File != nil && c.Format == "pptx" {
+					a.CanPublish = d.slides.offer(tab, v.user, a.File.ID, a.digest)
+				}
+				result = a
 			}
 		case "download", "delete":
 			if len(c.IDs) != 1 || !objectID.MatchString(c.IDs[0]) {

@@ -441,6 +441,9 @@ func webuiAccess() error {
 		go store.cleanup(context.Background())
 		g.desk = &desk{store: store, master: master, slots: make(chan struct{}, 2), client: &http.Client{Transport: tr, Timeout: 50 * time.Second, CheckRedirect: g.client.CheckRedirect}, ai: ai, token: token}
 	}
+	if err := g.desk.initSlides(os.ReadFile); err != nil {
+		return err
+	}
 	if err := g.initWorker(); err != nil {
 		return err
 	}

@@ -146,3 +146,15 @@ Only the sidecar calls the private worker endpoint using its WebUI credential.
 The inference service stores job metadata in its existing PostgreSQL database.
 No audio, file paths, account names or credentials enter the queue.
 See the [staged release and rollback](infra/README.md) before activation.
+
+## OneDrive 簡報交付（預設關閉）
+
+只在「私人文件」新產生 PowerPoint 時，為全域管理員提供「另存至教會 OneDrive」。先下載核對內容，輸入不含副檔名的檔名，再按「預覽上傳」。畫面顯示目的資料夾、檔名及大小。按「確認上傳」才會聯絡 Graph。每個登入工作階段只保留最新的產檔資格，初次預覽須在十分鐘內，確認限兩分鐘。新的預覽會使舊確認失效。重啟後須重新產生。一般同工、既有上傳檔、其他人的文件及對話指令都無法取得上傳權。
+
+只允許新增，不提供覆寫、刪除、列出內容或分享。上傳前核對身分、內容摘要及商務 OneDrive 的指定資料夾。送出一次後即使未收到回應也不能重送。若結果不明，先在 OneDrive 核對。上傳後的副本依目的地權限管理，不會隨私人文件過期。
+
+- 只有 account 容器使用 HHC_SLIDES_TENANT_ID、HHC_SLIDES_CLIENT_ID、HHC_SLIDES_DRIVE_ID、HHC_SLIDES_FOLDER_ID、HHC_SLIDES_FOLDER_NAME。五項皆空時停用。目的地固定為文件下一層的「詩歌投影片驗收」或「詩歌投影片」。請勿把實際值放入 Git。
+- 部署另案審核。專用 Entra 應用使用憑證登入。固定版本的 Key Vault 憑證與私鑰以 PEM 掛載到 account 的 `/run/secrets/slides/client.pem`，不可掛入聊天或文件容器。Key Vault 讀取身分須限制單一 secret，且設定 lifecycle None，不授予它 Graph 存取權。必須先驗證專用應用只有 [Selected 資料夾授權](https://learn.microsoft.com/en-us/graph/permissions-selected-overview)，沒有其他全域檔案權限。設定檢查無法證明 Entra 的實際權限。先核對權限繼承、指定資料夾可新增、其他位置拒絕及同名檔未改動。若 [單次 PUT](https://learn.microsoft.com/en-us/graph/api/driveitem-put-content?view=graph-rest-1.0) 無法以此限權運作，維持關閉。不可沿用其他服務的應用程式憑證。
+- 此步沿用現行通用簡報格式。未包含匯入個人範本、部署綁定、身分或任何雲端授權變更。
+
+執行 `go test -race -count=1 -run TestSlides .` 可測合成 Graph 與競態。設定 SLIDES_TEST_PLAYWRIGHT 為本機 Playwright 套件絕對路徑後執行 `node slides.browser.test.js` 驗證桌機、手機與一般同工介面。

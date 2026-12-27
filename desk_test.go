@@ -61,7 +61,7 @@ func testDesk(t *testing.T) (*accessGate, *bool) {
 			}
 			var j job
 			json.NewDecoder(r.Body).Decode(&j)
-			if j.Kind != "txt" || strings.ContainsRune(string(j.Data), 0) {
+			if (j.Kind != "txt" && j.Kind != "pptx") || strings.ContainsRune(string(j.Data), 0) {
 				return nil, ErrUnavailable
 			}
 			if len(j.Data) > 0 {
