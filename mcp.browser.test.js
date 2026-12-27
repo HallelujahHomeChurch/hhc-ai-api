@@ -67,11 +67,12 @@ async function testMemory(page, calls) {
   const browser = await chromium.launch();
   try {
     for (const [width,enabled,files] of [[375,true,true],[1280,true,true],[375,false,true],[1280,false,false]]) {
-      const page = await browser.newPage({ viewport: {width,height:800} });
-      page.setDefaultTimeout(4000);
-      const failures = [], requests = [], memory = [];
+      const memory = [];
       const initial = {version:"v1",enabled:false,text:"",language:"",length:"",format:""};
       let state = initial;
+      const page = await browser.newPage({ viewport: {width,height:800} });
+      page.setDefaultTimeout(4000);
+      const failures = [], requests = [];
       page.on("pageerror", err => failures.push(err.message));
       await page.route("**/*", route => {
         const req = route.request(), path = new URL(req.url()).pathname;
