@@ -128,7 +128,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <main><p id="mcpIntro">預覽會使用一次共用模型額度，只送出這次問題、共用技能與選項。查詢結果不加入聊天。</p>
 <fieldset id="mcpFields"><label for="mcpMenu">選擇工具</label><select id="mcpMenu"></select>
 <div hidden id="mcpLink"><p id="linkNote"></p><button id="linkAction">連結</button>
-<a id="linkOAuth" target="_blank" rel="noopener noreferrer" hidden>前往 Google 授權</a>
+<a id="linkOAuth" target="_blank" rel="noopener noreferrer" hidden>前往授權</a>
 <button id="linkCheck">更新連結狀態</button></div>
 <label id="mcpPrompt" for="mcpQuestion">想查什麼？</label><textarea id="mcpQuestion" rows="3" maxlength="160"></textarea>
 <button id="mcpPreview" disabled>預覽查詢</button>
@@ -334,7 +334,12 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     const panel = el("mcpPanel"), menu = el("mcpMenu"), question = el("mcpQuestion");
     const note = el("mcpStatus"), preview = el("mcpPreview"), confirm = el("mcpConfirm");
     let generation = 0, proposal;
-    const cloud = () => menu.selectedOptions[0]?.dataset.provider === "drive";
+    const providers = {
+      drive: ["Google Drive", "讀取中繼資料，只回傳檔名。", /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth$/],
+      onedrive: ["OneDrive", "授予個人檔案讀取權。此工具只取名稱，不下載內容。", /^https:\/\/login\.microsoftonline\.com\/[a-f0-9-]{36}\/oauth2\/v2\.0\/authorize$/],
+      canva: ["Canva", "只查設計中繼資料，顯示設計標題。", /^https:\/\/www\.canva\.com\/api\/oauth\/authorize$/],
+    };
+    const cloud = () => providers[menu.selectedOptions[0]?.dataset.provider];
     const linked = () => menu.selectedOptions[0]?.dataset.linked === "true";
     const oauth = el("linkOAuth");
     const reset = () => {
@@ -364,13 +369,16 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       reset();
       oauth.hidden = true;
       oauth.removeAttribute("href");
-      el("mcpIntro").hidden = cloud();
+      el("mcpIntro").hidden = !!cloud();
       el("mcpLink").hidden = !cloud();
-      el("mcpPrompt").textContent = cloud() ? "要搜尋的檔名片段" : "想查什麼？";
-      el("linkNote").textContent = linked()
-        ? "已連結。下次登入 AI 可繼續使用。只搜尋檔名，不傳給模型。"
-        : "以個人帳號允許讀取 Google Drive 中繼資料。只顯示檔名，不讀文件內容。授權會自動續期，Google 要求重新驗證時才需再連結。";
-      el("linkAction").textContent = linked() ? "解除連結" : "連結 Google Drive";
+      el("mcpPrompt").textContent = cloud() ? "要搜尋的關鍵字" : "想查什麼？";
+      if (!cloud()) return;
+      const [name, description] = cloud();
+      el("linkNote").textContent = (linked()
+        ? "已連結 " + name + "。下次登入 AI 可繼續使用。"
+        : "以個人帳號連結 " + name + "，使用時自動續期。") + description + "結果不傳給模型。";
+      el("linkAction").textContent = linked() ? "解除連結" : "連結 " + name;
+      oauth.textContent = "前往 " + name + " 授權";
     };
     const loadMenu = () => {
       const selected = menu.value;
@@ -392,14 +400,16 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     el("linkCheck").onclick = loadMenu;
     el("linkAction").onclick = () => {
       const remove = linked();
-      if (remove && !window.confirm("解除這個 HHC 帳號在所有裝置的 Google Drive 連結？Google 端的授權可另至 Google 帳號撤銷。")) return;
+      if (!cloud()) return;
+      const [name, , destination] = cloud();
+      if (remove && !window.confirm("解除這個 HHC 帳號在所有裝置的 " + name + " 連結？供應商端的授權可另至該服務撤銷。")) return;
       runMCP({id:menu.value, connection:remove ? "forget" : "connect"}, data => {
         if (remove) return loadMenu();
         const url = new URL(data.authorize);
-        if (url.origin !== "https://accounts.google.com" || url.pathname !== "/o/oauth2/v2/auth") throw Error();
+        if (url.username || url.password || url.hash || !destination.test(url.origin + url.pathname)) throw Error();
         oauth.href = url.href;
         oauth.hidden = false;
-        note.textContent = "請前往 Google 授權，完成後回來更新連結狀態。";
+        note.textContent = "請前往 " + name + " 授權，完成後回來更新連結狀態。";
       });
     };
     const openMCP = value => {

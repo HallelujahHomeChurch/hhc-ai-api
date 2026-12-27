@@ -7,23 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
 )
-
-type personalOAuth struct{ Provider, ClientID, ClientSecret string }
-
-var googleClient = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,192}\.apps\.googleusercontent\.com$`)
-
-func (b mcpBinding) personalValid() bool {
-	p := b.OAuth
-	return p != nil && p.Provider == "drive" && googleClient.MatchString(p.ClientID) && validToken.MatchString(p.ClientSecret) &&
-		b.Tool == driveSearch.tool && b.Endpoint == "" && b.Token == "" && b.Choices == nil
-}
 
 type personalGrant struct {
 	generation      string
@@ -52,7 +41,7 @@ func (g *accessGate) linkCallback(w http.ResponseWriter, r *http.Request, v acce
 	l.mu.Lock()
 	for _, b := range entries {
 		p := l.byID[b.ID]
-		if b.OAuth != nil && (v.role == "admin" || v.role == b.Role) && p != nil && p.state == q.Get("state") && p.digest == agentHash(b) && time.Now().Before(p.until) {
+		if b.OAuth != nil && r.URL.Path == b.OAuth.provider().callback && (v.role == "admin" || v.role == b.Role) && p != nil && p.state == q.Get("state") && p.digest == agentHash(b) && time.Now().Before(p.until) {
 			binding, grant = b, p
 			p.state = ""
 			break
@@ -76,15 +65,16 @@ func (g *accessGate) linkCallback(w http.ResponseWriter, r *http.Request, v acce
 		}
 		return false
 	}
-	cfg := driveSearch.config(binding.OAuth.ClientID, binding.OAuth.ClientSecret)
-	token, ok := driveSearch.authorize(r.Context(), g.mcp.transport, cfg, q.Get("code"), grant.verifier, active)
+	provider := binding.OAuth.provider()
+	cfg := provider.config(binding.OAuth.ClientID, binding.OAuth.ClientSecret)
+	token, ok := provider.authorize(r.Context(), g.mcp.transport, cfg, q.Get("code"), grant.verifier, active)
 	user, role := g.profile(r.Context(), v.access)
 	if !ok || user != v.user || role != v.role || !active() {
 		denyUI(w)
 		return
 	}
 	store := g.mcp.links
-	if store == nil || !store.link(r.Context(), store.owner(v.user, binding, driveSearch), grant.generation, token) {
+	if store == nil || !store.link(r.Context(), store.owner(v.user, binding, provider), grant.generation, token) {
 		denyUI(w)
 		return
 	}
@@ -103,7 +93,8 @@ func (g *accessGate) personalPanel(ctx context.Context, w http.ResponseWriter, v
 		denyUI(w)
 		return
 	}
-	key := store.owner(v.user, b, driveSearch)
+	provider := b.OAuth.provider()
+	key := store.owner(v.user, b, provider)
 	l := v.links
 	if op := workerString(d, "connection"); op != "" && len(d) == 2 {
 		switch op {
@@ -123,8 +114,8 @@ func (g *accessGate) personalPanel(ctx context.Context, w http.ResponseWriter, v
 				return
 			}
 			grant := &personalGrant{generation: gen, digest: agentHash(b), state: opaque(), verifier: oauth2.GenerateVerifier(), until: time.Now().Add(5 * time.Minute)}
-			cfg := driveSearch.config(b.OAuth.ClientID, b.OAuth.ClientSecret)
-			address := cfg.AuthCodeURL(grant.state, oauth2.S256ChallengeOption(grant.verifier), oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent select_account"))
+			cfg := provider.config(b.OAuth.ClientID, b.OAuth.ClientSecret)
+			address := provider.authURL(cfg, grant)
 			l.mu.Lock()
 			if l.byID == nil {
 				l.byID = make(map[string]*personalGrant)
@@ -147,7 +138,7 @@ func (g *accessGate) personalPanel(ctx context.Context, w http.ResponseWriter, v
 		return
 	}
 	question := strings.TrimSpace(workerString(d, "question"))
-	args, ok := driveArgs(question)
+	args, ok := provider.arguments(question)
 	if !ok {
 		w.WriteHeader(422)
 		return
@@ -177,18 +168,18 @@ func (g *accessGate) personalPanel(ctx context.Context, w http.ResponseWriter, v
 		w.WriteHeader(409)
 		return
 	}
-	cfg := driveSearch.config(b.OAuth.ClientID, b.OAuth.ClientSecret)
-	token, ok := store.use(ctx, key, gen, driveSearch, cfg, g.mcp.transport, valid)
+	cfg := provider.config(b.OAuth.ClientID, b.OAuth.ClientSecret)
+	token, ok := store.use(ctx, key, gen, provider, cfg, g.mcp.transport, valid)
 	if !ok {
 		w.WriteHeader(409)
 		return
 	}
-	result, ok := driveSearch.read(ctx, g.mcp.transport, token, args, current)
+	result, ok := provider.read(ctx, g.mcp.transport, token, args, current)
 	if !ok {
 		w.WriteHeader(502)
 		return
 	}
-	text, ok := driveTitles(result, token)
+	text, ok := provider.titles(result, token)
 	if !ok || !current() {
 		w.WriteHeader(409)
 		return

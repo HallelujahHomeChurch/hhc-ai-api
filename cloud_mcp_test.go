@@ -19,11 +19,11 @@ import (
 
 func TestDriveMetadataOnly(t *testing.T) {
 	for _, bad := range []string{"", "無效' or '1", "a\\b", "secret\nline", strings.Repeat("x", 241)} {
-		if _, ok := driveArgs(bad); ok {
+		if _, ok := driveSearch.arguments(bad); ok {
 			t.Fatal("unsafe term")
 		}
 	}
-	args, ok := driveArgs("主日週報")
+	args, ok := driveSearch.arguments("主日週報")
 	if !ok {
 		t.Fatal("term")
 	}
@@ -74,7 +74,7 @@ func TestDriveMetadataOnly(t *testing.T) {
 	if !ok {
 		t.Fatal("MCP read")
 	}
-	if text, ok := driveTitles(result, token); !ok || text != "1. 週報" {
+	if text, ok := driveSearch.titles(result, token); !ok || text != "1. 週報" {
 		t.Fatal("unfiltered metadata")
 	}
 	refresh = ""
@@ -94,7 +94,7 @@ func TestDriveMetadataOnly(t *testing.T) {
 
 func TestPersonalMCPIsolation(t *testing.T) {
 	const id = "22222222-2222-4222-8222-222222222222"
-	b := mcpBinding{ID: "drive", Label: "雲端檔名", Skill: "hhc-shared-test12345678901234567890", Role: "user", Tool: "search_files", OAuth: &personalOAuth{"drive", "personal-app.apps.googleusercontent.com", strings.Repeat("x", 35)}}
+	b := mcpBinding{ID: "drive", Label: "雲端檔名", Skill: "hhc-shared-test12345678901234567890", Role: "user", Tool: "search_files", OAuth: &personalOAuth{Provider: "drive", ClientID: "personal-app.apps.googleusercontent.com", ClientSecret: strings.Repeat("x", 35)}}
 	reg := &mcpRegistry{links: fixtureStore(t), read: func(string) ([]byte, error) { return json.Marshal([]mcpBinding{b}) }}
 	if reg.catalog() == nil {
 		t.Fatal("catalog")
@@ -163,6 +163,7 @@ func TestPersonalMCPIsolation(t *testing.T) {
 		}
 		cb := "/hhc/connections/callback?code=fixture&state=" + u.Query().Get("state")
 		call("again", cb, "", 403)
+		call("a", strings.Replace(cb, "/callback", "/canva/callback", 1), "", 403)
 		call("a", cb, "", 303)
 		call("a", cb, "", 403)
 	}

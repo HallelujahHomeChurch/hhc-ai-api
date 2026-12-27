@@ -96,7 +96,7 @@ func attachWorkspace(res *http.Response) error {
 	return nil
 }
 func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessSession) {
-	if r.URL.Path == "/hhc/connections/callback" && r.Method == "GET" && g.mcp != nil && v.links != nil {
+	if (r.URL.Path == "/hhc/connections/callback" || r.URL.Path == "/hhc/connections/onedrive/callback" || r.URL.Path == "/hhc/connections/canva/callback") && r.Method == "GET" && g.mcp != nil && v.links != nil {
 		g.linkCallback(w, r, v)
 		return
 	}

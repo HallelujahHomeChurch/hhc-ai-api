@@ -75,7 +75,7 @@ func openLinks() (*linkStore, error) {
 
 func (s *linkStore) owner(user string, b mcpBinding, p cloudProvider) []byte {
 	// A secret rotation must not strand a grant for the same OAuth client.
-	binding := agentHash(user, b.OAuth.Provider, b.OAuth.ClientID, p.scope)
+	binding := agentHash(user, b.OAuth.Provider, b.OAuth.ClientID, b.OAuth.Tenant, p.scope)
 	mac := hmac.New(sha256.New, s.index)
 	mac.Write(binding[:])
 	return mac.Sum(nil)
@@ -175,7 +175,7 @@ func (s *linkStore) use(ctx context.Context, key []byte, gen string, p cloudProv
 			return nil, false
 		}
 		// A refresh response can omit an unchanged scope.
-		if !next.Valid() || next.Type() != "Bearer" || next.Expiry.IsZero() || (next.Extra("scope") != nil && next.Extra("scope") != p.scope) {
+		if !next.Valid() || next.Type() != "Bearer" || next.Expiry.IsZero() || (next.Extra("scope") != nil && !p.accepts(next.Extra("scope"))) {
 			return nil, false
 		}
 		if next.RefreshToken == "" {

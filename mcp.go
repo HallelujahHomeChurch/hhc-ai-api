@@ -126,8 +126,11 @@ func (t mcpHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 	return res, nil
 }
 func readMCP(ctx context.Context, transport *http.Client, endpoint, name string, args any, pages int, active func() bool) (*mcp.CallToolResult, bool) {
+	return callReadTool(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint, DisableStandaloneSSE: true, MaxRetries: -1, MaxEventSize: 256 << 10, HTTPClient: transport}, name, args, pages, active)
+}
+func callReadTool(ctx context.Context, transport mcp.Transport, name string, args any, pages int, active func() bool) (*mcp.CallToolResult, bool) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "hhc-chat", Version: "1"}, &mcp.ClientOptions{Logger: slog.New(slog.DiscardHandler)})
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint, DisableStandaloneSSE: true, MaxRetries: -1, MaxEventSize: 256 << 10, HTTPClient: transport}, nil)
+	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		return nil, false
 	}
@@ -219,7 +222,7 @@ func (g *accessGate) mcpPanel(w http.ResponseWriter, r *http.Request, v accessSe
 			}
 			row["provider"] = item.OAuth.Provider
 			if len(d) == 0 {
-				_, linked, err := g.mcp.links.status(r.Context(), g.mcp.links.owner(v.user, item, driveSearch))
+				_, linked, err := g.mcp.links.status(r.Context(), g.mcp.links.owner(v.user, item, item.OAuth.provider()))
 				if err != nil {
 					w.WriteHeader(503)
 					return

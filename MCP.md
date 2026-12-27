@@ -52,12 +52,26 @@
 
 ## 個人 OAuth 唯讀查詢（隔離驗收）
 
-Google Drive 是第一個個人 OAuth 來源。沿用相同目錄、共用 Skill、角色與本人二次確認機制。身分憑證保留在登入代理，不將 HHC 身分標頭傳送給外部供應商。現階段只提供檔名查詢。尚未掛載正式設定。
+Google Drive 是第一個個人 OAuth 來源。沿用相同目錄、共用 Skill、角色與本人二次確認機制。身分憑證保留在登入代理，不將 HHC 身分標頭傳送給外部供應商。首批只顯示檔案名稱或設計標題，每次最多十筆。尚未掛載正式設定。
 
 - 建立多人使用的 [Google Drive MCP](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server) Web OAuth 用戶端，啟用 AI agent 選項。以 AI 入口加上 `/hhc/connections/callback` 作為唯一回呼。不要沿用 Account 的登入用戶端。
 - 目錄保留 ID、Label、Role、Skill。Tool 固定為 `search_files`，OAuth 物件包含 Provider（drive）、ClientID、ClientSecret。三項靜態服務欄位 Endpoint、Token、Choices 不得同時配置。整份目錄由受保護的服務端掛載，禁止提交到 Git。未配置時保持關閉。
 - 同工在唯讀工具選擇該項目，點「連結 Google Drive」，前往 Google 授權，再回原分頁更新狀態。每次連結以五分鐘一次性 state 與 PKCE 綁定當前 AI 工作階段及工具設定。僅接受 `drive.metadata.readonly`。未取得 refresh token 則拒絕建立連結。
-- 個人授權綁定 HHC 帳號、供應商、OAuth 用戶端與 scope。登出終止 AI 工作階段，同一人重新登入且仍有權限時可沿用連結。管理員也不能代用。使用前自動續期，同一人並行請求在資料列上序列化。供應商回覆 invalid_grant 時清除連結，暫時故障保留原授權且不重送操作。「解除連結」即清除此帳號在所有裝置上的本地授權，未完成的回呼和舊確認同步失效。Google 端撤銷另由本人管理。
+- 個人授權綁定 HHC 帳號、供應商、租戶、OAuth 用戶端與 scope。登出終止 AI 工作階段，同一人重新登入且仍有權限時可沿用連結。管理員也不能代用。使用前自動續期，同一人並行請求在資料列上序列化。供應商回覆 invalid_grant 時清除連結，暫時故障保留原授權且不重送操作。「解除連結」即清除此帳號在所有裝置上的本地授權，未完成的回呼和舊確認同步失效。Google 端撤銷另由本人管理。
 - 正式啟用前須獨立預覽並核准資料庫、密鑰和掛載。由遷移身分在 hhc_ai 執行 mcp_links.sql，僅授予 hhc_mcp_links 對該表 SELECT、INSERT、UPDATE。登入代理單獨掛入 HHC_MCP_DATABASE_URL（postgresql、sslmode=verify-full）和 HHC_MCP_DATA_KEY（Key Vault 的獨立隨機 32 bytes，標準 Base64）。授權資料以 AES-256-GCM 加密並綁定所有者及連結版本。部署不自動建表。更換資料金鑰前須另行規劃重加密和索引搬移，直接更換會使舊連結失效。停用時移除目錄與專用掛載。
 - 依 [search_files 結構](https://developers.google.com/workspace/drive/api/reference/mcp/tools_list/search_files) 接受檔名片段。固定查詢條件、最多十筆、排除內容片段，僅顯示檔名。不讓模型組查詢式，不將檔名或結果傳給模型。更換連結、切換工作階段、改參數、撤權或重送均不得沿用舊確認。
-- 隔離驗收須將 AI_TEST_DATABASE_URL 指向可拋棄的 PostgreSQL，再以 `go test -race -run 'TestDurableMCPGrant|TestDriveMetadataOnly|TestPersonalMCPIsolation|TestMCP' .` 和 `node mcp.browser.test.js` 執行。真實驗收需另核對 Google 專案與同意畫面、組織政策、實際工具清單與回傳格式，先限測試帳號與無敏感性的檔名。沒有登入代理專用的正式掛載、發布預覽與回復證據前不得開通。
+- 隔離驗收須將 AI_TEST_DATABASE_URL 指向可拋棄的 PostgreSQL，再以 `go test -race -run 'TestCloudOffline|TestOneDriveMCP|TestCanvaMCP|TestDurableMCPGrant|TestDriveMetadataOnly|TestPersonalMCPIsolation|TestMCP' .` 和 `node mcp.browser.test.js` 執行。真實驗收需另核對 Google 專案與同意畫面、組織政策、實際工具清單與回傳格式，先限測試帳號與無敏感性的檔名。沒有登入代理專用的正式掛載、發布預覽與回復證據前不得開通。
+
+### OneDrive 與 Canva
+
+所有來源共用上述查詢入口、持久授權和一次性確認。每個服務各自註冊一個 Web OAuth 用戶端，分別使用 AI 入口下的固定回呼。跨供應商回呼一律拒絕。服務端限定工具、目的地和權限，不接受聊天或模型提供的網址、路徑、租戶或權杖。共用 Skill 和角色仍從既有目錄設定。
+
+| OAuth.Provider | Tool | 回呼 | 授權範圍 |
+|---|---|---|---|
+| drive | search_files | /hhc/connections/callback | drive.metadata.readonly 和離線存取 |
+| onedrive | onedrive_search_names | /hhc/connections/onedrive/callback | 單一教會租戶的 Files.Read 委派權限與 offline_access |
+| canva | search-designs | /hhc/connections/canva/callback | design:meta:read |
+
+- OneDrive 須額外設定 OAuth.Tenant，使用 Entra 租戶與用戶端的 GUID。其他供應商不填此欄。採用同一程序內的 MCP 工具與記憶體傳輸，每次只有當事人的短效憑證。工具只向 [Microsoft Graph 個人雲端硬碟搜尋](https://learn.microsoft.com/en-us/graph/api/driveitem-search) 送出 GET，指定只選 name。Graph 可能以檔案內容比對關鍵字。委派 Files.Read 本身可讀文件，應用僅取名稱。未開放下載、上傳、全租戶權限或 Work IQ 通用問答。
+- Canva 需建立 [Canva MCP 用戶端](https://www.canva.dev/docs/apps/mcp/access/)，使用其 [MCP OAuth 中繼資料](https://www.canva.com/.well-known/oauth-authorization-server)。只調用 [search-designs](https://www.canva.dev/docs/apps/mcp/tools/search-designs/)，不轉送連結、預覽、文字或續頁代碼。僅權杖端點接受用戶端驗證。
+- 上線前逐個核對實際回傳 scope、refresh token、撤銷及再次登入。遠端工具如沒有唯讀標記或要求更廣權限，就停止驗收。不得以共用帳號或舊服務憑證代替。未實測前保持未登錄。
