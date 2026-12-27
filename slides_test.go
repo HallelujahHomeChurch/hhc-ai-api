@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,31 +32,56 @@ func (slideIdentity) GetToken(_ context.Context, opts azpolicy.TokenRequestOptio
 }
 
 func TestSlidesConfig(t *testing.T) {
-	for _, k := range []string{"CLIENT_ID", "DRIVE_ID", "FOLDER_ID", "FOLDER_NAME"} {
+	for _, k := range []string{"TENANT_ID", "CLIENT_ID", "DRIVE_ID", "FOLDER_ID", "FOLDER_NAME"} {
 		t.Setenv("HHC_SLIDES_"+k, "")
 	}
 	d := new(desk)
-	if d.initSlides() != nil || d.slides != nil {
+	read := func(string) ([]byte, error) { return nil, ErrUnavailable }
+	if d.initSlides(read) != nil || d.slides != nil {
 		t.Fatal("enabled by default")
 	}
 	const client = "11111111-1111-4111-8111-111111111111"
 	t.Setenv("HHC_SLIDES_CLIENT_ID", client)
-	if d.initSlides() == nil {
+	if d.initSlides(read) == nil {
 		t.Fatal("partial config")
 	}
 	t.Setenv("HHC_SLIDES_DRIVE_ID", "drive")
 	t.Setenv("HHC_SLIDES_FOLDER_ID", "folder")
 	t.Setenv("HHC_SLIDES_FOLDER_NAME", "詩歌投影片驗收")
+	t.Setenv("HHC_SLIDES_TENANT_ID", "33333333-3333-4333-8333-333333333333")
 	t.Setenv("AZURE_CLIENT_ID", client)
-	if d.initSlides() == nil {
+	if d.initSlides(read) == nil {
 		t.Fatal("reused identity")
 	}
 	t.Setenv("AZURE_CLIENT_ID", "22222222-2222-4222-8222-222222222222")
-	if d.initSlides() != nil || d.slides == nil || d.slides.client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+	if d.initSlides(read) == nil {
+		t.Fatal("missing certificate")
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour)}
+	read = func(path string) ([]byte, error) {
+		if path != slidesCertificate {
+			t.Fatal("unexpected mount")
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})...), nil
+	}
+	if d.initSlides(read) != nil || d.slides == nil || d.slides.client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
 		t.Fatal("invalid client")
 	}
+	tmpl.NotAfter = time.Now().Add(-time.Second)
+	if d.initSlides(read) == nil {
+		t.Fatal("expired certificate")
+	}
+	tmpl.NotAfter = time.Now().Add(time.Hour)
 	t.Setenv("HHC_SLIDES_FOLDER_ID", "other/../folder")
-	if d.initSlides() == nil {
+	if d.initSlides(read) == nil {
 		t.Fatal("unsafe folder")
 	}
 }

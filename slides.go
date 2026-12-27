@@ -40,16 +40,36 @@ var graphID = regexp.MustCompile(`^[a-zA-Z0-9_!.-]{5,180}$`)
 var slideTitle = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} _（）()、，。！＋「」『』·－-]{0,79}$`)
 var reservedTitle = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])$`)
 
-func (d *desk) initSlides() error {
+const slidesCertificate = "/run/secrets/slides/client.pem"
+
+func (d *desk) initSlides(readFile func(string) ([]byte, error)) error {
+	tenant := os.Getenv("HHC_SLIDES_TENANT_ID")
 	client, drive, folder, label := os.Getenv("HHC_SLIDES_CLIENT_ID"), os.Getenv("HHC_SLIDES_DRIVE_ID"), os.Getenv("HHC_SLIDES_FOLDER_ID"), os.Getenv("HHC_SLIDES_FOLDER_NAME")
-	if client == "" && drive == "" && folder == "" && label == "" {
+	if tenant == "" && client == "" && drive == "" && folder == "" && label == "" {
 		return nil
 	}
-	id, err := uuid.Parse(client)
-	if d == nil || err != nil || id == uuid.Nil || client != id.String() || strings.EqualFold(client, os.Getenv("AZURE_CLIENT_ID")) || !graphID.MatchString(drive) || !graphID.MatchString(folder) || (label != "詩歌投影片" && label != "詩歌投影片驗收") {
+	tenantID, err := uuid.Parse(tenant)
+	if err != nil || tenantID == uuid.Nil || tenantID.String() != tenant {
 		return ErrUnavailable
 	}
-	cred, err := azidentity.NewManagedIdentityCredential(&azidentity.ManagedIdentityCredentialOptions{ID: azidentity.ClientID(client)})
+	id, err := uuid.Parse(client)
+	if d == nil || err != nil || id == uuid.Nil || client != id.String() || strings.EqualFold(client, os.Getenv("AZURE_CLIENT_ID")) ||
+		!graphID.MatchString(drive) || !graphID.MatchString(folder) || (label != "詩歌投影片" && label != "詩歌投影片驗收") {
+		return ErrUnavailable
+	}
+	// A container-app managed identity would also be callable by other main
+	// containers. Only the account sidecar mounts the pinned certificate.
+	raw, err := readFile(slidesCertificate)
+	if err != nil || len(raw) > 32768 {
+		return ErrUnavailable
+	}
+	certs, key, err := azidentity.ParseCertificates(raw, nil)
+	clear(raw)
+	now := time.Now()
+	if err != nil || len(certs) != 1 || now.Before(certs[0].NotBefore) || !now.Before(certs[0].NotAfter) {
+		return ErrUnavailable
+	}
+	cred, err := azidentity.NewClientCertificateCredential(tenant, client, certs, key, nil)
 	if err != nil {
 		return ErrUnavailable
 	}
