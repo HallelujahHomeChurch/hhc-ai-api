@@ -108,12 +108,10 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 ## Laptop-audio 工作機發布
 
-前提是用量版已驗收，inference 與 account 均在同一筆已發布的 api 映像摘要上，chat 保留回環轉送。先另案核准與核對私有 ai-worker-state 容器、caller-webui 的容器資料權與 alive-vault 單筆 hhc-webui-worker-token 讀權。工作機與 Key Vault 須已安全交付同一專用認證。這裡不建立認證、權限、容器、Gateway 路由或排程。
+先完成用量版驗收。確認 inference 與 account 均使用已核准的用量版映像，chat 保留回環轉送。以下各步只用工作機版 main 的新發布收據，先留空 reviewed 預覽，核准後填入當步摘要。任何其他差異都停止。既有文件儲存、生命週期、模型和費率保持原設定。
 
-將受保護環境 ai-bootstrap 的 AI_WORKER_BINDING 設為僅有兩欄的 JSON。usageDigest 取自已部署用量版的 api 收據，為 64 位小寫十六進位，不含 sha256 前綴。version 為專用 Key Vault 秘密的 32 位小寫十六進位版本。不可填入密碼、Bearer 或自訂網址。
-
-使用工作機版 main 的新收據，逐步以空白 reviewed 預覽，核准後填入該步摘要。每次操作均重新核對兩個服務、身分、版本及原始設定。
-
-1. `worker-webui` 更新 account 映像並加入 HHC_WORKER_TOKEN 的固定版本參照。只有 account 注入這個環境變數。caller-webui 是同一個 Container App 的共用受控身分，容器間未提供獨立的身分隔離。inference、chat、document-worker、NAS、模型及費率不變。
-2. 驗收一般同工、未登入及無效裝置憑證皆遭拒絕。只有全域管理員可派工。先以隔離測試資料核對認領與結果，再另外決定正式啟用時點。
-3. 如需回復，先停派並確認已認領工作的狀態。`worker-webui-rollback` 還原用量版 account，移除環境參照。確認舊修訂已退出才可預覽 `worker-webui-cleanup`，單獨移除 App 的 worker-token 參照。若部署未完全接手或清理遭拒，先核實流量與 App 的參照，禁止盲目重試。Key Vault 版本、資料與權限的清理另案處理。
+1. `worker-migrate` 僅覆寫一次手動執行，沿用原 Job。核對 hhc_ai 新增 ai_worker_job 及兩個部分唯一索引。無自動授權。由資料庫擁有者核對既有 AI 執行身分，經獨立審查只授此表 SELECT、INSERT、UPDATE、DELETE。DELETE 僅用於下次確認時清除滿 30 天已結案紀錄，保留結果未知的工作。不得新增用量帳本刪除權、DDL、跨服務角色或擴大預設權限。確認 WebUI、工作機和其他服務均無表權限。
+2. `worker-inference` 帶入當版成功的 migration_execution，僅改 API 映像。/readyz 檢查結構和執行權限。派工沿用四條連線的池，每個副本同時最多一個派工交易，三秒逾時。認領和第一次執行前由 account 重驗管理員，交易中核對工作、使用者和工作階段。工作機無資料庫憑證。
+3. 另審工作機專用隨機認證、安全交付與 caller-webui 僅限 hhc-webui-worker-token 的讀權。受保護環境 ai-bootstrap 的 AI_WORKER_BINDING 僅填 usageDigest（用量版 64 位映像摘要）及 version（Key Vault 秘密的 32 位版本），均為小寫十六進位。禁止填入密碼、Bearer 或自訂網址。
+4. `worker-webui` 僅更新 account 映像並加入 HHC_WORKER_TOKEN 的固定版本參照。caller-webui 為同一 App 的共用身分，容器之間無獨立 Azure 身分隔離。原生工作機僅以合成資料驗證。一般同工、未登入及無效裝置認證均應被拒，核對兩位管理員互不可查、撤權、重播、結果未知與斷線補報。
+5. 回復時先停派並核對現場結果。`worker-webui-rollback` 還原用量版 account 並移除環境參照。舊修訂退出後以 `worker-webui-cleanup` 單獨移除 App 的 worker-token 參照，最後才可用 `worker-inference-rollback` 回復 API。保留工作表與收據。憑證及權限撤除另審，不盲目重送失聯工作。

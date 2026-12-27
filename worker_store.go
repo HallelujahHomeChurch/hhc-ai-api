@@ -1,72 +1,266 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"io"
-	"regexp"
+	"net/http"
+	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
-	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
-	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
+	"github.com/google/uuid"
 )
 
-// documents/ expires after one day. Never place job state under its lifecycle.
-const workerBucket = "ai-worker-state"
-const workerKey = "workers/v1/laptop-audio.json"
-const maxWorkerState = 512 << 10
+const workerAPI = uiBase + "/worker"
 
-type workerStore interface {
-	load(context.Context) ([]byte, string, error)
-	save(context.Context, []byte, string) error
+// Leave the rest of the existing pool available to inference and usage queries.
+var workerSlot = make(chan struct{}, 1)
+
+type workerCommand struct {
+	Action, ID, Actor, Session, Source, State string
+	Count                                     int
+	Until                                     int64
 }
 
-type workerBlob struct{ client *azblob.Client }
-
-func newWorkerStore(s blobStore) workerStore { return workerBlob{s.client} }
-
-// Only a single strong, quoted Azure ETag can authorize replacement.
-var workerETag = regexp.MustCompile(`^"[!#-~]{1,128}"$`)
-
-func (s workerBlob) load(ctx context.Context) ([]byte, string, error) {
-	r, err := s.client.DownloadStream(ctx, workerBucket, workerKey, nil)
-	if bloberror.HasCode(err, bloberror.BlobNotFound) {
-		return nil, "", nil
-	}
-	if err != nil {
-		return nil, "", ErrUnavailable
-	}
-	defer r.Body.Close()
-	if r.ETag == nil || !workerETag.MatchString(string(*r.ETag)) {
-		return nil, "", ErrUnavailable
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxWorkerState+1))
-	if err != nil || len(raw) == 0 || len(raw) > maxWorkerState {
-		return nil, "", ErrUnavailable
-	}
-	return raw, string(*r.ETag), nil
+type workerReply struct {
+	Status int
+	Job    splitJob
+	Jobs   []splitJob
 }
 
-func (s workerBlob) save(ctx context.Context, raw []byte, etag string) error {
-	if len(raw) == 0 || len(raw) > maxWorkerState {
-		return ErrUnavailable
+func validReport(state string, count int) bool {
+	switch state {
+	case "completed":
+		return count >= 1 && count <= 200
+	case "running", "failed", "unknown":
+		return count == 0
 	}
-	var cond blob.ModifiedAccessConditions
-	if etag == "" {
-		tag := azcore.ETag("*")
-		cond.IfNoneMatch = &tag
-	} else {
-		if !workerETag.MatchString(etag) {
-			return ErrUnavailable
+	return false
+}
+
+func (c workerCommand) valid() bool {
+	want := workerCommand{Action: c.Action}
+	bound := ownerPrefix.MatchString(c.Actor) && ownerPrefix.MatchString(c.Session)
+	switch c.Action {
+	case "list":
+		if !ownerPrefix.MatchString(c.Actor) {
+			return false
 		}
-		tag := azcore.ETag(etag)
-		cond.IfMatch = &tag
+		want.Actor = c.Actor
+	case "submit":
+		if !bound || !ownerPrefix.MatchString(c.Source) || c.Until <= 0 {
+			return false
+		}
+		want.Actor, want.Session, want.Source, want.Until = c.Actor, c.Session, c.Source, c.Until
+	case "pending":
+	case "claim", "lookup", "report":
+		id, e := uuid.Parse(c.ID)
+		if e != nil || id.Version() != 4 || id.String() != c.ID {
+			return false
+		}
+		want.ID = c.ID
+		if c.Action == "claim" || (c.Action == "report" && c.State == "running") {
+			if !bound {
+				return false
+			}
+			want.Actor, want.Session = c.Actor, c.Session
+		}
+		if c.Action == "report" {
+			if !validReport(c.State, c.Count) {
+				return false
+			}
+			want.State, want.Count = c.State, c.Count
+		}
+	default:
+		return false
 	}
-	_, err := s.client.UploadBuffer(ctx, workerBucket, workerKey, raw, &azblob.UploadBufferOptions{
-		AccessConditions: &blob.AccessConditions{ModifiedAccessConditions: &cond},
-	})
+	return c == want
+}
+
+func (s *service) serveWorker(w http.ResponseWriter, r *http.Request) {
+	var c workerCommand
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1025))
+	if err != nil || len(raw) > 1024 || len(r.Header.Values("Content-Type")) != 1 || r.Header.Get("Content-Type") != "application/json" || len(r.Header.Values("Content-Encoding")) != 0 || len(r.Header.Values("Cookie")) != 0 || len(r.Header.Values("Origin")) != 0 || json.Unmarshal(raw, &c) != nil || !c.valid() {
+		reject(w, 400)
+		return
+	}
+	// Only the sidecar's canonical encoding is accepted, including exact keys.
+	canonical, _ := json.Marshal(c)
+	if !bytes.Equal(raw, canonical) {
+		reject(w, 400)
+		return
+	}
+	db, ok := s.ledger.(database)
+	if !ok {
+		reject(w, 503)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	select {
+	case workerSlot <- struct{}{}:
+		defer func() { <-workerSlot }()
+	case <-ctx.Done():
+		reject(w, 503)
+		return
+	}
+	reply, err := db.worker(ctx, c)
 	if err != nil {
-		return ErrUnavailable
+		reject(w, 503)
+		return
 	}
-	return nil
+	workerJSON(w, reply)
+}
+
+// A partial migration or an overprivileged runtime must not receive traffic.
+func (d database) workerReady(ctx context.Context) bool {
+	var ok bool
+	err := d.QueryRowContext(ctx, `SELECT
+  has_table_privilege('ai_worker_job','SELECT') AND has_table_privilege('ai_worker_job','INSERT')
+  AND has_table_privilege('ai_worker_job','UPDATE') AND has_table_privilege('ai_worker_job','DELETE')
+  AND NOT has_table_privilege('ai_worker_job','TRUNCATE,TRIGGER,REFERENCES')
+  AND NOT has_table_privilege('ai_budget','DELETE,TRUNCATE')
+  AND NOT has_table_privilege('ai_attempt','DELETE,TRUNCATE')
+  AND NOT EXISTS (SELECT ai_attempt.actor FROM ai_attempt, ai_budget LIMIT 0)
+  AND NOT EXISTS (SELECT `+workerColumns+` FROM ai_worker_job LIMIT 0)`).Scan(&ok)
+	return err == nil && ok
+}
+
+func (d database) worker(ctx context.Context, c workerCommand) (workerReply, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return workerReply{}, err
+	}
+	defer tx.Rollback()
+	// Serialize the single device across replicas. No network calls to IAM under lock.
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext('hhc-ai-worker'),1)"); err != nil {
+		return workerReply{}, err
+	}
+	var now int64
+	if err = tx.QueryRowContext(ctx, "SELECT floor(extract(epoch from clock_timestamp()))::bigint").Scan(&now); err != nil {
+		return workerReply{}, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE ai_worker_job SET state=CASE WHEN state='running' THEN 'unknown' ELSE 'expired' END
+ WHERE (state='queued' AND created_at <= $1) OR (state='claimed' AND updated_at <= $1)
+ OR (state='running' AND (updated_at <= $1 OR started_at <= $2))`, now-120, now-14400); err != nil {
+		return workerReply{}, err
+	}
+	reply, err := c.apply(ctx, tx, now)
+	if err != nil {
+		return workerReply{}, err
+	}
+	return reply, tx.Commit()
+}
+
+const workerColumns = "job_id,source_id,state,file_count,created_at,started_at,updated_at,actor,session_binding"
+
+func (j *splitJob) scan(row interface{ Scan(...any) error }) error {
+	return row.Scan(&j.ID, &j.Source, &j.State, &j.Count, &j.Created, &j.Started, &j.Updated, &j.Actor, &j.Session)
+}
+
+func (c workerCommand) apply(ctx context.Context, tx *sql.Tx, now int64) (workerReply, error) {
+	cutoff := now - 30*86400
+	conflict := workerReply{Status: 409}
+	done := workerReply{Status: 204}
+	var j splitJob
+	switch c.Action {
+	case "list":
+		rows, err := tx.QueryContext(ctx, "SELECT "+workerColumns+` FROM ai_worker_job WHERE actor=$1 AND (created_at>$2 OR state='unknown') ORDER BY created_at DESC,job_id LIMIT 1000`, c.Actor, cutoff)
+		if err != nil {
+			return workerReply{}, err
+		}
+		defer rows.Close()
+		result := workerReply{Status: 200, Jobs: []splitJob{}}
+		for rows.Next() {
+			if err = j.scan(rows); err != nil {
+				return workerReply{}, err
+			}
+			j.Actor, j.Session = "", ""
+			result.Jobs = append(result.Jobs, j)
+		}
+		return result, rows.Err()
+	case "submit":
+		if c.Until <= now || c.Until > now+120 {
+			return workerReply{Status: 403}, nil
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM ai_worker_job WHERE created_at<=$1 AND state IN ('completed','failed','expired')", cutoff); err != nil {
+			return workerReply{}, err
+		}
+		err := tx.QueryRowContext(ctx, "SELECT job_id,actor FROM ai_worker_job WHERE source_id=$1 AND state<>'expired'", c.Source).Scan(&j.ID, &j.Actor)
+		if err == nil {
+			if j.Actor != c.Actor {
+				return conflict, nil
+			}
+			return workerReply{Status: 200, Job: splitJob{ID: j.ID}}, nil
+		}
+		if err != sql.ErrNoRows {
+			return workerReply{}, err
+		}
+		var count int
+		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM ai_worker_job").Scan(&count); err != nil {
+			return workerReply{}, err
+		}
+		if count >= 1000 {
+			return workerReply{Status: 429}, nil
+		}
+		j.ID = uuid.NewString()
+		err = tx.QueryRowContext(ctx, `INSERT INTO ai_worker_job(job_id,source_id,actor,session_binding,state,created_at,updated_at)
+   VALUES ($1,$2,$3,$4,'queued',$5,$5) ON CONFLICT DO NOTHING RETURNING job_id`, j.ID, c.Source, c.Actor, c.Session, now).Scan(&j.ID)
+		if err == sql.ErrNoRows {
+			return conflict, nil
+		}
+		return workerReply{Status: 200, Job: j}, err
+	case "pending":
+		err := j.scan(tx.QueryRowContext(ctx, "SELECT "+workerColumns+" FROM ai_worker_job WHERE state='queued'"))
+		if err == sql.ErrNoRows {
+			return done, nil
+		}
+		return workerReply{Status: 200, Job: j}, err
+	}
+	err := j.scan(tx.QueryRowContext(ctx, "SELECT "+workerColumns+" FROM ai_worker_job WHERE job_id=$1 FOR UPDATE", c.ID))
+	if err == sql.ErrNoRows {
+		return workerReply{Status: 404}, nil
+	}
+	if err != nil {
+		return workerReply{}, err
+	}
+	switch c.Action {
+	case "lookup":
+		return workerReply{Status: 200, Job: j}, nil
+	case "claim":
+		if j.State != "queued" || j.Actor != c.Actor || j.Session != c.Session {
+			return conflict, nil
+		}
+		j.State = "claimed"
+		done = workerReply{Status: 200, Job: splitJob{ID: j.ID, Source: j.Source, Updated: now}}
+	case "report":
+		if !j.active() {
+			if (j.State == c.State && j.Count == c.Count) || (j.State == "expired" && c.State == "unknown") {
+				return done, nil
+			}
+			if j.State != "unknown" || c.State == "running" {
+				return conflict, nil
+			}
+		}
+		if j.State == "queued" || (c.State == "completed" && j.Started == 0) {
+			return conflict, nil
+		}
+		if c.State == "running" {
+			if c.Actor != j.Actor || c.Session != j.Session {
+				return conflict, nil
+			}
+			if j.State == "claimed" {
+				j.Started = now
+			}
+		}
+		if j.State == "claimed" && c.State == "unknown" {
+			c.State = "expired"
+		}
+		j.State, j.Count = c.State, c.Count
+	default:
+		return conflict, nil
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE ai_worker_job SET state=$2,file_count=$3,started_at=$4,updated_at=$5 WHERE job_id=$1", j.ID, j.State, j.Count, j.Started, now)
+	return done, err
 }

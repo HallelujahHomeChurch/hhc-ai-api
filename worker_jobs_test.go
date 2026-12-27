@@ -1,48 +1,41 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-// The real Blob adapter's conditional writes have separate HTTP tests.
-type splitMemory struct {
-	sync.Mutex
-	raw  []byte
-	etag string
-}
+const workerTestOrigin = "https://hhc-ai-api.internal.test.region.azurecontainerapps.io"
 
-func (m *splitMemory) load(context.Context) ([]byte, string, error) {
-	m.Lock()
-	defer m.Unlock()
-	return m.raw, m.etag, nil
+type splitFixture struct {
+	*agentFixture
+	db database
 }
-func (m *splitMemory) save(_ context.Context, raw []byte, tag string) error {
-	m.Lock()
-	defer m.Unlock()
-	if m.etag != tag {
-		return ErrUnavailable
-	}
-	m.raw, m.etag = raw, uuid.NewString()
-	return nil
-}
-
-type splitFixture struct{ *agentFixture }
 
 func setupSplit(t *testing.T) splitFixture {
 	a := agentSetup(t)
-	a.g.desk = &desk{master: []byte(strings.Repeat("m", 32))}
-	a.g.worker = &workerQueue{store: &splitMemory{}, token: strings.Repeat("t", 43)}
-	return splitFixture{a}
+	db := testDB(t)
+	db.SetMaxOpenConns(4)
+	token := strings.Repeat("a", 43)
+	api := &service{routes: map[string]route{"webui": {token: token}}, ledger: db}
+	client := &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != workerTestOrigin+workerAPI || len(r.Header) != 2 || r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("unexpected worker API request")
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w.Result(), nil
+	})}
+	a.g.desk = &desk{master: []byte(strings.Repeat("m", 32)), ai: workerTestOrigin, token: token, client: client}
+	a.g.worker = &workerQueue{token: strings.Repeat("t", 43)}
+	return splitFixture{a, db}
 }
 
 func splitRequest(path, cookie, body string) *http.Request {
@@ -117,14 +110,13 @@ func (a splitFixture) report(id, state string, count, status int) {
 
 func (a splitFixture) change(edit func(*splitJob)) {
 	a.t.Helper()
-	q := a.g.worker
-	jobs, tag, err := q.load(a.t.Context(), time.Now().Unix())
-	if err != nil || len(jobs) != 1 {
-		a.t.Fatal("expected one job")
+	var j splitJob
+	if err := j.scan(a.db.QueryRow("SELECT " + workerColumns + " FROM ai_worker_job")); err != nil {
+		a.t.Fatal(err)
 	}
-	edit(&jobs[0])
-	if !q.save(a.t.Context(), jobs, tag) {
-		a.t.Fatal("fixture save")
+	edit(&j)
+	if _, err := a.db.Exec("UPDATE ai_worker_job SET actor=$1,created_at=$2,started_at=$3,updated_at=$4 WHERE job_id=$5", j.Actor, j.Created, j.Started, j.Updated, j.ID); err != nil {
+		a.t.Fatal(err)
 	}
 }
 
@@ -164,7 +156,7 @@ func TestWorkerPanelAdmission(t *testing.T) {
 	a.post("/hhc/split", "two", `{"action":"list"}`, 403)
 }
 
-func TestWorkerRequiresDistinctCredentialAndStorage(t *testing.T) {
+func TestWorkerRequiresDistinctCredentialAndPrivateAPI(t *testing.T) {
 	g := &accessGate{secret: strings.Repeat("s", 43)}
 	t.Setenv("HHC_WORKER_TOKEN", "")
 	if g.initWorker() != nil || g.worker != nil {
@@ -172,9 +164,9 @@ func TestWorkerRequiresDistinctCredentialAndStorage(t *testing.T) {
 	}
 	t.Setenv("HHC_WORKER_TOKEN", strings.Repeat("w", 43))
 	if g.initWorker() == nil {
-		t.Fatal("missing storage")
+		t.Fatal("missing private API")
 	}
-	g.desk = &desk{token: strings.Repeat("a", 43), store: blobStore{}}
+	g.desk = &desk{token: strings.Repeat("a", 43), ai: workerTestOrigin}
 	for _, secret := range []string{"short", strings.Repeat("/", 43), g.secret, g.desk.token} {
 		t.Setenv("HHC_WORKER_TOKEN", secret)
 		if g.initWorker() == nil || g.worker != nil {
@@ -230,6 +222,7 @@ func TestWorkerContractAndReplay(t *testing.T) {
 		t.Fatal("invalid claim lifetime")
 	}
 	a.post(workerPath+"claim", "", "{}", 204)
+	a.report("invalid", "running", 0, 400)
 	a.report(uuid.NewString(), "running", 0, 404)
 	a.report(id, "completed", 1, 409)
 	a.report(id, "running", 1, 400)

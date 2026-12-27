@@ -52,7 +52,9 @@ func (d *desk) post(ctx context.Context, url string, in, out any) error {
 		return e
 	}
 	r.Header.Set("Content-Type", "application/json")
-	if url == d.ai+uiBase+"/chat/completions" {
+	if url == d.ai+workerAPI {
+		r.Header.Set("Authorization", "Bearer "+d.token)
+	} else if url == d.ai+uiBase+"/chat/completions" {
 		r.Header.Set("Authorization", "Bearer "+d.token)
 		if user, ok := ctx.Value(usageUserKey{}).(string); ok {
 			attachActor(r, user, d.token)

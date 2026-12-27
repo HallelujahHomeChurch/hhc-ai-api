@@ -12,18 +12,14 @@ import (
 	"net/http"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 const workerPath = "/hhc/worker/v1/"
 const splitTool = "split-sunday-video-to-mp3"
 
 type workerQueue struct {
-	store workerStore
 	token string
 }
 type splitJob struct {
@@ -46,11 +42,10 @@ func (g *accessGate) initWorker() error {
 	if g.desk == nil || !regexp.MustCompile("^[A-Za-z0-9_-]{43}$").MatchString(secret) || secret == g.desk.token || secret == g.secret {
 		return ErrUnavailable
 	}
-	store, ok := g.desk.store.(blobStore)
-	if !ok {
+	if !chatOrigin.MatchString(g.desk.ai) || !validToken.MatchString(g.desk.token) {
 		return ErrUnavailable
 	}
-	g.worker = &workerQueue{store: newWorkerStore(store), token: secret}
+	g.worker = &workerQueue{token: secret}
 	return nil
 }
 
@@ -79,31 +74,18 @@ func workerJSON(w http.ResponseWriter, v any) {
 func (j splitJob) active() bool {
 	return j.State == "queued" || j.State == "claimed" || j.State == "running"
 }
-func (q *workerQueue) load(ctx context.Context, now int64) ([]splitJob, string, error) {
-	raw, etag, e := q.store.load(ctx)
-	if e != nil {
-		return nil, "", e
+func (d *desk) workerCall(ctx context.Context, c workerCommand) workerReply {
+	var reply workerReply
+	if d.post(ctx, d.ai+workerAPI, c, &reply) != nil {
+		return workerReply{Status: 503}
 	}
-	jobs := []splitJob{}
-	if etag != "" && (json.Unmarshal(raw, &jobs) != nil || jobs == nil) {
-		return nil, "", ErrUnavailable
+	switch reply.Status {
+	case 200, 204, 403, 404, 409, 429:
+		return reply
 	}
-	for i := range jobs {
-		j := &jobs[i]
-		// A lost claim cannot have started work without a committed running ACK.
-		if (j.State == "queued" && now-j.Created >= 120) || (j.State == "claimed" && now-j.Updated >= 120) {
-			j.State = "expired"
-		}
-		if j.State == "running" && (now-j.Updated >= 120 || (j.Started != 0 && now-j.Started >= 4*3600)) {
-			j.State = "unknown"
-		}
-	}
-	return jobs, etag, nil
+	return workerReply{Status: 503}
 }
-func (q *workerQueue) save(ctx context.Context, jobs []splitJob, etag string) bool {
-	raw, err := json.Marshal(jobs)
-	return err == nil && q.store.save(ctx, raw, etag) == nil
-}
+
 func (g *accessGate) workerActor(v accessSession) string {
 	return hex.EncodeToString(g.desk.key(v.user, "worker-owner"))
 }
@@ -147,83 +129,55 @@ func (g *accessGate) workerDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 9*time.Second)
 	defer cancel()
-	now := time.Now().Unix()
-	jobs, etag, err := q.load(ctx, now)
-	if err != nil {
-		w.WriteHeader(503)
-		return
-	}
-	if claim {
-		for i := range jobs {
-			j := &jobs[i]
-			if j.State != "queued" {
-				continue
-			}
-			if !g.workerAdmin(ctx, *j) || time.Now().Unix()-j.Created >= 120 {
-				w.WriteHeader(204)
-				return
-			}
-			j.State, j.Updated = "claimed", now
-			if !q.save(ctx, jobs, etag) {
-				w.WriteHeader(409)
-				return
-			}
-			workerJSON(w, map[string]any{"jobId": j.ID, "tool": splitTool, "sourceId": j.Source, "expiresAt": now + 900})
+	c := workerCommand{Action: "claim"}
+	if !claim {
+		count, err := strconv.Atoi(string(d["count"]))
+		c = workerCommand{Action: "report", ID: workerString(d, "jobId"), State: workerString(d, "state"), Count: count}
+		if err != nil || !validReport(c.State, count) || c.ID == "" {
+			w.WriteHeader(400)
 			return
 		}
-		w.WriteHeader(204)
-		return
 	}
-	id, state := workerString(d, "jobId"), workerString(d, "state")
-	count, err := strconv.Atoi(string(d["count"]))
-	if err != nil || !slices.Contains([]string{"running", "completed", "failed", "unknown"}, state) || (state == "completed" && (count < 1 || count > 200)) || (state != "completed" && count != 0) {
+	if claim || c.State == "running" {
+		lookup := workerCommand{Action: "lookup", ID: c.ID}
+		if claim {
+			lookup.Action = "pending"
+		}
+		if !lookup.valid() {
+			w.WriteHeader(400)
+			return
+		}
+		result := g.desk.workerCall(ctx, lookup)
+		if result.Status != 200 {
+			w.WriteHeader(result.Status)
+			return
+		}
+		j := result.Job
+		if !claim && (j.ID != c.ID || (j.State != "claimed" && j.State != "running")) {
+			w.WriteHeader(409)
+			return
+		}
+		if (claim || j.State == "claimed") && !g.workerAdmin(ctx, j) {
+			if claim {
+				w.WriteHeader(204)
+			} else {
+				denyUI(w)
+			}
+			return
+		}
+		c.ID, c.Actor, c.Session = j.ID, j.Actor, j.Session
+	}
+	if !c.valid() {
 		w.WriteHeader(400)
 		return
 	}
-	for i := range jobs {
-		j := &jobs[i]
-		if j.ID != id {
-			continue
-		}
-		if !j.active() {
-			if (j.State == state && j.Count == count) || (j.State == "expired" && state == "unknown") {
-				w.WriteHeader(204)
-				return
-			}
-			if j.State != "unknown" || state == "running" {
-				w.WriteHeader(409)
-				return
-			}
-			// A delayed terminal receipt can resolve an expired heartbeat, but it
-			// cannot authorize further execution or overwrite a known outcome.
-		}
-		if j.State == "queued" || (state == "completed" && j.Started == 0) {
-			w.WriteHeader(409)
-			return
-		}
-		if state == "running" && j.State == "claimed" {
-			if !g.workerAdmin(ctx, *j) {
-				denyUI(w)
-				return
-			}
-			if time.Now().Unix()-j.Updated >= 120 {
-				w.WriteHeader(409)
-				return
-			}
-			j.Started = now
-		}
-		if j.State == "claimed" && state == "unknown" {
-			state = "expired"
-		}
-		j.State, j.Count, j.Updated = state, count, now
-		if !q.save(ctx, jobs, etag) {
-			w.WriteHeader(409)
-			return
-		}
-		w.WriteHeader(204)
+	result := g.desk.workerCall(ctx, c)
+	if claim && result.Status == 200 {
+		j := result.Job
+		workerJSON(w, map[string]any{"jobId": j.ID, "tool": splitTool, "sourceId": j.Source, "expiresAt": j.Updated + 900})
 		return
 	}
-	w.WriteHeader(404)
+	w.WriteHeader(result.Status)
 }
 
 func (g *accessGate) splitTicket(tab, source string, until int64) string {
@@ -253,25 +207,20 @@ func (g *accessGate) splitPanel(w http.ResponseWriter, r *http.Request, v access
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	actor := g.workerActor(v)
-	jobs, etag, e := q.load(ctx, now)
-	if e != nil {
-		w.WriteHeader(503)
-		return
-	}
-	if !g.isCurrentAdmin(ctx, r, v) {
-		denyUI(w)
-		return
-	}
 	if action == "list" && len(d) == 1 {
-		out := []splitJob{}
-		for _, j := range jobs {
-			if j.Actor == actor && (now-j.Created < 30*86400 || j.State == "unknown") {
-				j.Actor, j.Session = "", ""
-				out = append(out, j)
-			}
+		result := g.desk.workerCall(ctx, workerCommand{Action: "list", Actor: actor})
+		if !g.isCurrentAdmin(ctx, r, v) {
+			denyUI(w)
+			return
 		}
-		slices.Reverse(out)
-		workerJSON(w, out)
+		if result.Status != 200 {
+			w.WriteHeader(result.Status)
+			return
+		}
+		for i := range result.Jobs {
+			result.Jobs[i].Actor, result.Jobs[i].Session = "", ""
+		}
+		workerJSON(w, result.Jobs)
 		return
 	}
 	until, err := strconv.ParseInt(string(d["until"]), 10, 64)
@@ -279,29 +228,14 @@ func (g *accessGate) splitPanel(w http.ResponseWriter, r *http.Request, v access
 		denyUI(w)
 		return
 	}
-	jobs = slices.DeleteFunc(jobs, func(j splitJob) bool { return now-j.Created >= 30*86400 && j.State != "unknown" })
-	for _, j := range jobs {
-		if j.Source == source && j.State != "expired" {
-			if j.Actor == actor {
-				workerJSON(w, map[string]string{"jobId": j.ID})
-				return
-			}
-			w.WriteHeader(409)
-			return
-		}
-		if j.active() {
-			w.WriteHeader(409)
-			return
-		}
-	}
-	if len(jobs) >= 1000 {
-		w.WriteHeader(429)
+	if !g.isCurrentAdmin(ctx, r, v) {
+		denyUI(w)
 		return
 	}
-	j := splitJob{ID: uuid.NewString(), Source: source, Actor: actor, Session: tab, State: "queued", Created: now, Updated: now}
-	if !q.save(ctx, append(jobs, j), etag) {
-		w.WriteHeader(409)
+	result := g.desk.workerCall(ctx, workerCommand{Action: "submit", Actor: actor, Session: tab, Source: source, Until: until})
+	if result.Status != 200 {
+		w.WriteHeader(result.Status)
 		return
 	}
-	workerJSON(w, map[string]string{"jobId": j.ID})
+	workerJSON(w, map[string]string{"jobId": result.Job.ID})
 }

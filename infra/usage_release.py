@@ -16,6 +16,7 @@ import worker_release as worker
 JOB = "8eeb99f66c66b353118408c8f9d0bd9ec121b553e941522c335e18b89dac5e4b"
 INFERENCE_BASE = "8bf103e72b4f8b97458db7d2848d498e04da230e404cf3a332b01f453a5c03f5"
 ACCOUNT = "c25676c570151e677364c969a957a34daea9539676e105fb702416378a16ebff"
+USAGE = "f794ca043d8404ca80bfb9b2da31f9839c9032665b56111c1a234eeeffa842c4"
 FORWARD = {"name": "ENABLE_FORWARD_USER_INFO_HEADERS", "value": "true"}
 # Expected images before the step. Roll back consumers before providers.
 STAGES = {
@@ -24,6 +25,9 @@ STAGES = {
     "usage-webui": ("webui", True, False),
     "usage-webui-rollback": ("webui", True, True),
     "usage-inference-rollback": ("inference", True, False),
+    "worker-migrate": ("migrate", False, True),
+    "worker-inference": ("inference", False, True),
+    "worker-inference-rollback": ("inference", True, True),
     **{stage: ("webui", True, True) for stage in worker.STATES},
 }
 
@@ -103,8 +107,11 @@ def source_images(stage, target, change):
     require(bool(change) == (stage in worker.STATES))
     if change:
         require((change.source, change.destination) == worker.STATES[stage])
-        require(change.usage not in (INFERENCE_BASE, JOB, ACCOUNT))
-        return change.usage, change.before
+        require(change.usage == USAGE)
+        return target, change.before
+    if stage.startswith("worker-"):
+        require(target != USAGE)
+        return target if upgraded else USAGE, USAGE
     return target if upgraded else INFERENCE_BASE, target if forwarding else ACCOUNT
 
 
@@ -112,7 +119,7 @@ def preview(apps, sub, stage, sha, target, bindings, proof, change=None):
     kind, upgraded, forwarding = STAGES[stage]
     require(re.fullmatch("[0-9a-f]{40}", sha) and re.fullmatch("[0-9a-f]{64}", target))
     require(target not in (INFERENCE_BASE, JOB, ACCOUNT))
-    require(bool(proof) == (kind == "migrate" or stage == "usage-inference"))
+    require(bool(proof) == (kind == "migrate" or stage in ("usage-inference", "worker-inference")))
     api, account = source_images(stage, target, change)
     verify_app(apps["inference"], sub, "inference", api, False, bindings)
     verify_app(apps["webui"], sub, "webui", account, forwarding, bindings, change)
@@ -144,7 +151,7 @@ def preview(apps, sub, stage, sha, target, bindings, proof, change=None):
             new = ACCOUNT if forwarding else target
             containers["account"]["image"] = ui.image("account", new)
         else:
-            new = INFERENCE_BASE if upgraded else target
+            new = (USAGE if forwarding else INFERENCE_BASE) if upgraded else target
             containers["inference"]["image"] = ui.image("inference", new)
         verify_app(app, sub, kind, new, not forwarding, bindings)
         body = {"properties": {"template": t}}
@@ -162,7 +169,7 @@ def main():
     kind, _, forwarding = STAGES[stage]
     rollback = stage.endswith("-rollback")
     execution = env.get("MIGRATION_EXECUTION", "")
-    require(bool(execution) == (stage == "usage-inference"))
+    require(bool(execution) == (stage in ("usage-inference", "worker-inference")))
     require(az("account", "show")["id"] == sub and Path("receipt/revision").read_text().strip() == sha)
     target = b.images(Path("receipt/images").read_text().splitlines())["api"]
     raw = env.pop("WORKER_BINDING", "")
@@ -200,7 +207,7 @@ def main():
         require(role["id"].lower() == files.identity(sub, "nas-files").lower()
                 and all(role[k] == base[k] for k in ("clientId", "principalId")))
         api, account = source_images(stage, target, change)
-        active(apps["inference"], "inference", api, False, stage == "usage-inference-rollback")
+        active(apps["inference"], "inference", api, False, rollback and kind == "inference")
         active(apps["webui"], "webui", account, forwarding, rollback and kind == "webui")
         proof = None
         if kind == "migrate" or execution:
@@ -215,7 +222,7 @@ def main():
     if kind == "migrate":
         print(stage, "one execution override only", JOB, "->", target, flush=True)
     else:
-        baseline = ACCOUNT if kind == "webui" else INFERENCE_BASE
+        baseline = ACCOUNT if kind == "webui" else (USAGE if forwarding else INFERENCE_BASE)
         old, new = (target, baseline) if rollback else (baseline, target)
         if change:
             old, new = change.before, change.after
@@ -267,7 +274,7 @@ def main():
         require(files.normalize(p["template"]) == files.normalize(expected_template))
         active(current, kind, new, bool(change) or not rollback, after=True)
         if change:
-            active(read("inference"), "inference", change.usage, False)
+            active(read("inference"), "inference", target, False)
         return True
 
     try:

@@ -15,6 +15,9 @@ PIN = "a"*32
 
 class Usage(unittest.TestCase):
     def setUp(self):
+        pinned = patch.object(u, "USAGE", TARGET)
+        pinned.start()
+        self.addCleanup(pinned.stop)
         f = service.Service()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -126,6 +129,16 @@ class Usage(unittest.TestCase):
         with patch.dict(c, env=c["env"]+[dict(name="AI_BUDGET_JSON", value="{}")]), self.assertRaises(ValueError):
             self.preview("usage-inference")
 
+    def upgrade_worker_api(self):
+        stage = "worker-inference"
+        args = (self.apps, SUB, stage, SHA, "e"*64, self.bindings)
+        with self.assertRaises(ValueError):
+            u.preview(*args, None)
+        with self.assertRaises(ValueError):
+            self.worker_plan(u.worker.DEPLOY)
+        _, body = u.preview(*args, {"execution": RUN})
+        self.apps["inference"]["properties"].update(body["properties"])
+
     def worker_plan(self, stage, usage=TARGET, version=PIN, new="e"*64):
         change = u.worker.Transition(stage, SUB, new, json.dumps(dict(usageDigest=usage, version=version)))
         return u.preview(self.apps, SUB, stage, SHA, new, self.bindings, None, change)
@@ -142,6 +155,7 @@ class Usage(unittest.TestCase):
                 self.worker_plan(u.worker.DEPLOY)
             _, patch_body = self.preview(stage)
             self.apps[u.STAGES[stage][0]]["properties"].update(patch_body["properties"])
+        self.upgrade_worker_api()
         with self.assertRaises(ValueError):
             self.worker_plan(u.worker.DEPLOY, usage="a"*64)
         review, _ = self.worker_plan(u.worker.DEPLOY)
@@ -151,6 +165,7 @@ class Usage(unittest.TestCase):
         for stage in ("usage-inference", "usage-webui"):
             _, body = self.preview(stage)
             self.apps[u.STAGES[stage][0]]["properties"].update(body["properties"])
+        self.upgrade_worker_api()
         before = deepcopy(self.apps)
         p = self.apps["webui"]["properties"]
         def apply(stage):
@@ -238,7 +253,7 @@ class Usage(unittest.TestCase):
             invoke()
             change.assert_called_once()
 
-            # The worker publication follows P1, never touching inference again.
+            # The worker publication must upgrade the private API before the sidecar.
             web = self.apps["webui"]["properties"]
             def update_web(url, body):
                 self.assertIn("hhc-webui", url)
@@ -253,16 +268,40 @@ class Usage(unittest.TestCase):
             invoke()
             before = deepcopy(self.apps)
             receipt = receipt.replace(TARGET, "e"*64)
+            env.update(REVIEWED="", STAGE="worker-migrate")
+            env["REVIEWED"] = invoke()
+            self.assertEqual(len(posts), 1)
+            invoke()
+            self.assertEqual(len(posts), 2)
+            self.assertEqual(posts[1]["containers"][0]["image"], u.ui.image("inference", "e"*64))
+            env.update(REVIEWED="", STAGE="worker-inference", MIGRATION_EXECUTION=RUN)
+            env["REVIEWED"] = invoke()
+            def update_api(url, body):
+                self.assertIn("hhc-ai-api", url)
+                rev = "hhc-ai-api--worker" + str(change.call_count)
+                old.update(body["properties"], latestRevisionName=rev, latestReadyRevisionName=rev)
+            change.side_effect = update_api
+            invoke()
+            upgraded = deepcopy(self.apps["inference"])
+            change.side_effect = update_web
             for stage in u.worker.STATES:
                 prior = change.call_count
-                env.update(REVIEWED="", STAGE=stage, WORKER_BINDING=json.dumps(dict(usageDigest=TARGET, version=PIN)))
+                env.update(REVIEWED="", STAGE=stage, MIGRATION_EXECUTION="", WORKER_BINDING=json.dumps(dict(usageDigest=TARGET, version=PIN)))
                 env["REVIEWED"] = invoke()
                 with patch.dict(env, REVIEWED="stale"), self.assertRaises(ValueError):
                     invoke()
                 self.assertEqual(change.call_count, prior)
                 invoke()
                 self.assertEqual(change.call_count, prior+1)
-                self.assertEqual(self.apps["inference"], before["inference"])
+                self.assertEqual(self.apps["inference"], upgraded)
+                if stage != u.worker.CLEANUP:
+                    with patch.dict(env, STAGE="worker-inference-rollback", WORKER_BINDING="", REVIEWED=""), self.assertRaises(ValueError):
+                        invoke()
+            env.update(REVIEWED="", STAGE="worker-inference-rollback", WORKER_BINDING="")
+            env["REVIEWED"] = invoke()
+            change.side_effect = update_api
+            invoke()
+            self.assertEqual(old["template"], before["inference"]["properties"]["template"])
             for key in ("configuration", "template"):
                 self.assertEqual(web[key], before["webui"]["properties"][key])
 
