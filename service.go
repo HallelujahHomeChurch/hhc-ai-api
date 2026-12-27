@@ -90,14 +90,15 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	models := r.Method == "GET" && r.URL.EscapedPath() == uiBase+"/models"
 	chat := r.Method == "POST" && r.URL.EscapedPath() == uiBase+"/chat/completions"
 	usage := r.Method == "GET" && r.URL.EscapedPath() == uiBase+"/usage"
-	if models || chat || usage {
+	worker := r.Method == "POST" && r.URL.EscapedPath() == workerAPI
+	if models || chat || usage || worker {
 		work = "webui"
 	} else if strings.HasPrefix(work, "webui") {
 		reject(w, 404)
 		return
 	}
 	rt, ok := s.routes[work]
-	if !ok || (!models && !chat && !usage && (r.Method != "POST" || r.URL.EscapedPath() != "/priv/v1/"+work+suffix)) || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	if !ok || (!models && !chat && !usage && !worker && (r.Method != "POST" || r.URL.EscapedPath() != "/priv/v1/"+work+suffix)) || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		reject(w, 404)
 		return
 	}
@@ -112,6 +113,10 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		actor = values[0]
+	}
+	if worker {
+		s.serveWorker(w, r)
+		return
 	}
 	if usage {
 		s.serveUsage(w, r)

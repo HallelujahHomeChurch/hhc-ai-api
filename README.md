@@ -136,3 +136,13 @@ and 100%. These are local caps, not provider balances. User labels are scoped
 pseudonyms. Missing identities, including pre-migration charges, stay unassigned.
 The pinned chat server forwards identity to the loopback bridge only. Do not
 enable forwarding to external endpoints. See infra/README.md for rollout order.
+
+
+## Sunday audio jobs
+
+The account sidecar checks the global administrator session and exposes the
+fixed [native worker protocol](worker/README.md) only with a dedicated token.
+Only the sidecar calls the private worker endpoint using its WebUI credential.
+The inference service stores job metadata in its existing PostgreSQL database.
+No audio, file paths, account names or credentials enter the queue.
+See the [staged release and rollback](infra/README.md) before activation.
