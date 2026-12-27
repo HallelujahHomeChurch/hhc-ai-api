@@ -11,7 +11,9 @@ DEPLOY, ROLLBACK, CLEANUP = "worker-webui", "worker-webui-rollback", "worker-web
 REFRESH, REVERT = "worker-webui-history", "worker-webui-history-rollback"
 SESSION, UNDO_SESSION = "worker-webui-session", "worker-webui-session-rollback"
 VIEW, UNDO_VIEW = "worker-webui-view", "worker-webui-view-rollback"
-IMAGE_ONLY = (SESSION, UNDO_SESSION, VIEW, UNDO_VIEW)
+SOUL, UNDO_SOUL = "worker-webui-soul", "worker-webui-soul-rollback"
+IMAGE_ONLY = (SESSION, UNDO_SESSION, VIEW, UNDO_VIEW, SOUL, UNDO_SOUL)
+VIEW_IMAGE = "cbc4bdff2eaed4120652876f8f09a7540d1fe4b115e93d96c2d553189c2d7952"
 SESSION_IMAGE = "87c91fdb475ea199939d66ac62a931cdb7c0963cc13b843403279270a6d46cdf"
 HISTORY_IMAGE = "2de076985cb54d621a9c0b2bf304c1a3d7dd5e30a04357b631351619327f5773"
 TEMPORARY = "USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED"
@@ -44,9 +46,11 @@ class Transition:
                 base = HISTORY_IMAGE
             elif stage in (VIEW, UNDO_VIEW):
                 base = SESSION_IMAGE
+            elif stage in (SOUL, UNDO_SOUL):
+                base = VIEW_IMAGE
             require(target not in (BOUND_IMAGE, base))
             self.api = BOUND_IMAGE
-            if stage in (REFRESH, SESSION, VIEW):
+            if stage in (REFRESH, SESSION, VIEW, SOUL):
                 self.before = base
             else:
                 self.after = base
