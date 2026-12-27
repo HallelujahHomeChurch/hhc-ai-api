@@ -48,7 +48,7 @@ func TestDriveMetadataOnly(t *testing.T) {
 	}
 	var active atomic.Bool
 	active.Store(true)
-	grant := driveSearch.scope
+	grant, refresh := driveSearch.scope, "offline-fixture"
 	transport := localIAM(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("Cookie") != "" || strings.Contains(fmt.Sprint(r.Header), "X-Hhc") {
 			t.Error("browser identity leak")
@@ -57,7 +57,7 @@ func TestDriveMetadataOnly(t *testing.T) {
 			if r.FormValue("code_verifier") != verifier || r.FormValue("redirect_uri") != cfg.RedirectURL || r.FormValue("client_secret") != "secret" || r.Header.Get("Authorization") != "" {
 				t.Error("invalid exchange")
 			}
-			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"access_token":"synthetic","token_type":"Bearer","expires_in":3600,"scope":%q}`, grant)))}, nil
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"access_token":"synthetic","token_type":"Bearer","expires_in":3600,"refresh_token":%q,"scope":%q}`, refresh, grant)))}, nil
 		}
 		if r.URL.String() != driveSearch.endpoint || r.Header.Get("Authorization") != "Bearer synthetic" {
 			t.Error("unexpected provider")
@@ -77,6 +77,11 @@ func TestDriveMetadataOnly(t *testing.T) {
 	if text, ok := driveTitles(result, token); !ok || text != "1. 週報" {
 		t.Fatal("unfiltered metadata")
 	}
+	refresh = ""
+	if _, ok := driveSearch.authorize(t.Context(), transport, cfg, "code", verifier, active.Load); ok {
+		t.Fatal("accepted a session-only grant")
+	}
+	refresh = "offline-fixture"
 	grant += " https://www.googleapis.com/auth/drive"
 	if _, ok := driveSearch.authorize(t.Context(), transport, cfg, "code", verifier, active.Load); ok {
 		t.Fatal("scope escalation")
@@ -90,7 +95,7 @@ func TestDriveMetadataOnly(t *testing.T) {
 func TestPersonalMCPIsolation(t *testing.T) {
 	const id = "22222222-2222-4222-8222-222222222222"
 	b := mcpBinding{ID: "drive", Label: "雲端檔名", Skill: "hhc-shared-test12345678901234567890", Role: "user", Tool: "search_files", OAuth: &personalOAuth{"drive", "personal-app.apps.googleusercontent.com", strings.Repeat("x", 35)}}
-	reg := &mcpRegistry{read: func(string) ([]byte, error) { return json.Marshal([]mcpBinding{b}) }}
+	reg := &mcpRegistry{links: fixtureStore(t), read: func(string) ([]byte, error) { return json.Marshal([]mcpBinding{b}) }}
 	if reg.catalog() == nil {
 		t.Fatal("catalog")
 	}
@@ -122,12 +127,15 @@ func TestPersonalMCPIsolation(t *testing.T) {
 			return nil, ErrUnavailable
 		}
 		exchanges++
-		return reply(fmt.Sprintf(`{"token_type":"Bearer","access_token":"synthetic-token","expires_in":3600,"scope":%q}`, driveSearch.scope))
+		return reply(fmt.Sprintf(`{"token_type":"Bearer","access_token":"synthetic-token","refresh_token":"renew-fixture","expires_in":3600,"scope":%q}`, driveSearch.scope))
 	})
 	g := &accessGate{origin: uiOrigin, client: client, mcp: reg, desk: &desk{slots: make(chan struct{}, 2)}, sessions: map[string]accessSession{}}
-	for _, cookie := range []string{"a", "b"} {
+	for _, cookie := range []string{"a", "b", "again"} {
 		g.sessions[cookie] = accessSession{access: "fixture", role: "user", user: id + "@staff.invalid", localToken: "local", expiry: time.Now().Add(time.Hour), links: &personalLinks{}}
 	}
+	other := g.sessions["b"]
+	other.user = "33333333-3333-4333-8333-333333333333@staff.invalid"
+	g.sessions["b"] = other
 	call := func(cookie, path, body string, want int) string {
 		method := "POST"
 		if body == "" {
@@ -150,26 +158,30 @@ func TestPersonalMCPIsolation(t *testing.T) {
 		var data struct{ Authorize string }
 		json.Unmarshal([]byte(call("a", "/hhc/mcp", `{"id":"drive","connection":"connect"}`, 200)), &data)
 		u, _ := url.Parse(data.Authorize)
-		if u.Host != "accounts.google.com" || u.Query().Get("state") == "" {
+		if u.Host != "accounts.google.com" || u.Query().Get("state") == "" || u.Query().Get("access_type") != "offline" || !strings.Contains(u.Query().Get("prompt"), "consent") {
 			t.Fatal("authorization URL")
 		}
 		cb := "/hhc/connections/callback?code=fixture&state=" + u.Query().Get("state")
-		call("b", cb, "", 403)
+		call("again", cb, "", 403)
 		call("a", cb, "", 303)
 		call("a", cb, "", 403)
 	}
 	connect()
+	if _, linked, err := reg.links.status(t.Context(), reg.links.owner(other.user, b, driveSearch)); err != nil || linked {
+		t.Fatal("wrong account linked")
+	}
 	const query = `{"id":"drive","question":"週報"}`
-	call("b", "/hhc/mcp", query, 409)
+	call("again", "/hhc/mcp", query, 200)
+	call("again", "/hhc/mcp", `{"id":"drive","connection":"connect"}`, 409)
 	var msg struct{ Ticket string }
 	json.Unmarshal([]byte(call("a", "/hhc/mcp", query, 200)), &msg)
 	if msg.Ticket == "" || exchanges != 1 {
 		t.Fatal("missing preview or duplicate consent")
 	}
 	confirm := fmt.Sprintf(`{"id":"drive","question":"週報","ticket":%q}`, msg.Ticket)
-	call("b", "/hhc/mcp", confirm, 409)
+	call("again", "/hhc/mcp", confirm, 409)
 	call("a", "/hhc/mcp", `{"id":"drive","connection":"forget"}`, 200)
-	call("a", "/hhc/mcp", confirm, 409)
+	call("again", "/hhc/mcp", query, 409)
 	connect()
 	call("a", "/hhc/mcp", confirm, 409)
 	revoked = true

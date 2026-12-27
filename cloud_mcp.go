@@ -75,7 +75,7 @@ func (p cloudProvider) authorize(ctx context.Context, base http.RoundTripper, cf
 	tr := cloudHTTP{base, p.oauth.TokenURL, "", active}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, tr.client())
 	tok, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(verifier))
-	if err != nil || tok.Type() != "Bearer" || tok.Extra("scope") != p.scope || !tok.Valid() || tok.Expiry.IsZero() || !active() {
+	if err != nil || tok.RefreshToken == "" || tok.Type() != "Bearer" || tok.Extra("scope") != p.scope || !tok.Valid() || tok.Expiry.IsZero() || !active() {
 		return nil, false
 	}
 	return tok, true

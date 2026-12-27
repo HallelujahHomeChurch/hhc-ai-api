@@ -368,9 +368,9 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       el("mcpLink").hidden = !cloud();
       el("mcpPrompt").textContent = cloud() ? "要搜尋的檔名片段" : "想查什麼？";
       el("linkNote").textContent = linked()
-        ? "已連結本次登入。只搜尋檔名，不傳給模型。解除連結不會撤銷 Google 端的授權。"
-        : "以個人帳號允許讀取 Google Drive 中繼資料。只顯示檔名，不讀文件內容。登出或授權到期須重新連結。";
-      el("linkAction").textContent = linked() ? "解除本次連結" : "連結 Google Drive";
+        ? "已連結。下次登入 AI 可繼續使用。只搜尋檔名，不傳給模型。"
+        : "以個人帳號允許讀取 Google Drive 中繼資料。只顯示檔名，不讀文件內容。授權會自動續期，Google 要求重新驗證時才需再連結。";
+      el("linkAction").textContent = linked() ? "解除連結" : "連結 Google Drive";
     };
     const loadMenu = () => {
       const selected = menu.value;
@@ -392,7 +392,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     el("linkCheck").onclick = loadMenu;
     el("linkAction").onclick = () => {
       const remove = linked();
-      if (remove && !window.confirm("解除本次登入的 Google Drive 連結？")) return;
+      if (remove && !window.confirm("解除這個 HHC 帳號在所有裝置的 Google Drive 連結？Google 端的授權可另至 Google 帳號撤銷。")) return;
       runMCP({id:menu.value, connection:remove ? "forget" : "connect"}, data => {
         if (remove) return loadMenu();
         const url = new URL(data.authorize);

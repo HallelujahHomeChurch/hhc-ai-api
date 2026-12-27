@@ -28,6 +28,7 @@ type mcpBinding struct {
 	Choices                                       []map[string]string
 }
 type mcpRegistry struct {
+	links     *linkStore
 	read      func(string) ([]byte, error)
 	transport http.RoundTripper
 	approvals agentProposals
@@ -45,8 +46,19 @@ func loadMCP() (*mcpRegistry, error) {
 	tr.Proxy = nil
 	tr.DisableKeepAlives = true
 	reg := &mcpRegistry{read: os.ReadFile, transport: tr}
-	if reg.catalog() == nil {
+	entries := reg.catalog()
+	if entries == nil {
 		return nil, ErrUnavailable
+	}
+	for _, b := range entries {
+		if b.OAuth != nil {
+			store, err := openLinks()
+			if err != nil {
+				return nil, ErrUnavailable
+			}
+			reg.links = store
+			break
+		}
 	}
 	return reg, nil
 }
@@ -202,12 +214,19 @@ func (g *accessGate) mcpPanel(w http.ResponseWriter, r *http.Request, v accessSe
 		}
 		row := map[string]string{"id": item.ID, "label": item.Label}
 		if item.OAuth != nil {
-			if v.links == nil {
+			if v.links == nil || g.mcp.links == nil {
 				continue
 			}
 			row["provider"] = item.OAuth.Provider
-			if v.links.get(item) != nil {
-				row["linked"] = "true"
+			if len(d) == 0 {
+				_, linked, err := g.mcp.links.status(r.Context(), g.mcp.links.owner(v.user, item, driveSearch))
+				if err != nil {
+					w.WriteHeader(503)
+					return
+				}
+				if linked {
+					row["linked"] = "true"
+				}
 			}
 		}
 		menu = append(menu, row)
