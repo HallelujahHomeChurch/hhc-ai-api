@@ -169,7 +169,7 @@ func filterChat(r *http.Request, policy string, owns historyAccess) bool {
 		}
 		out["user_message"] = clean
 	}
-	if len(messages) >= 64 || !validPolicy(policy) {
+	if len(messages) >= 64 || !validPolicySize(policy, 2*policyLimit+len(soulBoundary)) {
 		return false
 	}
 	out["messages"] = append([]any{turn{"system", policy}}, messages...)

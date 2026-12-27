@@ -37,7 +37,7 @@ type accessGate struct {
 	worker         *workerQueue
 	mcp            *mcpRegistry
 	policy         policyLogin
-	policySource   func(context.Context) (string, error)
+	policySource   func(context.Context, policySpec) (string, error)
 	seedMu         sync.Mutex
 	seeded         bool
 	polls          pollingSessions
@@ -419,7 +419,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if path := strings.TrimSuffix(r.URL.Path, "/"); path == "/api/chat/completions" || path == "/api/v1/chat/completions" {
-		policy, err := g.globalText(r.Context())
+		policy, err := g.chatText(r.Context(), "", "")
 		if err != nil {
 			http.Error(w, "policy unavailable", 503)
 			return

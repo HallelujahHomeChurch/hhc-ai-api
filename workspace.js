@@ -107,10 +107,10 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <dialog id="usagePanel" aria-labelledby="usageTitle"><header><h1 id="usageTitle">AI 本月用量</h1><button id="usageReload">重新整理</button><button id="usageClose">關閉</button></header><main id="usageBody" aria-live="polite"></main></dialog>
 <dialog id="policyPanel" aria-labelledby="policyTitle">
 <header><h1 id="policyTitle">AI 全域設定</h1><button id="policyClose">關閉</button></header>
-<main><p class="hint">全域規則套用於聊天與文件問答。NAS 規則只附加在 NAS 文件問答。規則可能出現在模型回答中，請勿填入密碼或個資。</p>
+<main><p class="hint">共用人格決定聊天與 NAS 摘要的稱呼和語氣。全域規則優先，NAS 問答另套用 NAS 規則。設定內容可能出現在回答中，請勿填入密碼或個資。</p>
 <fieldset id="policyForm">
-<label>套用範圍<select id="policyScope"><option value="global">全域 AGENTS.md</option><option value="nas">NAS AGENTS.md</option></select></label>
-<label>AGENTS.md<textarea id="policyText" rows="10" maxlength="12000" spellcheck="false"></textarea></label>
+<label>設定文件<select id="policyScope"><option value="global">全域 AGENTS.md</option><option value="soul">共用人格 SOUL.md</option><option value="nas">NAS AGENTS.md</option></select></label>
+<label>文件內容<textarea id="policyText" rows="10" maxlength="12000" spellcheck="false"></textarea></label>
 <small id="policySize"></small>
 <details id="policyPreview"><summary>測試草稿</summary>
 <label>測試問題<textarea id="policyQuestion" rows="2" maxlength="1000" placeholder="例如，請根據以下資料撰寫活動公告"></textarea></label>
@@ -730,7 +730,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     el("policy").hidden = false;
     el("policy").onclick = () => {
       picker.value = scope = "global";
-      picker.closest("label").hidden = !reader;
+      if (!reader) picker.querySelector('[value="nas"]')?.remove();
       panel.showModal();
       runPolicy(loadPolicy);
     };
@@ -767,7 +767,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       });
     };
     el("policyPublish").onclick = () => {
-      if (!window.confirm("發布目前「" + (scope === "nas" ? "NAS" : "全域") + "」規則，套用至所有同工的新請求？")) return;
+      if (!window.confirm("發布目前「" + picker.selectedOptions[0].textContent + "」，套用至所有同工的新請求？")) return;
       runPolicy(async () => {
         await policyRequest({action:"publish",text:text.value,version,confirm:true});
         await loadPolicy();
