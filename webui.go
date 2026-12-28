@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -44,31 +45,6 @@ func strictChatDecode(raw []byte, value any) bool {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	return d.Decode(value) == nil
-}
-
-func chatTextContent(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", true
-	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text, true
-	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if !strictChatDecode(raw, &blocks) || len(blocks) == 0 || len(blocks) > 64 {
-		return "", false
-	}
-	var b bytes.Buffer
-	for _, part := range blocks {
-		if part.Type != "text" {
-			return "", false
-		}
-		b.WriteString(part.Text)
-	}
-	return b.String(), true
 }
 
 func functionArguments(raw string) bool {
@@ -197,8 +173,15 @@ func chatPayload(raw []byte, limit int64, dispatch bool) ([]byte, bool, chatTier
 	items := make([]any, 0, len(v.Messages))
 	pending := map[string]string{}
 	seen := map[string]bool{}
+	hasImage := false
 	for _, m := range v.Messages {
-		text, ok := chatTextContent(m.Content)
+		text, image, ok := nativeContent(m.Content)
+		if image != "" {
+			if dispatch || m.Role != "user" || v.PNG != "" || hasImage || !strings.HasPrefix(image, nativeImagePrefix) || nativePNG(strings.TrimPrefix(image, nativeImagePrefix)) == nil {
+				return nil, false, chatTier{}
+			}
+			hasImage = true
+		}
 		if !ok {
 			return nil, false, chatTier{}
 		}
@@ -207,7 +190,9 @@ func chatPayload(raw []byte, limit int64, dispatch bool) ([]byte, bool, chatTier
 			if len(pending) != 0 || m.ToolCallID != "" || m.Name != "" || len(m.ToolCalls) > maxChatTools || (m.Role != "assistant" && len(m.ToolCalls) != 0) || (dispatch && len(m.ToolCalls) != 0) || (text == "" && len(m.ToolCalls) == 0) {
 				return nil, false, chatTier{}
 			}
-			if text != "" {
+			if image != "" {
+				items = append(items, map[string]any{"role": "user", "content": []any{map[string]string{"type": "input_text", "text": text}, map[string]string{"type": "input_image", "image_url": image}}})
+			} else if text != "" {
 				items = append(items, map[string]string{"role": m.Role, "content": text})
 			}
 			for _, c := range m.ToolCalls {

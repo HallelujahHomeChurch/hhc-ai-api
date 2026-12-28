@@ -66,7 +66,7 @@ func TestNativePersonalUpload(t *testing.T) {
 		{"x.pdf", append([]byte("%PDF-"), make([]byte, nativeFileSize-4)...), false},
 		{"x.pdf", []byte("plain"), false}, {"x.txt", []byte("a\x00b"), false}, {"x.png", []byte("image"), false}, {"../x.txt", []byte("test"), false}, {"x.csv", nil, false},
 	} {
-		body, media, name, size := nativeMultipart(personalForm(t, c.name, c.data, false))
+		body, media, name, size := nativeMultipart(personalForm(t, c.name, c.data, false), nil)
 		if (body != nil) != c.ok {
 			t.Errorf("unexpected multipart decision %s %d", c.name, len(c.data))
 		}
@@ -74,7 +74,7 @@ func TestNativePersonalUpload(t *testing.T) {
 			t.Error(c.name)
 		}
 	}
-	if raw, _, _, _ := nativeMultipart(personalForm(t, "a.txt", []byte("test"), true)); raw != nil {
+	if raw, _, _, _ := nativeMultipart(personalForm(t, "a.txt", []byte("test"), true), nil); raw != nil {
 		t.Error("metadata accepted")
 	}
 }
@@ -85,7 +85,7 @@ func TestNativePersonalFiles(t *testing.T) {
 			v := accessSession{access: "account", user: savedID + "@staff.invalid", role: role, localToken: "local-token", expiry: time.Now().Add(time.Minute)}
 			g := &accessGate{origin: uiOrigin, sessions: map[string]accessSession{"a": v}}
 			active, upload, revoked := true, true, false
-			row := personalRow
+			row, stored := personalRow, "test"
 			writes, deletes := 0, 0
 			g.client = &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
 				var body string
@@ -130,7 +130,7 @@ func TestNativePersonalFiles(t *testing.T) {
 						active = false
 					}
 				case webuiLocal + nativeFilesPath + personalID + "/content?attachment=true":
-					body = "test"
+					body = stored
 				case webuiLocal + nativeFilesPath + personalFileQuery:
 					body = "[" + row + "]"
 				case webuiLocal + nativeFilesPath + "user/count":
@@ -154,7 +154,7 @@ func TestNativePersonalFiles(t *testing.T) {
 				r.Host = "ai.alive.org.tw"
 				r.AddCookie(&http.Cookie{Name: sid, Value: "a"})
 				r.Header.Set("Origin", uiOrigin)
-				if r.Header.Get("X-Document-Session") == "" {
+				if r.Header.Get("X-Document-Session") == "" && r.Header.Get("Accept") == "" {
 					r.Header.Set("X-Document-Session", tabID(r))
 				}
 				if r.Header.Get("Content-Type") == "" {
@@ -249,6 +249,51 @@ func TestNativePersonalFiles(t *testing.T) {
 			if writes != 2 || deletes != 0 {
 				t.Fatal("unrequested write or delete")
 			}
+			// Native previews are plain img elements and cannot set a tab
+			// header. They still require the live owner and a verified PNG.
+			preview := func() *http.Request {
+				r := file("GET", personalID+"/content")
+				r.Header.Set("Accept", "image/png,*/*")
+				return r
+			}
+			row = personalRow
+			send(preview(), 403)
+			stored = string(visionPNG(t, 2, 1))
+			row = fmt.Sprintf(`{"id":%q,"user_id":"local","filename":"photo.png","meta":{"content_type":"image/png","size":%d}}`, personalID, len(stored))
+			photo := strings.Replace(fixtureTurn, `"user_message":{`, `"user_message":{"files":`+refs+`,`, 1)
+			send(post(chat, photo), 204)
+			if json.Unmarshal([]byte(output), &result) != nil || len(result.User.Files) != 1 || result.User.Files[0]["content_type"] != "image/png" || result.User.Files[0]["url"] != personalID || strings.Contains(output, "injected") {
+				t.Fatal("image reference")
+			}
+			if w := send(post(chat, strings.Replace(photo, refs, "["+personalRef+","+personalRef+"]", 1)), 400); !strings.Contains(w.Body.String(), "最新一張") {
+				t.Fatal("unclear multiple image warning")
+			}
+			send(post(chat, strings.Replace(photo, `"url":"`+personalID+`"`, `"url":"https://invalid.example"`, 1)), 403)
+			send(post(chat, first), 403) // documents only in top-level files
+			send(post(historyPath+savedID, save), 403)
+			if w := send(preview(), 200); w.Body.String() != stored || w.Header().Get("Content-Type") != "image/png" || w.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+				t.Fatal("unsafe inline response")
+			}
+			staleImage := preview()
+			staleImage.Header.Set("X-Document-Session", "stale")
+			send(staleImage, 403)
+			send(file("GET", personalID+"/data/content"), 403)
+			validPNG := stored
+			stored = strings.Repeat("x", len(stored))
+			send(preview(), 403)
+			stored = validPNG
+			upload = false
+			send(preview(), 403)
+			send(post(chat, photo), 403)
+			upload = true
+			row = strings.Replace(row, `"local"`, `"other"`, 1)
+			send(preview(), 403)
+			send(post(chat, photo), 403)
+			row = strings.Replace(row, `"other"`, `"local"`, 1)
+			revoked = true
+			send(preview(), 403)
+			active = true
+			revoked = false
 			row = personalRow
 			send(file("DELETE", personalID), 200)
 			revoked = true

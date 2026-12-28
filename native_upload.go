@@ -23,6 +23,10 @@ func nativeMedia(name string) string {
 	}
 	const office = "application/vnd.openxmlformats-officedocument."
 	switch strings.ToLower(path.Ext(name)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
 	case ".txt":
 		return "text/plain"
 	case ".md":
@@ -43,7 +47,7 @@ func nativeMedia(name string) string {
 
 // Support the single file part emitted by v0.14.2. Rebuild it so caller
 // metadata cannot select a knowledge base, channel, hash or media processor.
-func nativeMultipart(r *http.Request) ([]byte, string, string, int) {
+func nativeMultipart(r *http.Request, worker *desk) ([]byte, string, string, int) {
 	const limit = nativeFileSize + (64 << 10)
 	if r.Body == nil || r.ContentLength > limit || len(r.Header.Values("Content-Type")) != 1 {
 		return nil, "", "", 0
@@ -71,7 +75,26 @@ func nativeMultipart(r *http.Request) ([]byte, string, string, int) {
 	if err != nil || len(data) == 0 || len(data) > nativeFileSize {
 		return nil, "", "", 0
 	}
-	if _, err = reader.NextRawPart(); err != io.EOF || !nativeUploadAllowed(data, name) {
+	if _, err = reader.NextRawPart(); err != io.EOF {
+		return nil, "", "", 0
+	}
+	if r.URL.RawQuery == "process=false" {
+		if worker == nil || (media != "image/png" && media != "image/jpeg") {
+			return nil, "", "", 0
+		}
+		// Use the same isolated decoder as the document desk. Store only its
+		// orientation-corrected PNG, never the original EXIF or embedded data.
+		ext := path.Ext(name)
+		result, err := worker.convert(r.Context(), job{Kind: strings.ToLower(ext[1:]), Data: data})
+		if err != nil {
+			return nil, "", "", 0
+		}
+		data = nativePNG(result.Image)
+		if data == nil {
+			return nil, "", "", 0
+		}
+		name, media = strings.TrimSuffix(name, ext)+".png", "image/png"
+	} else if strings.HasPrefix(media, "image/") || !nativeUploadAllowed(data, name) {
 		return nil, "", "", 0
 	}
 	var body bytes.Buffer

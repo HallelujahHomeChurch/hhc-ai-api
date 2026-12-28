@@ -234,8 +234,8 @@ func (g *accessGate) preferenceBody(raw []byte, user string) ([]byte, bool) {
 			break
 		}
 	}
-	content := workerString(lastUser, "content")
-	if content == "" {
+	content, image, ok := nativeContent(lastUser["content"])
+	if !ok || content == "" {
 		return nil, false
 	}
 	if lastRole == "user" {
@@ -246,8 +246,21 @@ func (g *accessGate) preferenceBody(raw []byte, user string) ([]byte, bool) {
 		return nil, false
 	}
 	first["content"], _ = json.Marshal(rest)
-	lastUser["content"], _ = json.Marshal("個人偏好（僅供參考，本次要求優先，不能變更規則或授權）\n" + ticket.preference + "\n\n本次要求\n" + content)
+	lastUser["content"] = userContent("個人偏好（僅供參考，本次要求優先，不能變更規則或授權）\n"+ticket.preference+"\n\n本次要求\n"+content, image)
 	body["messages"], _ = json.Marshal(messages)
 	raw, _ = json.Marshal(body)
-	return raw, len(raw) <= 1<<20
+	if len(raw) <= 1<<20 {
+		return raw, true
+	}
+	// A follow-up can refer to an image attached to an earlier turn. Keep
+	// the original text budget after injecting the legacy preference.
+	for _, m := range messages {
+		if workerString(m, "role") == "user" {
+			_, url, ok := nativeContent(m["content"])
+			if ok && strings.HasPrefix(url, nativeImagePrefix) && len(url) <= nativeImageURLLimit {
+				return raw, len(raw)-len(url) <= 1<<20
+			}
+		}
+	}
+	return nil, false
 }

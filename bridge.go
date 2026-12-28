@@ -26,10 +26,21 @@ func (g *accessGate) chatBridge(origin, token string, transport http.RoundTrippe
 		}
 		var body io.Reader
 		if r.Method == "POST" {
-			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-			if err != nil {
-				denyUI(w)
-				return
+			var raw []byte
+			if path == "/chat/completions" {
+				var ok bool
+				raw, ok = nativeReplay(r.Body)
+				if !ok {
+					denyUI(w)
+					return
+				}
+			} else {
+				var err error
+				raw, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+				if err != nil {
+					denyUI(w)
+					return
+				}
 			}
 			user := ""
 			if users := r.Header.Values("X-OpenWebUI-User-Email"); len(users) == 1 {

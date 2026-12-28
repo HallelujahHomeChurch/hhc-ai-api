@@ -17,13 +17,14 @@ const nativeFilesPath = "/api/v1/files/"
 const nativeFileSize = 7 << 20
 const nativeContextLimit = 220000 // same total extracted bytes as the private document desk
 
-// Scoped to one tab-bound request. Both HHC roles use their own local user.
+// Bound to one request. Both HHC roles use their own local user.
 // Do not accept the broader native read/write grants as proof of ownership.
 type nativeFiles struct {
-	gate    *accessGate
-	request *http.Request
-	session accessSession
-	owner   string
+	gate        *accessGate
+	request     *http.Request
+	session     accessSession
+	owner       string
+	multipleNew bool
 }
 
 func (f *nativeFiles) active() bool {
@@ -59,8 +60,12 @@ func (f *nativeFiles) owns(row nativeFile) bool {
 		row.Meta.Size > 0 && row.Meta.Size <= nativeFileSize && nativeMedia(row.Filename) != "" && nativeMedia(row.Filename) == row.Meta.ContentType
 }
 
+func (row nativeFile) image() bool {
+	return row.Meta.ContentType == "image/png" && row.Meta.Size <= nativeImageLimit && row.Data.Status == "" && row.Data.Content == ""
+}
+
 func (row nativeFile) ready() bool {
-	return row.Data.Status == "completed" && strings.TrimSpace(row.Data.Content) != "" && len(row.Data.Content) <= nativeContextLimit
+	return !strings.HasPrefix(row.Meta.ContentType, "image/") && row.Data.Status == "completed" && strings.TrimSpace(row.Data.Content) != "" && len(row.Data.Content) <= nativeContextLimit
 }
 
 func (f *nativeFiles) call(method, path string, body io.Reader, media string, limit int64) []byte {
@@ -150,14 +155,21 @@ func (f *nativeFiles) attach(input, out map[string]any, saved bool, chat string)
 	}
 	// Chat.svelte sends prior and current documents at the top level, but
 	// user_message.files only contains the new upload on that specific turn.
-	if !saved || f == nil || len(current) > 1 || len(all) == 0 || (chat == "" && len(all) != len(current)) {
+	if saved && f != nil && len(current) > 1 {
+		f.multipleNew = true
 		return false
 	}
-	refs, ok := f.references(all)
-	if !ok {
+	if !saved || f == nil || chat == "" && len(all) > len(current) {
 		return false
 	}
-	out["files"] = refs
+	var refs []map[string]any
+	if len(all) > 0 {
+		refs, ok = f.references(all)
+		if !ok {
+			return false
+		}
+		out["files"] = refs
+	}
 	if len(current) == 0 {
 		return true
 	}
@@ -167,12 +179,24 @@ func (f *nativeFiles) attach(input, out map[string]any, saved bool, chat string)
 		return false
 	}
 	for _, ref := range refs {
-		if ref["id"] == item["id"] {
+		if ref["id"] == id {
 			out["user_message"].(map[string]any)["files"] = []any{ref}
 			return true
 		}
 	}
-	return false
+	// A raster image is stored on its message only. The native resolver
+	// reads the ID with that user's permission when assembling chat history.
+	if chat == "" && len(all) != 0 {
+		return false
+	}
+	row, ok := f.lookup(id)
+	if !ok || !row.image() || !f.active() {
+		return false
+	}
+	out["user_message"].(map[string]any)["files"] = []any{map[string]any{
+		"type": "file", "id": id, "url": id, "name": row.Filename, "size": row.Meta.Size, "content_type": "image/png", "status": "uploaded",
+	}}
+	return true
 }
 
 func personalSearch(q string) bool {
@@ -207,7 +231,7 @@ func (f *nativeFiles) serve(w http.ResponseWriter) bool {
 		json.NewEncoder(w).Encode(data)
 		return true
 	}
-	if path == "" && r.Method == "POST" && query == "process=true" {
+	if path == "" && r.Method == "POST" && (query == "process=true" || query == "process=false") {
 		return f.upload(w)
 	}
 	// The native Files dialog uses only the explicit user-scoped endpoints.
@@ -262,19 +286,45 @@ func (f *nativeFiles) serve(w http.ResponseWriter) bool {
 		}
 		return reply(map[string]string{"status": "completed"})
 	case "content":
-		raw := f.call("GET", id+"/content?attachment=true", nil, "", nativeFileSize)
-		if len(raw) != row.Meta.Size || !f.active() {
-			return false
-		}
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": row.Filename}))
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Write(raw)
-		return true
+		return f.content(w, row, false)
 	case "data/content":
 		return row.ready() && reply(map[string]string{"content": row.Data.Content})
 	default:
-		return row.ready() && reply(row)
+		return (row.ready() || row.image()) && reply(row)
 	}
+}
+
+// Native <img> elements cannot send the per-tab header. Only permit a
+// bare owner-scoped image read with the live browser session. No download,
+// document preview, arbitrary URLs, or mutations on this path.
+func (f *nativeFiles) preview(w http.ResponseWriter) bool {
+	r := f.request
+	id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, nativeFilesPath), "/content")
+	if !ok || r.Method != "GET" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || r.Header.Get("Content-Encoding") != "" || !strings.HasPrefix(r.Header.Get("Accept"), "image/") {
+		return false
+	}
+	row, ok := f.lookup(id)
+	return ok && row.image() && f.content(w, row, true)
+}
+
+func (f *nativeFiles) content(w http.ResponseWriter, row nativeFile, inline bool) bool {
+	raw := f.call("GET", row.ID+"/content?attachment=true", nil, "", nativeFileSize)
+	if len(raw) != row.Meta.Size || !f.active() {
+		return false
+	}
+	if inline {
+		if !validNativePNG(raw) {
+			return false
+		}
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Type", "image/png")
+	} else {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": row.Filename}))
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	w.Write(raw)
+	return true
 }
 
 func (f *nativeFiles) upload(w http.ResponseWriter) bool {
@@ -283,17 +333,17 @@ func (f *nativeFiles) upload(w http.ResponseWriter) bool {
 		return true
 	}
 	defer f.gate.uploading.Store(false)
-	body, media, name, size := nativeMultipart(f.request)
+	body, media, name, size := nativeMultipart(f.request, f.gate.desk)
 	if body == nil || !f.active() {
 		return false
 	}
-	raw := f.call("POST", "?process=true&process_in_background=false", bytes.NewReader(body), media, 2*nativeFileSize)
+	raw := f.call("POST", "?"+f.request.URL.RawQuery+"&process_in_background=false", bytes.NewReader(body), media, 2*nativeFileSize)
 	var row nativeFile
 	if json.Unmarshal(raw, &row) != nil || !f.owns(row) || row.Filename != name || row.Meta.Size != size || !f.active() {
 		return false
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if !row.ready() {
+	if !row.ready() && !row.image() {
 		http.Error(w, `{"detail":"文件無法擷取可用文字或超過內容限制，請在個人檔案中管理原檔。"}`, http.StatusUnprocessableEntity)
 		return true
 	}
