@@ -259,9 +259,13 @@ func (s *nasSession) candidate(f nasFile) bool {
 		strings.HasSuffix(a.Real, f.Path) && nasVolume.MatchString(strings.TrimSuffix(a.Real, f.Path))
 }
 
+func validNASQuery(q string) bool {
+	return len(q) <= 256 && !strings.Contains(q, "/") && nasPath("/"+q)
+}
+
 func (s *nasSession) search(ctx context.Context, owner, query string) ([]nasChoice, error) {
 	query = strings.TrimSpace(query)
-	if len(query) > 256 || strings.Contains(query, "/") || !nasPath("/"+query) {
+	if !validNASQuery(query) {
 		return nil, ErrUnavailable
 	}
 	ctx, done, err := s.begin(ctx, owner)

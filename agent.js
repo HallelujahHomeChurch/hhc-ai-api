@@ -81,11 +81,13 @@
   dialog.oncancel = (e) => {
     if (writing) e.preventDefault()
   }
-  dialog.onclose = () => {
+  function reset() {
     generation++
     clear('後台操作')
     tools = []
   }
+  dialog.onclose = () => { if (!dialog.open) reset() }
+  window.addEventListener('pagehide', reset)
   async function run(task, confirming = false) {
     if (controls.disabled) return
     const current = ++generation
@@ -319,16 +321,24 @@
       ),
     )
   }
-  window.openHHCAgent = async () => {
-    if (dialog.open) return
+  window.openHHCAgent = async (id, signal) => {
+    if (dialog.open || signal?.aborted) return
+    signal?.addEventListener('abort', reset, {once:true})
     controls.disabled = false
     dialog.showModal()
+    let target
     await run(async () => {
       const result = await call('tools')
       return () => {
         tools = result.tools
-        menu()
+        if (!id) return menu()
+        target = tools.find(tool => tool.ID === id)
+        if (!target) {
+          status.textContent = '指定工作已停用或無權操作，請重新選擇。'
+          controls.replaceChildren(button('返回工作清單', menu))
+        }
       }
     })
+    if (target && dialog.open && !signal?.aborted) open(target)
   }
 })()

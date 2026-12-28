@@ -534,6 +534,13 @@ class Usage(unittest.TestCase):
                     self.assertEqual(web["configuration"], config)
                     with patch.dict(env, REVIEWED=""), self.assertRaises(ValueError):
                         invoke()
+                if stage == u.mcp.DEPLOY:
+                    # The next publication updates only the API, then only the
+                    # account sidecar. Both use the one immutable API receipt.
+                    receipt = receipt.replace("6"*64, "5"*64)
+                    self.dispatch_roundtrip(env, change, update_api, update_web, invoke)
+                    change.side_effect = update_web
+                    upgraded = deepcopy(self.apps["inference"])
                 if stage != u.worker.CLEANUP:
                     with patch.dict(env, STAGE="worker-inference-rollback", WORKER_BINDING="", MCP_VERSION_PINS="", REVIEWED=""), self.assertRaises(ValueError):
                         invoke()
@@ -544,6 +551,55 @@ class Usage(unittest.TestCase):
             self.assertEqual(old["template"], before["inference"]["properties"]["template"])
             for key in ("configuration", "template"):
                 self.assertEqual(web[key], before["webui"]["properties"][key])
+
+    def dispatch_roundtrip(self, env, change, update_api, update_web, invoke):
+        web = self.apps["webui"]["properties"]
+        for dispatch, destination, out_of_order in (
+            ("dispatch-inference", "5", "dispatch-webui"),
+            ("dispatch-webui", "5", "dispatch-webui-rollback"),
+            ("dispatch-webui-rollback", "6", "dispatch-inference-rollback"),
+            ("dispatch-inference-rollback", "e", "dispatch-inference"),
+        ):
+            with patch.dict(env, STAGE=dispatch, REVIEWED="", DISPATCH_ACCOUNT_BASE="6"*64):
+                kind = u.mcp.DISPATCH[dispatch]
+                change.side_effect = update_api if kind == "inference" else update_web
+                previous = deepcopy(self.apps)
+                other = "webui" if kind == "inference" else "inference"
+                expected = deepcopy(previous[kind]["properties"]["template"])
+                name = "inference" if kind == "inference" else "account"
+                u.files.index(expected["containers"])[name]["image"] = u.ui.image(name, destination*64)
+                prior = change.call_count
+                with patch.dict(env, STAGE=out_of_order), self.assertRaises(ValueError):
+                    invoke()
+                for invalid in ("", "latest", "5"*64, "e"*64, u.mcp.BASE):
+                    with patch.dict(env, DISPATCH_ACCOUNT_BASE=invalid), self.assertRaises(ValueError):
+                        invoke()
+                for key in ("WORKER_BINDING", "MCP_VERSION_PINS", "NAS_GUIDE"):
+                    with patch.dict(env, {key:""}), self.assertRaises(ValueError):
+                        invoke()
+                secrets = u.files.index(web["configuration"]["secrets"])
+                for key in ("worker-token", "mcp-data-key", "nas-ro-password"):
+                    with patch.dict(secrets[key], identity="wrong"), self.assertRaises(ValueError):
+                        invoke()
+                flags = u.files.index(u.files.index(web["template"]["containers"])["chat"]["env"])
+                with patch.dict(flags["ENABLE_TOOLS"], value="true"), self.assertRaises(ValueError):
+                    invoke()
+                setting = next(x for x in web["configuration"]["identitySettings"] if x["identity"] == MCP_ROLE)
+                with patch.dict(setting, lifecycle="Main"), self.assertRaises(ValueError):
+                    invoke()
+                env["REVIEWED"] = invoke()
+                with patch.dict(env, DISPATCH_ACCOUNT_BASE="4"*64), self.assertRaises(ValueError):
+                    invoke()
+                self.assertEqual(change.call_count, prior)
+                invoke()
+                self.assertEqual(change.call_count, prior+1)
+                self.assertEqual(change.call_args.args[1], {"properties":{"template":expected}})
+                self.assertEqual(self.apps[other], previous[other])
+                self.assertEqual(self.apps[kind]["identity"], previous[kind]["identity"])
+                self.assertEqual(self.apps[kind]["properties"]["configuration"],
+                                 previous[kind]["properties"]["configuration"])
+                with patch.dict(env, REVIEWED=""), self.assertRaises(ValueError):
+                    invoke()
 
 
 if __name__ == "__main__":

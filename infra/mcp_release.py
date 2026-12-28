@@ -9,7 +9,10 @@ import webui_account as ui
 
 BASE = "c7c16c0a6d1208292d86fbbd4851c6066cfcfe42faf2444981bdcbeface1d523"
 DEPLOY, ROLLBACK, CLEANUP = "worker-webui-mcp", "worker-webui-mcp-rollback", "worker-webui-mcp-cleanup"
-STATES = {DEPLOY: ("off", "mounted"), ROLLBACK: ("mounted", "detached"), CLEANUP: ("detached", "off")}
+DISPATCH = {"dispatch-inference": "inference", "dispatch-inference-rollback": "inference",
+            "dispatch-webui": "webui", "dispatch-webui-rollback": "webui"}
+STATES = {DEPLOY: ("off", "mounted"), ROLLBACK: ("mounted", "detached"), CLEANUP: ("detached", "off"),
+          **{stage: ("mounted", "mounted") for stage in DISPATCH}}
 ROLE = "webui-mcp"
 IDS = ("clientId", "principalId")
 NAMES = {"catalog": "mcp-catalog", "data-key": "mcp-data-key", "database-url": "mcp-database-url",
@@ -110,6 +113,7 @@ class Binding:
         return result
 
     def patch(self, app):
+        require(self.source != self.destination)
         p = app["properties"]
         body = {"properties": self.delta(p)}
         if self.destination == "detached":

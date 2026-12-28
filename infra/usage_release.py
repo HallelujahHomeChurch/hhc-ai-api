@@ -29,7 +29,7 @@ STAGES = {
     "worker-migrate": ("migrate", False, True),
     "worker-inference": ("inference", False, True),
     "worker-inference-rollback": ("inference", True, True),
-    **{stage: ("webui", True, True) for stage in worker.STATES},
+    **{stage: (mcp.DISPATCH.get(stage, "webui"), True, True) for stage in worker.STATES},
 }
 
 
@@ -107,8 +107,12 @@ def source_images(stage, target, change):
     _, upgraded, forwarding = STAGES[stage]
     require(bool(change) == (stage in worker.STATES))
     if change:
-        require(change.stage == stage)
+        require(change.stage == stage and change.target == target)
         require(change.usage == USAGE)
+        if change.dispatch_pin:
+            require(change.dispatch_pin not in (INFERENCE_BASE, JOB, ACCOUNT))
+            if mcp.DISPATCH[stage] == "inference":
+                return change.api, change.dispatch_pin
         return change.api, change.before
     if stage.startswith("worker-"):
         require(target != USAGE)
@@ -159,6 +163,8 @@ def preview(apps, sub, stage, sha, target, bindings, proof, change=None):
     evidence = [sha, stage, target, proof, body]
     if change and change.mcp:
         evidence.append(change.mcp.ids)
+        if change.dispatch_pin:
+            evidence.append(change.dispatch_pin)
     for app in (apps["inference"], apps["webui"]):
         p = app["properties"]
         evidence.extend([app["id"], p["latestReadyRevisionName"], app["identity"],
@@ -179,7 +185,9 @@ def main():
     require(bool(raw) == (stage in worker.STATES))
     mcp_pins = env.pop("MCP_VERSION_PINS", "")
     require(bool(mcp_pins) == (stage in mcp.STATES))
-    change = worker.Transition(stage, sub, target, raw, mcp_pins) if raw else None
+    dispatch_pin = env.pop("DISPATCH_ACCOUNT_BASE", "")
+    require(bool(dispatch_pin) == (stage in mcp.DISPATCH))
+    change = worker.Transition(stage, sub, target, raw, mcp_pins, dispatch_pin) if raw else None
     pins = json.loads(env["PINS"])
     b.parameters("migrate", pins, {}, {"api": target})
     base = files.binding(env.pop("NAS_BINDING"))
@@ -236,7 +244,10 @@ def main():
         old, new = (target, baseline) if rollback else (baseline, target)
         if change:
             old, new = change.before, change.after
-            if change.mcp:
+            if dispatch_pin:
+                print("Image only. Pinned MCP account", dispatch_pin, "original API", worker.BOUND_IMAGE,
+                      "same publication for both images", target, flush=True)
+            elif change.mcp:
                 print("MCP account only, dedicated identity lifecycle None, 5 pinned references,",
                       "worker unchanged, inference pinned", change.api,
                       change.mcp.source, "->", change.mcp.destination, flush=True)
@@ -302,7 +313,17 @@ def main():
         require(actual_config == normalized_config(expected_config))
         require(files.normalize(p["template"]) == files.normalize(expected_template))
         active(current, kind, new, bool(change) or not rollback, after=True)
-        if change:
+        if dispatch_pin:
+            other = "webui" if kind == "inference" else "inference"
+            sibling = read(other)
+            prior = apps[other]
+            require(files.normalized_identity(sibling["identity"]) == files.normalized_identity(prior["identity"]))
+            now, then = sibling["properties"], prior["properties"]
+            require(now["latestReadyRevisionName"] == then["latestReadyRevisionName"]
+                    and normalized_config(now["configuration"]) == normalized_config(then["configuration"])
+                    and files.normalize(now["template"]) == files.normalize(then["template"]))
+            active(sibling, other, dispatch_pin if kind == "inference" else target, other == "webui", after=True)
+        elif change:
             active(read("inference"), "inference", change.api, False)
         return True
 

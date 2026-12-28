@@ -347,23 +347,10 @@ func (g *accessGate) agent(w http.ResponseWriter, r *http.Request, v accessSessi
 	op := strings.TrimPrefix(r.URL.Path, "/hhc/agent/")
 	send := func(a any) { json.NewEncoder(w).Encode(a) }
 	if op == "tools" {
-		if !j.authorize(false) {
+		tools := j.availableTools()
+		if tools == nil {
 			reject()
 			return
-		}
-		// A separate look-up keeps account and content tools available when
-		// Operations is offline. All scoped tools require a valid snapshot.
-		ops := j
-		j.grants = ops.detail("/operations/me/access")
-		if !j.authorize(false) {
-			reject()
-			return
-		}
-		tools := []agentTool{}
-		for _, t := range agentTools {
-			if j.allowed(t) {
-				tools = append(tools, t)
-			}
 		}
 		send(agentRow{"tools": tools})
 		return
@@ -522,4 +509,24 @@ func roleCSRF(client *http.Client, req *http.Request) bool {
 		}
 	}
 	return false
+}
+
+func (j agentJob) availableTools() []agentTool {
+	if !j.authorize(false) {
+		return nil
+	}
+	// A separate look-up keeps account and content tools available when
+	// Operations is offline. All scoped tools require a valid snapshot.
+	ops := j
+	j.grants = ops.detail("/operations/me/access")
+	if !j.authorize(false) {
+		return nil
+	}
+	tools := []agentTool{}
+	for _, t := range agentTools {
+		if j.allowed(t) {
+			tools = append(tools, t)
+		}
+	}
+	return tools
 }
