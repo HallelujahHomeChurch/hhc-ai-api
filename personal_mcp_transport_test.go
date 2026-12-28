@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -156,6 +157,20 @@ func TestPersonalMCPToolTransport(t *testing.T) {
 		t.Fatalf("discovery wrong, error %v: %v", err, list)
 	}
 	tool := list[0]
+	for i := 0; i < 40; i++ {
+		server.AddTool(&mcp.Tool{Name: fmt.Sprintf("aaa_%02d", i), InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			t.Fatal("unexpected large catalog execution")
+			return nil, nil
+		})
+	}
+	list, _, err = personalMCPRun(ctx, transport(), ep, active, nil, nil, "")
+	if err != nil || len(list) != 32 {
+		t.Fatal("bounded large catalog", err, len(list))
+	}
+	list, _, err = personalMCPRun(ctx, transport(), ep, active, nil, nil, "lookup")
+	if err != nil || len(list) != 1 || list[0].Name != "lookup" {
+		t.Fatal("filtered large catalog", err, len(list))
+	}
 	_, result, err := personalMCPRun(ctx, transport(), ep, active, &tool, json.RawMessage(`{"q":"test"}`), "")
 	if err != nil || result != "fixture result" || calls.Load() != 1 {
 		t.Fatalf("call failed: %v", err)
