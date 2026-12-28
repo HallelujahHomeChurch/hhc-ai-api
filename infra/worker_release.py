@@ -238,7 +238,7 @@ def subagent_env(app, enabled, destination):
     require(files.index(chat["env"]).get("ENABLE_AUTOMATIONS") == dict(name="ENABLE_AUTOMATIONS", value="false"))
     flag = "WEBUI_NATIVE_SUBAGENTS"
     for name, container in containers.items():
-        for key in files.index(container["env"]):
+        for key in files.index(container.get("env") or []):
             if key == flag:
                 require(name == "account")
             elif key.upper().startswith("SUBAGENTS_") or key in ("ENABLE_SUBAGENTS", "USER_PERMISSIONS_FEATURES_SUBAGENTS"):

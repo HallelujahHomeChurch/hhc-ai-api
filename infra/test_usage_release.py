@@ -1032,6 +1032,8 @@ class Usage(unittest.TestCase):
         self.assertEqual(self.apps, original)
 
     @patch.object(u.worker, "VISION_IMAGE", "6"*64)
+    @patch.object(u.worker, "PYTHON_ACCOUNT_BASE", "b3"*32)
+    @patch.object(u.worker, "PYTHON_CHAT_BASE", "b4"*32)
     @patch.object(u.worker, "PYTHON_RUNTIME", "f"*64)
     def vision_roundtrip(self, env):
         original = deepcopy(self.apps)
@@ -1136,7 +1138,109 @@ class Usage(unittest.TestCase):
                         preview()
                     if not undo:
                         self.config_roundtrip(env, account_target="b3"*32, runtime_base=patched, published=patched)
+                        self.subagent_roundtrip(env)
                 self.assertEqual(self.apps, prior)
+        self.assertEqual(self.apps, original)
+
+    def subagent_roundtrip(self, env):
+        original = deepcopy(self.apps)
+        target, runtime, prior_runtime = "73"*32, "57"*32, "b4"*32
+        web = self.apps["webui"]["properties"]
+        forward, reverse = u.mcp.SUBAGENT_UI
+
+        def plan(stage, *, account=target, chat=runtime, base=prior_runtime, native="3"*64):
+            transition = u.worker.Transition(stage, SUB, account, env["WORKER_BINDING"], env["MCP_VERSION_PINS"],
+                                             native_base=native, runtime_target=chat, runtime_base=base)
+            self.assertEqual(transition.api, "6"*64)
+            return u.preview(self.apps, SUB, stage, SHA, account, self.bindings, None, transition)[1]
+
+        for stage in (forward, reverse):
+            undo = stage == reverse
+            self.assertEqual(self.apps["inference"], original["inference"])
+            before = deepcopy(self.apps)
+            for key, bad in (("PYTHON_ACCOUNT_BASE", "pending"), ("PYTHON_ACCOUNT_BASE", "6"*64),
+                             ("PYTHON_ACCOUNT_BASE", target), ("PYTHON_RUNTIME", "pending"),
+                             ("PYTHON_CHAT_BASE", "pending"), ("PYTHON_CHAT_BASE", "f"*64),
+                             ("PYTHON_CHAT_BASE", "b3"*32), ("PYTHON_CHAT_BASE", runtime),
+                             ("VISION_IMAGE", "pending")):
+                with patch.object(u.worker, key, bad), self.assertRaises(ValueError):
+                    plan(stage)
+            for bad in (dict(account="b3"*32), dict(chat=target), dict(chat=prior_runtime), dict(chat=""),
+                        dict(chat="6"*64), dict(base=""), dict(base="8"*64), dict(base="f"*64), dict(native="")):
+                with self.assertRaises(ValueError):
+                    plan(stage, **bad)
+            if undo:
+                self.assertEqual(plan(stage, base=runtime), plan(stage))
+            else:
+                with self.assertRaises(ValueError):
+                    plan(stage, base=runtime)
+            account, chat, document = web["template"]["containers"]
+            for item in (account, chat, document, self.apps["inference"]["properties"]["template"]["containers"][0]):
+                with patch.dict(item, image=u.ui.image(item["name"], "0"*64)), self.assertRaises(ValueError):
+                    plan(stage)
+            flags = u.files.index(chat["env"])
+            self.assertEqual(flags["DDGS_BACKEND"]["value"], "auto")
+            for key in ("DDGS_BACKEND", "DEFAULT_MODEL_METADATA", "ALLOWED_FILE_EXTENSIONS",
+                        "USER_PERMISSIONS_CHAT_FILE_UPLOAD", "FILE_MAX_COUNT", "STORAGE_PROVIDER",
+                        "AZURE_STORAGE_CONTAINER_NAME", "ENABLE_CODE_INTERPRETER", "CODE_INTERPRETER_ENGINE",
+                        "ENABLE_AUTOMATIONS", "TOOL_SERVER_CONNECTIONS", "ENABLE_WEB_SEARCH",
+                        "DEFAULT_INTERFACE_SETTINGS", "VECTOR_DB"):
+                with patch.dict(flags[key], value="wrong"), self.assertRaises(ValueError):
+                    plan(stage)
+            for container, key in ((chat, "SUBAGENTS_MAX_ASYNC"), (account, "SUBAGENTS_MODEL_IDS"),
+                                   (document, "WEBUI_NATIVE_SUBAGENTS")):
+                with patch.dict(container, env=(container.get("env") or [])+[dict(name=key, value="unreviewed")]), self.assertRaises(ValueError):
+                    plan(stage)
+            if undo:
+                for key in ("ENABLE_SUBAGENTS", "USER_PERMISSIONS_FEATURES_SUBAGENTS",
+                            "SUBAGENTS_MAX_CONCURRENT", "SUBAGENTS_MAX_ITERATIONS",
+                            "SUBAGENTS_MAX_OUTPUT", "SUBAGENTS_MODEL_IDS"):
+                    with patch.dict(flags[key], value="wrong"), self.assertRaises(ValueError):
+                        plan(stage)
+                with patch.dict(u.files.index(account["env"])["WEBUI_NATIVE_SUBAGENTS"], value="false"), self.assertRaises(ValueError):
+                    plan(stage)
+                expected = deepcopy(original["webui"]["properties"]["template"])
+            else:
+                expected = deepcopy(web["template"])
+                a, c, _ = expected["containers"]
+                a["image"] = u.ui.image("account", target)
+                c["image"] = u.ui.image("chat", runtime)
+                a["env"].append(dict(name="WEBUI_NATIVE_SUBAGENTS", value="true"))
+                cfg = u.files.index(c["env"])
+                meta = json.loads(cfg["DEFAULT_MODEL_METADATA"]["value"])
+                meta["builtinTools"]["subagents"] = True
+                cfg["DEFAULT_MODEL_METADATA"]["value"] = u.worker.compact(meta)
+                self.assertEqual(meta["defaultFeatureIds"], ["web_search"])
+                self.assertTrue(meta["builtinTools"]["code_interpreter"])
+                c["env"].extend(dict(name=k, value=v) for k,v in {
+                    "ENABLE_SUBAGENTS":"true", "USER_PERMISSIONS_FEATURES_SUBAGENTS":"true",
+                    "SUBAGENTS_MAX_CONCURRENT":"2", "SUBAGENTS_MAX_ITERATIONS":"6", "SUBAGENTS_MAX_OUTPUT":"6000",
+                    "SUBAGENTS_MODEL_IDS":"hhc-chat,gpt-6.1-terra,gpt-6.2-sol,gpt-6.3-astra",
+                }.items())
+            body = plan(stage)
+            self.assertEqual(body, {"properties": {"template": expected}})
+            self.assertEqual(self.apps, before)
+            web.update(body["properties"])
+            digest, runtime_digest = ("b3"*32, prior_runtime) if undo else (target, runtime)
+            active = dict(properties=dict(template=deepcopy(expected), healthState="Healthy", active=True, trafficWeight=100))
+            u.files.verify_active(active, expected, digest, chat_digest=runtime_digest)
+            for container in active["properties"]["template"]["containers"]:
+                with patch.dict(container, image=u.ui.image(container["name"], "0"*64)), self.assertRaises(ValueError):
+                    u.files.verify_active(active, expected, digest, chat_digest=runtime_digest)
+            with self.assertRaises(ValueError):
+                plan(stage)
+            if not undo:
+                # Config-only preserves every active P4A image, Python setting,
+                # DDGS auto and mounted file/identity/policy.
+                self.config_roundtrip(env, account_target=target, runtime_base=runtime, published=runtime)
+                with self.assertRaises(ValueError):
+                    u.worker.Transition(u.mcp.CONFIG, SUB, target, env["WORKER_BINDING"], env["MCP_VERSION_PINS"],
+                                        native_base="3"*64, mcp_desired=json.dumps({"catalog":"1"*32}),
+                                        runtime_base=runtime, runtime_target="8"*64)
+                with self.assertRaises(ValueError):
+                    u.worker.Transition(u.mcp.CONFIG, SUB, target, env["WORKER_BINDING"], env["MCP_VERSION_PINS"],
+                                        native_base="3"*64, mcp_desired=json.dumps({"catalog":"1"*32}),
+                                        runtime_base=runtime)
         self.assertEqual(self.apps, original)
 
     def browser_python_roundtrip(self, original):
@@ -1172,6 +1276,8 @@ class Usage(unittest.TestCase):
         self.assertEqual(template, original)
 
     @patch.object(u.worker, "VISION_IMAGE", "6"*64)
+    @patch.object(u.worker, "PYTHON_ACCOUNT_BASE", "b3"*32)
+    @patch.object(u.worker, "PYTHON_CHAT_BASE", "b4"*32)
     @patch.object(u.worker, "PYTHON_RUNTIME", "f"*64)
     def vision_main_roundtrip(self, env, invoke, change, desired):
         original = deepcopy(self.apps)
@@ -1216,6 +1322,43 @@ class Usage(unittest.TestCase):
                                                 invoke()
                                             with patch.dict(env, WEBUI_RUNTIME_BASE=patched):
                                                 self.assertTrue(invoke())
+                                        self.subagent_main_roundtrip(env, invoke, change, desired)
+                                        # After P4A rollback, use the P3A receipt and protected pin again.
+                                        with patch.dict(env, STAGE=u.mcp.CONFIG, REVIEWED="", MCP_CONFIG_DESIRED=desired,
+                                                        WEBUI_RUNTIME_BASE=patched):
+                                            self.assertTrue(invoke())
+                                            with patch.dict(env, WEBUI_RUNTIME_BASE="57"*32), self.assertRaises(ValueError):
+                                                invoke()
+                                            with patch.object(u.worker, "PYTHON_CHAT_BASE", "57"*32), self.assertRaises(ValueError):
+                                                invoke()
+        for kind in ("inference", "webui"):
+            for key in ("latestRevisionName", "latestReadyRevisionName"):
+                self.apps[kind]["properties"][key] = original[kind]["properties"][key]
+        self.assertEqual(self.apps, original)
+
+    def subagent_main_roundtrip(self, env, invoke, change, desired):
+        original = deepcopy(self.apps)
+        receipt = "\n".join(u.ui.image(k, v) for k,v in zip(("account", "chat", "document-worker"), ("73"*32, "57"*32, "d"*64)))
+        with patch.object(Path, "read_text", lambda path: SHA if path.name == "revision" else receipt):
+            for operation in u.mcp.SUBAGENT_UI:
+                base = "b4"*32 if operation == u.mcp.SUBAGENT_UI[0] else "57"*32
+                with patch.dict(env, STAGE=operation, REVIEWED="", WEBUI_RUNTIME_BASE=base):
+                    prior = change.call_count
+                    for bad in ({"WEBUI_RUNTIME_BASE": ""}, {"WEBUI_RUNTIME_BASE": "f"*64}, {"NATIVE_BASE": ""},
+                                {"MCP_CONFIG_DESIRED": desired}, {"REVIEWED":"stale"}):
+                        with patch.dict(env, bad), self.assertRaises(ValueError):
+                            invoke()
+                    env["REVIEWED"] = invoke()
+                    self.assertEqual(change.call_count, prior)
+                    invoke()
+                    self.assertEqual(change.call_count, prior+1)
+                    if operation == u.mcp.SUBAGENT_UI[0]:
+                        with patch.dict(env, STAGE=u.mcp.CONFIG, REVIEWED="", MCP_CONFIG_DESIRED=desired,
+                                        WEBUI_RUNTIME_BASE="57"*32):
+                            self.assertTrue(invoke())
+                            with patch.dict(env, WEBUI_RUNTIME_BASE="b4"*32), self.assertRaises(ValueError):
+                                invoke()
+        # Restore only synthetic revision names; all settings and images must match.
         for kind in ("inference", "webui"):
             for key in ("latestRevisionName", "latestReadyRevisionName"):
                 self.apps[kind]["properties"][key] = original[kind]["properties"][key]
@@ -1373,7 +1516,7 @@ class Usage(unittest.TestCase):
                 return
             self.assertIn("hhc-webui", url)
             self.assertEqual(set(body), {"properties"})
-            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH, *u.mcp.PERSONAL_FILES, *u.mcp.VISION_UI, *u.mcp.PYTHON_UI) else (
+            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH, *u.mcp.PERSONAL_FILES, *u.mcp.VISION_UI, *u.mcp.PYTHON_UI, *u.mcp.SUBAGENT_UI) else (
                 {"configuration"} if env["STAGE"] in u.mcp.CONFIG_CLEANUPS else {"template", "configuration"})
             self.assertEqual(set(body["properties"]), expected)
             delta = body["properties"]

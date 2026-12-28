@@ -199,15 +199,20 @@ async def verify(root):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("source",type=Path)
+    parser.add_argument("--already-patched", action="store_true",
+                        help="Exercise the actual immutable image instead of patching a disposable copy.")
     args=parser.parse_args()
-    paths=("utils/subagents.py","utils/headers.py","utils/tools.py","tools/builtin.py","retrieval/utils.py","main.py")
-    with tempfile.TemporaryDirectory() as directory:
-        root=Path(directory)
-        for path in paths:
-            (root/path).parent.mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(args.source/path,root/path)
-        patch(root)
-        asyncio.run(verify(root))
+    if args.already_patched:
+        asyncio.run(verify(args.source))
+    else:
+        paths=("utils/subagents.py","utils/headers.py","utils/tools.py","tools/builtin.py","retrieval/utils.py","main.py")
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for path in paths:
+                (root/path).parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(args.source/path,root/path)
+            patch(root)
+            asyncio.run(verify(root))
     print("Pinned upstream patch: signed child claims, verified identity/row, actual async headers and foreground tool passed")
 
 

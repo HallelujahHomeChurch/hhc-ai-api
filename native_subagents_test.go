@@ -269,7 +269,7 @@ func TestNativeChildTabAndCancel(t *testing.T) {
 		t.Fatal("children route boundary")
 	}
 	view := func(href string) bool {
-		body := fmt.Sprintf(`{"state":{"schemaVersion":1,"selectedMachineId":null,"panels":{"tabs":[{"id":"main-chat","kind":"chat"},{"id":"chat:%s","kind":"chat","label":"child","href":"%s","chatId":"%s","initialDraft":""}],"activeId":"main-chat","activeGroupId":"default","history":[],"groups":[],"layout":{}}}}`, childTurn, href, childChat)
+		body := fmt.Sprintf(`{"state":{"schemaVersion":1,"selectedMachineId":null,"panels":{"tabs":[{"id":"main-chat","kind":"chat"},{"id":"chat:%s","kind":"chat","label":"child","href":"%s","chatId":"%s","initialDraft":""},{"id":"ffffffff-ffff-4fff-8fff-ffffffffffff","kind":"files","label":"Files"}],"activeId":"main-chat","activeGroupId":"default","history":[],"groups":[],"layout":{}}}}`, childTurn, href, childChat)
 		r := httptest.NewRequest("POST", historyPath+parentChat+"/view", strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		return historyRequest(r, owns, access)

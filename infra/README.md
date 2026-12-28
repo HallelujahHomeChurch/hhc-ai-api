@@ -264,3 +264,28 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 - 回復前，現場 account、chat 及 Python 設定必須完整符合 P3A。若剛切換且尚未更新受保護變數，也可在變數仍為 #47 時預覽回復。核准後依表反向還原，切回 P2B account 與 #47 chat。回復也會撤回此次套件修正。驗收完成後將 `AI_WEBUI_RUNTIME_BASE` 核回 #47。
 
 兩種 HHC 身分均可手動勾選。Python 在目前頁的 Pyodide iframe 執行，頁內不同對話可能共用 /mnt/uploads，處理新任務前可先下載成品再重新整理。工具輸出仍會交給模型。測試指向已驗證的 v0.14.2 原始碼和離線套件目錄，用 HHC_PYODIDE_UPSTREAM、HHC_PYODIDE_ASSETS、MCP_TEST_ESBUILD、MCP_TEST_PLAYWRIGHT 及選用的 HHC_PYODIDE_CHROMIUM 執行 `go test -count=1 -v -run TestNativePythonBrowser`。確認 TXT、CSV、XLSX 計算、圖表、Office 產製和下載、另一身分登入清空舊 iframe 及登出。iframe 限制腳本和連線至本站 /pyodide/，需在瀏覽器驗證跨來源 fetch 被擋。測試無法證明瀏覽器完全斷網，也未覆蓋導覽或所有側通道。每次更新上游需重驗 srcdoc 及正式 Gateway 路徑。
+
+### P4A 原生前景子代理
+
+使用受保護的 `dispatch-native-subagents-webui` 和 `dispatch-native-subagents-webui-rollback`。P3A 正式驗收後，以同一份 #51 收據的 api 和 webui 摘要分別填入 `PYTHON_ACCOUNT_BASE` 和 `PYTHON_CHAT_BASE`。核對 `VISION_IMAGE` 與正在服務的 P2B inference 一致，確認正式 chat 和 `AI_WEBUI_RUNTIME_BASE` 均為 `PYTHON_CHAT_BASE`。保留 #47 的 `PYTHON_RUNTIME` 作為 P3A 回復目標。`AI_NATIVE_BASE` 保留 #42。任何待填值、映像摘要不符或環境漂移均會阻擋。P4A 使用同一份 main 收據的 api 和 webui 摘要，並一次更新 account 與 chat 映像；inference、document-worker、既有 PostgreSQL、Blob、MCP 掛載、記憶、搜尋與 Python 設定均依原本核對。前景子代理需要本版 chat 的伺服器端修補。
+
+| 容器 | 設定 | P4A |
+| --- | --- | --- |
+| account | WEBUI_NATIVE_SUBAGENTS | true |
+| chat | ENABLE_SUBAGENTS | true |
+| chat | USER_PERMISSIONS_FEATURES_SUBAGENTS | true |
+| chat | SUBAGENTS_MAX_CONCURRENT | 2 |
+| chat | SUBAGENTS_MAX_ITERATIONS | 6 |
+| chat | SUBAGENTS_MAX_OUTPUT | 6000 |
+| chat | SUBAGENTS_MODEL_IDS | hhc-chat,gpt-6.1-terra,gpt-6.2-sol,gpt-6.3-astra |
+| chat | DEFAULT_MODEL_METADATA.builtinTools.subagents | true |
+
+正反向均核對 `DDGS_BACKEND=auto`、`CODE_INTERPRETER_ENGINE=pyodide`、`ENABLE_CODE_EXECUTION=false` 和 `ENABLE_AUTOMATIONS=false`。P4A 回復時移除這些 P4A 新增設定、還原原有 metadata，切回已核對的 P3A account 和 chat；保留聊天及文件資料。先確認舊版對已開啟的子聊天原生分頁相容性；P3A 沒有子聊天分頁持久化和查詢功能，若已開啟這些分頁，回復前先於 P4A 關閉並保存布局。
+
+所有可用 AI 的同工均可在個人已儲存的聊天使用原生委派工具。每個 parent turn 綁定登入工作階段、當前 Account 身分和角色、WebUI user、助理訊息及短效能力，最多兩個子代理，期限 90 秒。依本人授權取得搜尋、唯讀 NAS／MCP、Skills 及全域管理員的唯讀後台資訊。子代理使用四款共同模型與現行額度，事件及用量歸本人；登出、撤權或取消後拒絕新的子代理呼叫，已送出的模型請求仍正常結算。子代理停用自動化、遞迴派工、計時器、任意訊息、個人記憶寫入、Python 執行及 HHC 異動。需要對教會後台或 Windows 發出異動時由原聊天使用既有本人確認流程。父聊天的 Python、個人檔案和影像功能沿用 P3A；只有父聊天實際附件可由上游原生委派選取，尚須正式合成驗收。
+
+通過合成驗收後，將 `AI_WEBUI_RUNTIME_BASE` 更新為已服務的 P4A chat 摘要。MCP config-only 使用同一份 P4A 發布收據，核對 account、chat 與 P2B inference，保留全部 P4A/P3A 功能與 `DDGS_BACKEND=auto`。回復時以原 P4A 收據和當前 MCP 綁定重新預覽。正式 account 和 chat 必須符合該收據，`AI_WEBUI_RUNTIME_BASE` 可為 P4A chat 摘要，或尚未更新的 #51 摘要。確認只還原到 P3A 的 #51 映像和設定且保留 MariaDB 修補後執行。回復驗收後將 `AI_WEBUI_RUNTIME_BASE` 核對或還原為 #51 的 `PYTHON_CHAT_BASE`，後續 MCP config-only 使用 #51 收據。
+
+本機可用 `python3 -B infra/test_native_subagents_patch.py <v0.14.2 原始碼>/backend/open_webui` 驗證 upstream 修補與合成 child JWT、事件及 header 契約；CI 另對實際建置出的 runtime 執行相同 fixture。 `python3 -B infra/test_usage_release.py` 驗證正反向精確差異、MCP config-only、錯誤 pins 與環境漂移拒絕。正式切換後，以 admin 與 user 兩種已授權身分，使用合成文字和共用額度檢查同一聊天兩個不同模型的子代理、狀態與回傳、分頁、額度歸戶、登出與取消、唯讀工具、父聊天異動確認及既有搜尋、檔案、圖片、Python。不由離線 fixture 推定已完成正式端到端驗收。
+
+背景自動化保留待辦。需要 Account API 新增專用、最小的服務身分 admission 契約，在排程執行與工具呼叫當下確認持久化的本人授權版本及當前角色；現行 WebUI 登入用戶端和其他服務的 Account 私有憑證均無該契約。
