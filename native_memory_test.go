@@ -111,6 +111,9 @@ func (f *nativeMemoryFixture) respond(r *http.Request) (*http.Response, error) {
 	}
 	switch r.Method + " " + r.URL.String() {
 	case "GET " + webuiLocal + settingsPath + "?raw=true":
+		if f.set[owner] == nil {
+			return reply(200, nil)
+		}
 		return reply(200, map[string]any{"ui": f.set[owner]})
 	case "GET " + webuiLocal + "/api/v1/auths/":
 		return reply(200, map[string]string{"email": owner, "role": "user", "id": "native-" + name})
@@ -181,14 +184,50 @@ func (f *nativeMemoryFixture) legacy(name string) personalMemory {
 	return p
 }
 
+func TestNativeMemoryDefaultOn(t *testing.T) {
+	f := newNativeMemoryFixture(t)
+	alice := f.users["alice"]
+	delete(f.set, alice.user)
+	if !f.enabled("alice") || !f.enabled("bob") || f.writes != 0 {
+		t.Fatal("default must be on for new and existing users")
+	}
+	f.set[alice.user] = map[string]json.RawMessage{}
+	for _, invalid := range []string{`null`, `"true"`, `1`} {
+		f.set[alice.user]["memory"] = json.RawMessage(invalid)
+		if f.enabled("alice") {
+			t.Fatal("invalid settings enabled memory")
+		}
+	}
+	if w := f.setting("alice", `{"ui":{"memory":false}}`); w.Code != 200 || f.enabled("alice") || !f.enabled("bob") {
+		t.Fatal("explicit opt-out lost or changed another user")
+	}
+	bob := f.users["bob"]
+	old := personalMemory{Version: "original", Enabled: true, Text: "my preference"}
+	f.seed("bob", old)
+	r := httptest.NewRequest("POST", "/", nil)
+	r.AddCookie(chatCookie("bob"))
+	before := f.writes
+	ticket := strings.TrimSpace(f.g.personalize(r, bob, savedID, "請用日文回答", false))
+	if !strings.HasPrefix(ticket, ticketPrefix) || f.writes != before || f.legacy("bob") != old {
+		t.Fatal("legacy preferences must be read-only before migration")
+	}
+	if w := f.setting("bob", `{"ui":{"memory":false}}`); w.Code != 200 || f.enabled("bob") {
+		t.Fatal("opt-out failed")
+	}
+	if _, ok := f.g.memory.tickets.Load(ticket); ok {
+		t.Fatal("outstanding legacy preference survived opt-out")
+	}
+}
+
 func TestNativeMemoryMigration(t *testing.T) {
 	f := newNativeMemoryFixture(t)
 	old := personalMemory{Version: "original", Text: "其他偏好", Enabled: true, Habits: habits{
 		Language: habit{Value: "英文", Pending: "日文"}, Length: habit{Value: "精簡"}, Format: habit{Value: "表格"},
 	}}
 	f.seed("alice", old)
-	if f.enabled("alice") || f.enabled("bob") {
-		t.Fatal("default must be off")
+	f.set[f.users["alice"].user]["memory"] = json.RawMessage("false")
+	if f.enabled("alice") || !f.enabled("bob") {
+		t.Fatal("explicit opt-out or default lost")
 	}
 	for _, body := range []string{
 		`{"ui":{"memory":"true"}}`, `{"ui":{"memory":null}}`, `{"ui":{"memory":true,"memory":false}}`,
@@ -214,7 +253,7 @@ func TestNativeMemoryMigration(t *testing.T) {
 	alice := f.users["alice"]
 	row := f.records[alice.user][0]
 	if row.Content != "常用語言：英文\n偏好篇幅：精簡\n偏好格式：表格\n其他偏好：其他偏好" ||
-		f.enabled("bob") || len(f.records[f.users["bob"].user]) != 0 || string(f.set[alice.user]["otherSetting"]) != `"preserve"` {
+		!f.enabled("bob") || len(f.records[f.users["bob"].user]) != 0 || string(f.set[alice.user]["otherSetting"]) != `"preserve"` {
 		t.Fatal("migration content and isolation")
 	}
 	after := f.legacy("alice")
@@ -223,7 +262,7 @@ func TestNativeMemoryMigration(t *testing.T) {
 	}
 	r := httptest.NewRequest("POST", "/", nil)
 	r.AddCookie(chatCookie("alice"))
-	if g := f.g.personalize(r, alice, savedID, "請用日文回答"); g != "" {
+	if g := f.g.personalize(r, alice, savedID, "請用日文回答", false); g != "" {
 		t.Fatal("legacy injection after migration")
 	}
 	// Native memory remains independent. Disabling, removing a native row,
@@ -257,6 +296,7 @@ func TestNativeMemoryMigrationConflict(t *testing.T) {
 	f := newNativeMemoryFixture(t)
 	old := personalMemory{Version: "original", Enabled: true, Text: "my preference"}
 	f.seed("alice", old)
+	f.set[f.users["alice"].user]["memory"] = json.RawMessage("false")
 	path := legacyMemoryPath
 	f.records[f.users["alice"].user] = []nativeMemoryRecord{{ID: savedID, UserID: "native-alice", Type: "user", Path: &path, Content: "different native content"}}
 	if w := f.setting("alice", `{"ui":{"memory":true}}`); w.Code != 503 ||

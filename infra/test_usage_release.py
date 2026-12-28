@@ -733,9 +733,61 @@ class Usage(unittest.TestCase):
                 plan()
             if stage == u.mcp.INTEGRATED[0]:
                 self.config_roundtrip(env)
+                self.memory_default_roundtrip(env)
         self.assertEqual(self.apps, original)
 
-    def config_roundtrip(self, env):
+    @patch.object(u.worker, "INTEGRATED_ACCOUNT_BASE", "2"*64)
+    def memory_default_roundtrip(self, env):
+        original = deepcopy(self.apps)
+        web = self.apps["webui"]["properties"]
+        for stage in u.mcp.MEMORY_DEFAULT:
+            account, chat, _ = web["template"]["containers"]
+            flags = u.files.index(chat["env"])
+
+            def plan(pin="3"*64, selected=stage):
+                transition = u.worker.Transition(selected, SUB, "1"*64, env["WORKER_BINDING"],
+                                                 env["MCP_VERSION_PINS"], native_base=pin)
+                return u.preview(self.apps, SUB, selected, SHA, "1"*64, self.bindings, None, transition)
+
+            for bad in ("", "latest", "1"*64, "2"*64, "6"*64):
+                with self.assertRaises(ValueError):
+                    plan(bad)
+            with self.assertRaises(ValueError):
+                plan(selected=u.mcp.MEMORY_DEFAULT[0] if stage.endswith("-rollback") else u.mcp.MEMORY_DEFAULT[1])
+            with patch.dict(account, image=u.ui.image("account", "6"*64)), self.assertRaises(ValueError):
+                plan()
+            with patch.dict(flags[u.worker.MODE], value='{"function_calling":"legacy"}'), self.assertRaises(ValueError):
+                plan()
+            for key in (*u.worker.NATIVE_INTEGRATED_ENV, "ENABLE_TOOLS", "ENABLE_FUNCTIONS", "ENABLE_TETHER",
+                        "ENABLE_ADMIN_CHAT_ACCESS", "ENABLE_PERSISTENT_CONFIG"):
+                with patch.dict(flags[key], value="unexpected"), self.assertRaises(ValueError):
+                    plan()
+            wrong_default = '{"memory":false}' if stage.endswith("-rollback") else '{"memory":true}'
+            with patch.dict(flags["DEFAULT_INTERFACE_SETTINGS"], value=wrong_default), self.assertRaises(ValueError):
+                plan()
+            secret = u.files.index(web["configuration"]["secrets"])["mcp-catalog"]
+            with patch.dict(secret, identity="unexpected"), self.assertRaises(ValueError):
+                plan()
+            untouched = deepcopy(self.apps)
+            _, body = plan()
+            self.assertEqual(self.apps, untouched)
+            expected = deepcopy(original["webui"]["properties"]["template"])
+            if not stage.endswith("-rollback"):
+                dest_account, dest_chat, _ = expected["containers"]
+                dest_account["image"] = u.ui.image("account", "1"*64)
+                u.files.index(dest_chat["env"])["DEFAULT_INTERFACE_SETTINGS"]["value"] = '{"memory":true}'
+            self.assertEqual(body, {"properties": {"template": expected}})
+            web["template"] = body["properties"]["template"]
+            self.assertEqual(self.apps["inference"], original["inference"])
+            self.assertEqual(self.apps["webui"]["identity"], original["webui"]["identity"])
+            self.assertEqual(web["configuration"], original["webui"]["properties"]["configuration"])
+            with self.assertRaises(ValueError):
+                plan()
+            if stage == u.mcp.MEMORY_DEFAULT[0]:
+                self.config_roundtrip(env, account_target="1"*64)
+        self.assertEqual(self.apps, original)
+
+    def config_roundtrip(self, env, account_target="2"*64):
         original = deepcopy(self.apps)
         web = self.apps["webui"]["properties"]
         current_pins = json.loads(env["MCP_VERSION_PINS"])
@@ -745,9 +797,9 @@ class Usage(unittest.TestCase):
         versioned = {**current_pins, **desired, "catalogRef": catalog}
 
         def plan(stage, desired_pins=desired, active_pins=current_pins):
-            transition = u.worker.Transition(stage, SUB, "2"*64, env["WORKER_BINDING"], json.dumps(active_pins),
+            transition = u.worker.Transition(stage, SUB, account_target, env["WORKER_BINDING"], json.dumps(active_pins),
                                              native_base="3"*64, mcp_desired=json.dumps(desired_pins))
-            return u.preview(self.apps, SUB, stage, SHA, "2"*64, self.bindings, None, transition)[1]
+            return u.preview(self.apps, SUB, stage, SHA, account_target, self.bindings, None, transition)[1]
 
         def apply(body):
             delta = body["properties"]
@@ -770,6 +822,13 @@ class Usage(unittest.TestCase):
         for stage in (u.mcp.CONFIG_CLEANUP, u.mcp.CONFIG_ROLLBACK, u.mcp.CONFIG_ROLLBACK_CLEANUP):
             with self.assertRaises(ValueError):
                 plan(stage)
+        chat = u.files.index(web["template"]["containers"])["chat"]
+        interface = u.files.index(chat["env"])["DEFAULT_INTERFACE_SETTINGS"]
+        for invalid in ('{}', '{"memory":"true"}', '{"memory":true,"extra":true}'):
+            with patch.dict(interface, value=invalid), self.assertRaises(ValueError):
+                plan(u.mcp.CONFIG)
+        with patch.dict(chat, env=[entry for entry in chat["env"] if entry != interface]), self.assertRaises(ValueError):
+            plan(u.mcp.CONFIG)
 
         for cleanup_first in (False, True):
             body = plan(u.mcp.CONFIG)
@@ -864,7 +923,7 @@ class Usage(unittest.TestCase):
         def apply(url, body):
             self.assertIn("hhc-webui", url)
             self.assertEqual(set(body), {"properties"})
-            expected = {"template"} if env["STAGE"] in u.mcp.INTEGRATED else (
+            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT) else (
                 {"configuration"} if env["STAGE"] in u.mcp.CONFIG_CLEANUPS else {"template", "configuration"})
             self.assertEqual(set(body["properties"]), expected)
             delta = body["properties"]
@@ -923,6 +982,33 @@ class Usage(unittest.TestCase):
                         self.assertEqual(u.files.normalized_config(web["configuration"]),
                                          u.files.normalized_config(before["webui"]["properties"]["configuration"]))
                         web["configuration"]["secrets"] = deepcopy(before["webui"]["properties"]["configuration"]["secrets"])
+                    old_receipt = receipt
+                    receipt = receipt.replace("2"*64, "1"*64)
+                    with patch.object(u.worker, "INTEGRATED_ACCOUNT_BASE", "2"*64):
+                        for memory_stage in u.mcp.MEMORY_DEFAULT:
+                            env.update(STAGE=memory_stage, REVIEWED="")
+                            prior = change.call_count
+                            with patch.dict(env, NATIVE_BASE=""), self.assertRaises(ValueError):
+                                invoke()
+                            with patch.dict(env, MCP_CONFIG_DESIRED=desired), self.assertRaises(ValueError):
+                                invoke()
+                            env["REVIEWED"] = invoke()
+                            with patch.dict(env, REVIEWED="stale"), self.assertRaises(ValueError):
+                                invoke()
+                            self.assertEqual(change.call_count, prior)
+                            invoke()
+                            self.assertEqual(change.call_count, prior+1)
+                            expected = deepcopy(active_template)
+                            if memory_stage == u.mcp.MEMORY_DEFAULT[0]:
+                                dest_account, dest_chat, _ = expected["containers"]
+                                dest_account["image"] = u.ui.image("account", "1"*64)
+                                u.files.index(dest_chat["env"])["DEFAULT_INTERFACE_SETTINGS"]["value"] = '{"memory":true}'
+                            self.assertEqual(change.call_args.args[1], {"properties": {"template": expected}})
+                            self.assertEqual(web["template"], expected)
+                            self.assertEqual(self.apps["inference"], before["inference"])
+                            self.assertEqual(self.apps["webui"]["identity"], before["webui"]["identity"])
+                            self.assertEqual(web["configuration"], before["webui"]["properties"]["configuration"])
+                    receipt = old_receipt
             self.assertEqual(web["template"], before["webui"]["properties"]["template"])
 
 

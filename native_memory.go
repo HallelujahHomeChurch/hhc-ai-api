@@ -174,7 +174,7 @@ type nativeMemorySettingsDocument struct {
 func (d nativeMemorySettingsDocument) enabled() (bool, bool) {
 	raw, present := d.UI["memory"]
 	if !present {
-		return false, true
+		return true, true
 	}
 	var enabled bool
 	ok := string(raw) != "null" && json.Unmarshal(raw, &enabled) == nil
@@ -182,6 +182,7 @@ func (d nativeMemorySettingsDocument) enabled() (bool, bool) {
 }
 
 func (g *accessGate) nativeMemoryEnabled(ctx context.Context, v accessSession) bool {
+	// A new WebUI user has null raw settings until their first change.
 	var data nativeMemorySettingsDocument
 	if !g.nativeMemoryCall(ctx, v, http.MethodGet, settingsPath+"?raw=true", nil, &data) {
 		return false
@@ -329,7 +330,7 @@ func (g *accessGate) nativeMemorySettingsUpdate(w http.ResponseWriter, r *http.R
 		http.Error(w, "memory unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if len(encrypted) != 0 {
+	if !enabled || len(encrypted) != 0 {
 		g.revokeMemoryTickets(v.user)
 	}
 	w.Header().Set("Content-Type", "application/json")

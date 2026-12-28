@@ -177,15 +177,21 @@ func TestNativeIntegratedChatAdmission(t *testing.T) {
 		{temporary + `,"tool_ids":["server:mcp:hhc"],"features":{"memory":true}}`, nativeFeatures{true, true}, true, true, false},
 		{saved + `,"features":{"memory":true,"web_search":true}}`, nativeFeatures{true, true}, true, true, true},
 		{saved + `,"features":{"memory":true}}`, nativeFeatures{true, false}, true, true, false},
+		{fixtureTurn, nativeFeatures{true, true}, true, true, true},
+		{saved + `,"features":{"memory":false}}`, nativeFeatures{true, true}, true, true, true},
 		{temporary + `,"tool_ids":["server:mcp:other"]}`, nativeFeatures{true, true}, false, false, false},
 		{temporary + `,"tool_ids":["server:mcp:hhc","server:mcp:hhc"]}`, nativeFeatures{true, true}, false, false, false},
 		{temporary + `,"tools":[{"type":"function"}]}`, nativeFeatures{true, true}, false, false, false},
 	} {
 		r := httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(tc.body))
-		if got := filterChat(r, defaultPolicy, func(string) bool { return true }, nil, tc.enabled); got != tc.ok {
+		calls := 0
+		if got := filterChat(r, defaultPolicy, func(string) bool { return true }, func(string, string) string { calls++; return "" }, tc.enabled); got != tc.ok {
 			t.Fatal("native feature admission", tc.body)
 		}
 		if tc.ok {
+			if (calls == 1) != tc.memory {
+				t.Fatal("legacy preference access")
+			}
 			var out map[string]json.RawMessage
 			if json.NewDecoder(r.Body).Decode(&out) != nil || (string(out["tool_ids"]) == `["server:mcp:hhc"]`) != tc.tool ||
 				(string(out["features"]) == `{"memory":true}`) != tc.memory || strings.Contains(string(out["messages"]), "web_search") ||

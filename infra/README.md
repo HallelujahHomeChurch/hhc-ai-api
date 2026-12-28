@@ -191,9 +191,15 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 每步先留空 `reviewed` 取得預覽，核准摘要後執行。確認新修訂擁有全部流量、匿名拒絕、使用者和管理員的工具範圍、本人記憶設定及既有帳戶和聊天功能。兩個步驟均未新增資料庫遷移、受控身分、密鑰或公網入口。
 
+### 原生個人記憶預設開啟
+
+原生整合版 #43 驗收後，沿用既有 `AI_NATIVE_BASE`（#42 推論版）與完整 `AI_MCP_VERSION_PINS`。使用本次新 main 發布收據，先預覽 `dispatch-native-memory-default`。來源 account 固定為 #43 的 `98e459ce…c06cef8`，聊天仍為 Native mode，記憶預設需是 `{"memory":false}`。取得摘要核准後只更新 account 映像及 `DEFAULT_INTERFACE_SETTINGS` 的記憶預設為 `{"memory":true}`。其他聊天環境變數、工具、NAS、工作機、身分與秘密參照均沿用現有已驗收設定。
+
+驗收新修訂健康、本人的記憶開關與已保存偏好、臨時對話及人員隔離。如需回復，使用同一份發布收據預覽 `dispatch-native-memory-default-rollback`，還原 #43 account 映像及 `{"memory":false}`。兩個階段保留記憶與聊天資料及其他設定。
+
 ### 共用 MCP 設定更新及 Canva
 
-原生工具整合版正式驗收後，可沿用該版同一份成功發布收據更新共用 MCP 設定，毋須變更程式或重新發布映像。`AI_NATIVE_BASE` 保持前置推論服務版本。先確認已存在核准的新版 catalog 密鑰版本；若加入 Canva，另需於 `alive-vault` 保管 `hhc-webui-mcp-canva-client-secret` 並給既有 MCP 專用身分單項讀權。準備這些憑證和授權需另依正式流程處理。
+原生工具整合版正式驗收後，可沿用目前 account 映像的成功發布收據更新共用 MCP 設定，毋須變更程式或重新發布映像。`AI_NATIVE_BASE` 保持前置推論服務版本。設定更新支援 #43 的記憶預設關閉與新版預設開啟，沿用當前值。先確認已存在核准的新版 catalog 密鑰版本；若加入 Canva，另需於 `alive-vault` 保管 `hhc-webui-mcp-canva-client-secret` 並給既有 MCP 專用身分單項讀權。準備這些憑證和授權需另依正式流程處理。
 
 受保護環境的 `AI_MCP_VERSION_PINS` 使用目前完整綁定。`AI_MCP_CONFIG_DESIRED` 為 JSON，只允許 `catalog`（必填）及 `canva-client-secret`（要配置 Canva 時必填），各為對應的 32 位固定版本。省略 Canva 代表欲移除這項掛載。現有身分、Google、OneDrive、資料連線及資料金鑰的版本都從目前綁定沿用。保留目前與欲切換兩份參數供回復。
 

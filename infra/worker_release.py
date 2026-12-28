@@ -21,7 +21,10 @@ TEMPORARY = "USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED"
 BOUND_IMAGE = "2f382886161db4f3a3f90e3e70030b71f3bd13e4948c425accc28e4e2c146cb3"
 PERSONAL_BASE = "556c009507d5772140b1af51980743ab5a94cc2d76636eb6202caa500e408813"
 NATIVE_ACCOUNT_BASE = "78ee4dab997236594eadd00a8ea22596dc1ed3a345899469c942fefd80f78a7d"
+INTEGRATED_ACCOUNT_BASE = "98e459ceff0240ac82b5dd41a262b06d7827e63b74ea0d3c50b105c93c06cef8"
 MODE = "DEFAULT_MODEL_PARAMS"
+INTERFACE = "DEFAULT_INTERFACE_SETTINGS"
+MEMORY_OFF, MEMORY_ON = '{"memory":false}', '{"memory":true}'
 STATES = {DEPLOY: ("off", "bound"), ROLLBACK: ("bound", "detached"), CLEANUP: ("detached", "off"),
           REFRESH: ("bound", "bound"), REVERT: ("bound", "bound"),
           **{stage: ("bound", "bound") for stage in (*IMAGE_ONLY, *mcp.STATES)}}
@@ -60,7 +63,7 @@ NATIVE_INTEGRATED_ENV = {
         "config": {"enable": True, "access_grants": [{"principal_type": "user", "principal_id": "*",
                                                       "permission": "read"}]},
     }]),
-    "DEFAULT_INTERFACE_SETTINGS": compact({"memory": False}),
+    INTERFACE: MEMORY_OFF,
     "ENABLE_MEMORY_BACKGROUND_REVIEW": "false",
     "MEMORIES_USER_CHAR_LIMIT": "4096",
     "EMBEDDING_ENGINE": "openai",
@@ -71,12 +74,13 @@ NATIVE_INTEGRATED_ENV = {
 }
 
 
-def native_env(chat, integrated, destination):
+def native_env(chat, integrated, destination, memory_default=False):
     """Verify the exact reviewed settings, then change only those settings."""
     entries = files.index(chat["env"])
     for key in ("ENABLE_TOOLS", "ENABLE_FUNCTIONS", "ENABLE_TETHER"):
         require(entries.get(key) == dict(name=key, value="false"))
-    source = NATIVE_INTEGRATED_ENV if integrated else NATIVE_BASE_ENV
+    source = ({**NATIVE_INTEGRATED_ENV, INTERFACE: MEMORY_ON if memory_default else MEMORY_OFF}
+              if integrated else NATIVE_BASE_ENV)
     target = NATIVE_INTEGRATED_ENV if destination else NATIVE_BASE_ENV
     for key in NATIVE_INTEGRATED_ENV:
         entry = entries.get(key)
@@ -143,6 +147,12 @@ class Transition:
                 if stage in mcp.NATIVE_UI:
                     require(native_base not in (PERSONAL_BASE, NATIVE_ACCOUNT_BASE))
                     self.api = native_base
+                if stage in mcp.MEMORY_DEFAULT:
+                    require(target not in (INTEGRATED_ACCOUNT_BASE, PERSONAL_BASE, NATIVE_ACCOUNT_BASE)
+                            and native_base != INTEGRATED_ACCOUNT_BASE)
+                    self.account_base = INTEGRATED_ACCOUNT_BASE
+                    self.before, self.after = ((target, INTEGRATED_ACCOUNT_BASE) if stage.endswith("-rollback")
+                                               else (INTEGRATED_ACCOUNT_BASE, target))
                 if stage in mcp.CONFIG_STAGES:
                     self.before = self.after = target
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
@@ -175,8 +185,13 @@ class Transition:
             require(mode == dict(name=MODE, value=compact({"function_calling": "native" if native else "legacy"})))
             if self.stage in mcp.INTEGRATED:
                 native_env(chat, after != self.stage.endswith("-rollback"), False)
+            if self.stage in mcp.MEMORY_DEFAULT:
+                native_env(chat, True, False, memory_default=after != self.stage.endswith("-rollback"))
             if self.stage in mcp.CONFIG_STAGES:
-                native_env(chat, True, False)
+                # Config-only changes must preserve the exact active interface default.
+                memory = files.index(chat["env"]).get(INTERFACE, {}).get("value")
+                require(memory in (MEMORY_OFF, MEMORY_ON))
+                native_env(chat, True, False, memory_default=memory == MEMORY_ON)
         if self.mcp:
             self.mcp.project(projected, after)
         if self.mcp or self.stage in (REFRESH, REVERT, *IMAGE_ONLY):
@@ -218,6 +233,9 @@ class Transition:
                 chat = files.index(template["containers"])["chat"]
                 rollback = self.stage.endswith("-rollback")
                 native_env(chat, rollback, not rollback)
+            if self.stage in mcp.MEMORY_DEFAULT:
+                chat = files.index(template["containers"])["chat"]
+                files.index(chat["env"])[INTERFACE]["value"] = MEMORY_OFF if self.stage.endswith("-rollback") else MEMORY_ON
             return {"properties": {"template": template}}
         if self.mcp:
             return self.mcp.patch(app)
