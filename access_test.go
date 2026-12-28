@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,6 +82,12 @@ func TestAccountAccess(t *testing.T) {
 			g.backend = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if !active || r.Header.Get("X-Document-Session") != "" || r.Header.Get(trustedRole) != tc.role || !strings.HasSuffix(r.Header.Get(trustedUser), "@staff.invalid") || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "Bearer local" {
 					t.Error("forged or leaked identity")
+				}
+				if r.URL.Path == "/api/chat/completions" {
+					var body struct{ Messages []turn }
+					if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Messages) < 1 || body.Messages[0] != (turn{"system", defaultSoul + soulBoundary + defaultPolicy}) {
+						t.Error("missing shared persona or global policy")
+					}
 				}
 				w.WriteHeader(204)
 			})
@@ -300,7 +307,7 @@ func TestWebUIOriginAndCSRF(t *testing.T) {
 func TestBridgeOnlyInjectsServerCredentialOnPrivateRoutes(t *testing.T) {
 	token := opaque()
 	calls := 0
-	h := chatBridge("https://hhc-ai-api.internal.test.region.azurecontainerapps.io", token, localIAM(func(r *http.Request) (*http.Response, error) {
+	h := new(accessGate).chatBridge("https://hhc-ai-api.internal.test.region.azurecontainerapps.io", token, localIAM(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Cookie") != "" || r.URL.Path != uiBase+"/models" {
 			t.Fatal("wrong bridge destination")

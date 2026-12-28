@@ -123,15 +123,20 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
         return root;
       };
     });
+    const admin = role!=="user";
     await page.route(base+"/hhc/workspace.js",r=>r.continue());
     await page.route(base+"/",r=>r.fulfill({contentType:"text/html",body:
       `<textarea id="chat-input" onkeydown="window.sent=true"></textarea>
        <button id="send-message-button" onclick="window.sent=true">送出</button>
-       <script src="/hhc/workspace.js" data-session="${"a".repeat(64)}" data-nas="true" data-admin="${role==="admin"}"></script>`}));
+       <script src="/hhc/workspace.js" data-session="${"a".repeat(64)}" data-nas="true" data-admin="${admin}"></script>`}));
     let version="initial";
     await page.route(base+"/hhc/policy", route=>{
       const cmd=route.request().postDataJSON();
-      assert.equal(role,"admin");
+      assert.equal(admin,true);
+      if(cmd.scope==="soul"){
+        assert.equal(cmd.action,"load");
+        return route.fulfill({json:{version:"initial",text:"Ezra",history:[]}});
+      }
       if(cmd.scope==="nas"){
         assert.equal(cmd.action,"load");
         return route.fulfill({json:{version:"initial",text:"NAS-only",history:[]}});
@@ -141,8 +146,8 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
       return route.fulfill({json:{version,text:version==="initial"?"default":"updated",history:[]}});
     });
     await page.goto(base+"/");
-    assert.equal(await page.evaluate(()=>testRoots[0].getElementById("policy").hidden),role!=="admin");
-    if(role==="admin"){
+    assert.equal(await page.evaluate(()=>testRoots[0].getElementById("policy").hidden),!admin);
+    if(admin){
       await page.evaluate(()=>{window.p=id=>testRoots[0].getElementById(id);p("policy").click();});
       await page.waitForFunction(()=>p("policyText").value==="default" && !p("policyForm").disabled);
       page.once("dialog", d=>d.accept());
@@ -152,12 +157,16 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
         p("policyPublish").click();
       });
       await page.waitForFunction(()=>p("policyMsg").textContent.includes("rev1"));
-      for (const scope of ["nas","global"]){
+      const scopes = [["soul","Ezra"],["global","updated"]];
+      if(role!=="personal")scopes.unshift(["nas","NAS-only"]);
+      assert.equal(await page.evaluate(()=>p("policyScope").closest("label").hidden),false);
+      assert.equal(await page.evaluate(()=>p("policyScope").options.length),scopes.length);
+      for (const [scope,expected] of scopes){
         await page.evaluate(value=>{
           p("policyScope").value=value;
           p("policyScope").dispatchEvent(new Event("change"));
         },scope);
-        await page.waitForFunction(value=>p("policyText").value===value && !p("policyForm").disabled,scope==="nas"?"NAS-only":"updated");
+        await page.waitForFunction(value=>p("policyText").value===value && !p("policyForm").disabled,expected);
       }
       await page.evaluate(()=>p("policyClose").click());
       assert.equal(version,"rev1");

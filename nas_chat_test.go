@@ -41,7 +41,7 @@ func (f *nasFixture) nasModel(onRequest func(*http.Request) string) {
 		var turns []turn
 		var input map[string]string
 		if json.NewDecoder(r.Body).Decode(&body) != nil || len(body) != 2 || string(body["model"]) != `"`+alias+`"` || json.Unmarshal(body["messages"], &turns) != nil || len(turns) != 2 ||
-			turns[0].Role != "system" || !strings.Contains(turns[0].Content, defaultPolicy) || !strings.Contains(turns[0].Content, "reader-only") || !strings.Contains(turns[0].Content, "不可信") ||
+			turns[0].Role != "system" || !strings.Contains(turns[0].Content, defaultSoul+soulBoundary+defaultPolicy+"\nreader-only") || !strings.Contains(turns[0].Content, "不可信") ||
 			turns[1].Role != "user" || json.Unmarshal([]byte(turns[1].Content), &input) != nil || len(input) != 2 || input["question"] != "摘要" || input["document"] != "entire\npreview" {
 			f.t.Error("model request must contain only fixed policy, question and exact extracted text")
 		}
@@ -128,7 +128,7 @@ func TestNASChatFailsClosed(t *testing.T) {
 			case "missingRules":
 				f.g.nas.ro.guide.NASRules = ""
 			case "policy":
-				f.g.policySource = func(context.Context) (string, error) { return "", ErrUnavailable }
+				f.g.policySource = func(context.Context, policySpec) (string, error) { return "", ErrUnavailable }
 			case "before":
 				f.provider.override = func(_ *http.Request, v url.Values, b string) (string, error) {
 					if v.Get("method") == "getinfo" {

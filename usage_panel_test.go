@@ -66,7 +66,7 @@ func TestUsageAdminOnly(t *testing.T) {
 func TestMeteredChatIdentity(t *testing.T) {
 	token := opaque()
 	var actor string
-	h := chatBridge("https://hhc-ai-api.internal.test.region.azurecontainerapps.io", token, localIAM(func(r *http.Request) (*http.Response, error) {
+	h := new(accessGate).chatBridge("https://hhc-ai-api.internal.test.region.azurecontainerapps.io", token, localIAM(func(r *http.Request) (*http.Response, error) {
 		actor = r.Header.Get("X-HHC-AI-Actor")
 		if r.Header.Get("X-OpenWebUI-User-Email") != "" || r.Header.Get("Cookie") != "" {
 			t.Fatal("identity leak")
