@@ -129,9 +129,7 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 		out["tool_ids"] = []string{nativeToolID}
 	}
 	if saved && enabled.memory {
-		if features, ok := m["features"].(map[string]any); ok && features["memory"] == true {
-			out["features"] = map[string]bool{"memory": true}
-		}
+		out["features"] = map[string]bool{"memory": true}
 	}
 	if saved && chat == "" {
 		out["background_tasks"] = map[string]bool{"title_generation": false}
@@ -185,9 +183,10 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 	}
 	if out["features"] != nil {
 		policy += "\n個人記憶：只自動學習常用語言、篇幅與排版；其他偏好僅在本人明確要求記住時儲存，不記住敏感資料或憑證。"
-	} else if saved && memory != nil {
-		msg := out["user_message"].(map[string]any)
-		policy = memory(msg["id"].(string), msg["content"].(string)) + policy
+		if memory != nil {
+			msg := out["user_message"].(map[string]any)
+			policy = memory(msg["id"].(string), msg["content"].(string)) + policy
+		}
 	}
 	out["messages"] = append([]any{turn{"system", policy}}, messages...)
 	b, err := json.Marshal(out)

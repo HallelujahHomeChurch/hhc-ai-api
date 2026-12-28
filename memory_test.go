@@ -65,7 +65,7 @@ func TestPersonalMemory(t *testing.T) {
 	const load = `{"action":"load"}`
 	const save = `{"action":"save","version":"initial","enabled":true,"text":"私有 {{USER_NAME}}"}`
 	r := req(a, "")
-	if panel(a, load, 200)["enabled"] != false || g.personalize(r, a, savedID, "請用英文回答") != "" || writes != 0 {
+	if panel(a, load, 200)["enabled"] != false || g.personalize(r, a, savedID, "請用英文回答", true) != "" || writes != 0 {
 		t.Fatal("default")
 	}
 	for _, s := range []string{`{"action":"load","user":"other"}`, `{"action":"save","enabled":true,"enabled":false,"text":"","version":"initial"}`, strings.Replace(save, "私有", strings.Repeat("人", 670), 1)} {
@@ -93,10 +93,10 @@ func TestPersonalMemory(t *testing.T) {
 	panel(b, load, 503)
 	delete(rows, b.user)
 	readBefore := reads
-	memory := func(id, text string) string { return g.personalize(r, a, id, text) }
+	memory := func(id, text string) string { return g.personalize(r, a, id, text, true) }
 	for _, prefix := range []string{"temporary:", "local:"} {
 		temp := httptest.NewRequest("POST", "/", strings.NewReader(`{"chat_id":"`+prefix+`abc","model":"hhc-chat","messages":[{"role":"user","content":"請用英文回答"}]}`))
-		if !filterChat(temp, defaultPolicy, nil, memory, nativeFeatures{}) || reads != readBefore {
+		if !filterChat(temp, defaultPolicy, nil, memory, nativeFeatures{memory: true}) || reads != readBefore {
 			t.Fatal("temporary")
 		}
 	}
@@ -104,7 +104,7 @@ func TestPersonalMemory(t *testing.T) {
 		body := strings.Replace(fixtureTurn, "同工測試", "請用英文回答", 1)
 		body = strings.Replace(body, "29589e4b-83eb-47c8-8fbc-bda81450e64a", id, 1)
 		in := httptest.NewRequest("POST", "/", strings.NewReader(body))
-		if !filterChat(in, defaultPolicy, func(string) bool { return true }, memory, nativeFeatures{}) {
+		if !filterChat(in, defaultPolicy, func(string) bool { return true }, memory, nativeFeatures{memory: true}) {
 			t.Fatal("chat")
 		}
 		raw, _ := io.ReadAll(in.Body)
@@ -129,7 +129,7 @@ func TestPersonalMemory(t *testing.T) {
 	payload := run("29589e4b-83eb-47c8-8fbc-bda81450e64a")
 	raw, ok := g.preferenceBody(payload, a.user)
 	var out struct{ Messages []turn }
-	if !ok || json.Unmarshal(raw, &out) != nil || out.Messages[0] != (turn{"developer", defaultPolicy}) || out.Messages[1].Role != "user" || !strings.Contains(out.Messages[1].Content, "私有 {{USER_NAME}}") || !strings.Contains(out.Messages[1].Content, "英文") || !strings.HasSuffix(out.Messages[1].Content, "本次請用日文") {
+	if !ok || json.Unmarshal(raw, &out) != nil || out.Messages[0].Role != "developer" || !strings.HasPrefix(out.Messages[0].Content, defaultPolicy+"\n個人記憶：") || out.Messages[1].Role != "user" || !strings.Contains(out.Messages[1].Content, "私有 {{USER_NAME}}") || !strings.Contains(out.Messages[1].Content, "英文") || !strings.HasSuffix(out.Messages[1].Content, "本次請用日文") {
 		t.Fatal("preference priority")
 	}
 	if _, ok := g.preferenceBody(payload, a.user); ok {

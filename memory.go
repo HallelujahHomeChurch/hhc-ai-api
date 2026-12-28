@@ -162,7 +162,7 @@ type memoryTicket struct {
 
 // Keep preferences out of stored chat history; the local bridge applies the
 // reference to the initial request and subsequent native tool rounds.
-func (g *accessGate) personalize(r *http.Request, v accessSession, id, text string) string {
+func (g *accessGate) personalize(r *http.Request, v accessSession, id, text string, learn bool) string {
 	if g.desk == nil || v.user == "" {
 		return ""
 	}
@@ -171,7 +171,7 @@ func (g *accessGate) personalize(r *http.Request, v accessSession, id, text stri
 	if !ok || !p.Enabled || p.Migrated || g.session(r, false) != v {
 		return ""
 	}
-	if p.Last != id {
+	if learn && p.Last != id {
 		before := p.Habits
 		p.Habits.observe(text)
 		if p.Habits != before {

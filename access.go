@@ -459,7 +459,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		enabled := nativeFeatures{tools: true, memory: historyEnabled && g.nativeMemoryEnabled(r.Context(), v)}
-		if !filterChat(r, policy, owns, func(id, text string) string { return g.personalize(r, v, id, text) }, enabled) {
+		if !filterChat(r, policy, owns, func(id, text string) string { return g.personalize(r, v, id, text, false) }, enabled) {
 			denyUI(w)
 			return
 		}
