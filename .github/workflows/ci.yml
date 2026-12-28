@@ -98,7 +98,7 @@ jobs:
             -e ENABLE_LOCAL_WEB_FETCH=false -e WEB_SEARCH_TRUST_ENV=false \
             -e USER_PERMISSIONS_CHAT_FILE_UPLOAD=true -e RETRIEVAL_FULL_CONTEXT=true \
             -e BYPASS_EMBEDDING_AND_RETRIEVAL=true -e FILE_MAX_SIZE=7 -e FILE_MAX_COUNT=4 \
-            -e ALLOWED_FILE_EXTENSIONS=txt,md,csv,pdf,docx,pptx,xlsx -e PDF_EXTRACT_IMAGES=false hhc-ai-webui:check
+            -e ALLOWED_FILE_EXTENSIONS=txt,md,csv,pdf,docx,pptx,xlsx,png,jpg,jpeg -e PDF_EXTRACT_IMAGES=false hhc-ai-webui:check
           for _ in {1..90}; do
             if docker exec "$webui_container" python -c 'import os,urllib.request as u;assert os.getuid()!=0 and u.urlopen("http://127.0.0.1:8080/health",timeout=2).status==200' 2>/dev/null; then
               docker exec -i "$webui_container" python - < infra/test_policy_webui.py

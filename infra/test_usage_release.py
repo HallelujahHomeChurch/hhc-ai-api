@@ -936,6 +936,7 @@ class Usage(unittest.TestCase):
                 self.personal_files_roundtrip(env)
         self.assertEqual(self.apps, original)
 
+    @patch.object(u.worker, "FILES_ACCOUNT_BASE", "c"*64)
     def files_main_roundtrip(self, env, invoke, change, desired):
         app = self.apps["webui"]
         base = deepcopy(app["properties"]["template"])
@@ -958,8 +959,10 @@ class Usage(unittest.TestCase):
                     if stage == u.mcp.PERSONAL_FILES[0]:
                         with patch.dict(env, STAGE=u.mcp.CONFIG, REVIEWED="", MCP_CONFIG_DESIRED=desired):
                             self.assertTrue(invoke())
+                        self.vision_main_roundtrip(env, invoke, change, desired)
         self.assertEqual(app["properties"]["template"], base)
 
+    @patch.object(u.worker, "FILES_ACCOUNT_BASE", "c"*64)
     def personal_files_roundtrip(self, env):
         original = deepcopy(self.apps)
         web = self.apps["webui"]["properties"]
@@ -1025,6 +1028,94 @@ class Usage(unittest.TestCase):
                 plan(stage)
             if stage == forward:
                 self.config_roundtrip(env, account_target="c"*64, runtime_base="f"*64)
+                self.vision_roundtrip(env)
+        self.assertEqual(self.apps, original)
+
+    def vision_roundtrip(self, env):
+        original = deepcopy(self.apps)
+        api, undo_api = u.mcp.VISION_API
+        ui, undo_ui = u.mcp.VISION_UI
+        web = self.apps["webui"]["properties"]
+        target, runtime = "6"*64, "f"*64
+
+        def plan(stage, digest=target, pin="3"*64, base=runtime, secrets=env["MCP_VERSION_PINS"]):
+            transition = u.worker.Transition(stage, SUB, digest, env["WORKER_BINDING"], secrets,
+                                             native_base=pin, runtime_base=base)
+            return u.preview(self.apps, SUB, stage, SHA, digest, self.bindings, None, transition)[1]
+
+        for stage, kind in ((api, "inference"), (ui, "webui"), (undo_ui, "webui"), (undo_api, "inference")):
+            before = deepcopy(self.apps)
+            for other in set(u.mcp.VISION) - {stage}:
+                if {stage, other} != {ui, undo_api}:  # Either is valid between the two releases.
+                    with self.assertRaises(ValueError):
+                        plan(other)
+            for bad in ("pending", "4"*64, target, runtime):
+                with patch.object(u.worker, "FILES_ACCOUNT_BASE", bad), self.assertRaises(ValueError):
+                    plan(stage)
+            for bad in (dict(pin=""), dict(pin=target), dict(digest="c"*64), dict(digest=runtime),
+                        dict(base=""), dict(base="7"*64), dict(base=u.ui.BASELINE["chat"]),
+                        dict(secrets=json.dumps({**json.loads(env["MCP_VERSION_PINS"]), "catalog": "1"*32}))):
+                with self.assertRaises(ValueError):
+                    plan(stage, **bad)
+            if stage != api:
+                with self.assertRaises(ValueError):
+                    plan(stage, digest="8"*64)
+            account, chat, document = web["template"]["containers"]
+            for container in (account, chat, document):
+                with patch.dict(container, image=u.ui.image(container["name"], "7"*64)), self.assertRaises(ValueError):
+                    plan(stage)
+            flags = u.files.index(chat["env"])
+            for key in ("ALLOWED_FILE_EXTENSIONS", "DEFAULT_MODEL_METADATA", "FILE_MAX_SIZE", "FILE_MAX_COUNT",
+                        "STORAGE_PROVIDER", "AZURE_STORAGE_CONTAINER_NAME", "AZURE_CLIENT_ID", "VECTOR_DB",
+                        "ENABLE_WEB_SEARCH", "DEFAULT_INTERFACE_SETTINGS", "TOOL_SERVER_CONNECTIONS", "ENABLE_TOOLS"):
+                with patch.dict(flags[key], value="wrong"), self.assertRaises(ValueError):
+                    plan(stage)
+            expected = deepcopy(self.apps[kind]["properties"]["template"])
+            if stage == api:
+                expected["containers"][0]["image"] = u.ui.image("inference", target)
+            elif stage == ui:
+                account, chat, _ = expected["containers"]
+                account["image"] = u.ui.image("account", target)
+                flags = u.files.index(chat["env"])
+                meta = json.loads(flags["DEFAULT_MODEL_METADATA"]["value"])
+                meta["capabilities"]["vision"] = True
+                flags["DEFAULT_MODEL_METADATA"]["value"] = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+                flags["ALLOWED_FILE_EXTENSIONS"]["value"] += ",png,jpg,jpeg"
+            else:
+                expected = original[kind]["properties"]["template"]
+            body = plan(stage)
+            self.assertEqual(body, {"properties": {"template": expected}})
+            self.assertEqual(self.apps, before)
+            self.apps[kind]["properties"].update(body["properties"])
+            with self.assertRaises(ValueError):
+                plan(stage)
+            if stage == ui:
+                self.config_roundtrip(env, account_target=target, runtime_base=runtime)
+        self.assertEqual(self.apps, original)
+
+    def vision_main_roundtrip(self, env, invoke, change, desired):
+        original = deepcopy(self.apps)
+        receipt = "\n".join(u.ui.image(k, v*64) for k, v in zip(("account", "chat", "document-worker"), "68d"))
+        api, undo_api = u.mcp.VISION_API
+        ui, undo_ui = u.mcp.VISION_UI
+        with patch.object(Path, "read_text", lambda path: SHA if path.name == "revision" else receipt):
+            for stage in (api, ui, undo_ui, undo_api):
+                with patch.dict(env, STAGE=stage, REVIEWED=""):
+                    prior = change.call_count
+                    for bad in ({"WEBUI_RUNTIME_BASE": ""}, {"NATIVE_BASE": ""}, {"DISPATCH_ACCOUNT_BASE": "3"*64},
+                                {"MCP_CONFIG_DESIRED": desired}, {"REVIEWED": "stale"}, {"MIGRATION_EXECUTION": RUN}):
+                        with patch.dict(env, bad), self.assertRaises(ValueError):
+                            invoke()
+                    env["REVIEWED"] = invoke()
+                    self.assertEqual(change.call_count, prior)
+                    invoke()
+                    self.assertEqual(change.call_count, prior+1)
+                    if stage == ui:
+                        with patch.dict(env, STAGE=u.mcp.CONFIG, REVIEWED="", MCP_CONFIG_DESIRED=desired):
+                            self.assertTrue(invoke())
+        for kind in ("inference", "webui"):
+            for key in ("latestRevisionName", "latestReadyRevisionName"):
+                self.apps[kind]["properties"][key] = original[kind]["properties"][key]
         self.assertEqual(self.apps, original)
 
     def config_roundtrip(self, env, account_target="2"*64, runtime_base=""):
@@ -1168,9 +1259,17 @@ class Usage(unittest.TestCase):
             return deepcopy(app)
 
         def apply(url, body):
+            if env["STAGE"] in u.mcp.VISION_API:
+                self.assertIn("hhc-ai-api", url)
+                self.assertEqual(set(body), {"properties"})
+                self.assertEqual(set(body["properties"]), {"template"})
+                rev = "hhc-ai-api--vision" + str(change.call_count)
+                self.apps["inference"]["properties"].update(template=body["properties"]["template"],
+                                                            latestRevisionName=rev, latestReadyRevisionName=rev)
+                return
             self.assertIn("hhc-webui", url)
             self.assertEqual(set(body), {"properties"})
-            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH, *u.mcp.PERSONAL_FILES) else (
+            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH, *u.mcp.PERSONAL_FILES, *u.mcp.VISION_UI) else (
                 {"configuration"} if env["STAGE"] in u.mcp.CONFIG_CLEANUPS else {"template", "configuration"})
             self.assertEqual(set(body["properties"]), expected)
             delta = body["properties"]

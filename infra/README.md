@@ -217,8 +217,16 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 1. 確認 #47 正式驗收完成，核對 `FULL_ACCOUNT_BASE` 為該次正式收據的 api 摘要。`AI_WEBUI_RUNTIME_BASE` 固定為該次已上線完整 chat 映像，`AI_NATIVE_BASE` 保持 #42 推論版。沿用目前 MCP、NAS 和工作機設定。未核對 #47、查無完整 runtime 或摘要不符時停止。
 2. 上版前由具備讀權的操作者另行核對 azure-infra #277 已套用。確認 `hhcaidocuments` 只允許私網 HTTPS、拒絕共用金鑰，`webui-files` 為私有容器，`documents/` 的到期規則不涵蓋新容器。核對 `hhc-ai-api-caller-webui` 在此容器有 Storage Blob Data Contributor，查明繼承授權且無帳戶層級擴權。部署角色沒有儲存容器及 RBAC 清單讀權，發布流程會比對 Azure 受控身分、App 綁定及既有 account 設定。不得以流程成功代替上述驗收。
-3. 以 P2A 發布收據先預覽 `dispatch-native-personal-files`，核准摘要後才切換。只採用收據的 api 更新 account，chat 映像不動。chat 使用同一個 caller-webui 用戶端識別碼，透過 Azure 受控身分存取 `https://hhcaidocuments.blob.core.windows.net/webui-files`，不新增密鑰。將既有 DDGS 後端調為原生 `auto`（正式網路中的 DuckDuckGo 單一後端曾回報無結果，`auto` 已在同一 runtime 用公開查詢取得三個來源）。啟用原生文字附件與完整上下文，每檔 7 MiB、每次 4 檔，限定 txt、md、csv、pdf、docx、pptx、xlsx。略過附件向量檢索，PDF 內容上限 8,388,608 位元組及 120,000 字元，不取圖片。停用儲存快取，另驗收暫存清理。維持視覺、網頁上傳及程式執行關閉。後續 MCP 設定更新、清理和回復皆須保留已上線的完整附件設定。
+3. 以 P2A 發布收據先預覽 `dispatch-native-personal-files`，核准摘要後才切換。只採用收據的 api 更新 account，chat 映像不動。chat 使用同一個 caller-webui 用戶端識別碼，透過 Azure 受控身分存取 `https://hhcaidocuments.blob.core.windows.net/webui-files`，不新增密鑰。將既有 DDGS 後端調為原生 `auto`（正式網路中的 DuckDuckGo 單一後端曾回報無結果，`auto` 已在同一 runtime 用公開查詢取得三個來源）。啟用原生文字附件與完整上下文，每檔 7 MiB、每輪新增一份、同一對話最多四份，限定 txt、md、csv、pdf、docx、pptx、xlsx。略過附件向量檢索，PDF 內容上限 8,388,608 位元組及 120,000 字元，不取圖片。停用儲存快取，另驗收暫存清理。維持視覺、網頁上傳及程式執行關閉。後續 MCP 設定更新、清理和回復皆須保留已上線的完整附件設定。
 4. 在唯一健康修訂承接所有流量後，以合成檔驗收本人上傳、讀取、跨修訂持久化、刪除、跨帳號拒絕及超限拒絕。共用受控身分不會代替應用層的個人驗權。使用同一收據預覽 `dispatch-native-personal-files-rollback`，另經核准後還原 #47 account 和原本 chat 設定。回復不刪除 Blob、資料表或角色，舊版可能無法再讀取已上傳的附件。
+
+### P2B 原生圖片理解
+
+1. 完成 P2A 正式驗收後，將 #48 收據的 api 完整摘要與正式 account 核對，填入 `FILES_ACCOUNT_BASE` 再送審。未填或不是 64 位十六進位摘要時，四個圖片階段都會停止。受保護的 `AI_NATIVE_BASE` 保持 #42 推論版，`AI_WEBUI_RUNTIME_BASE` 保持 #47 完整 chat 映像。沿用已核准的 MCP、NAS、工作機及 P2A 私人 Blob 設定。各步都使用同一份 P2B main 發布收據，分開預覽、核對摘要、核准、執行及驗收。
+2. `dispatch-native-vision-inference` 只將推論服務升到收據的 api 映像。確認新修訂健康、承接 100% 流量、文字聊天與工具續回合正常。WebUI 必須仍在 #48，圖片功能保持關閉。此時不要執行其他設定更新。
+3. `dispatch-native-vision-webui` 要求推論已在本次版本。只將 account 換成相同 api 映像、將 chat 的 `DEFAULT_MODEL_METADATA.capabilities.vision` 改成 true、在 `ALLOWED_FILE_EXTENSIONS` 加入 png、jpg、jpeg。維持 chat 和 document-worker 映像、檔案儲存身分、原生工具、搜尋、記憶及其他環境設定。確認新修訂健康且承接全部流量再開放使用。
+4. 用兩個已授權帳號和合成圖驗收本人上傳、預覽、重新登入與跨帳號拒絕。文件處理器將 PNG 或 JPEG 正規化為最多 700,000 bytes 的 PNG。原生 `process=false` 儲存圖片，避免文件擷取。驗證 Blob 持久性、下載暫存與本人刪除。上游 Azure 儲存實作可能將讀取的檔案暫存在容器內，`STORAGE_LOCAL_CACHE=false` 本身不能證明讀取後隨即清除。另驗收文字文件搭配圖片、工具續回合、換圖、刪舊圖及刪最新圖後的追問。每輪只向推論送最新一張，維持非圖片 1 MiB 和 64 則訊息的既有限制。
+5. 若只完成推論階段，可預覽 `dispatch-native-vision-inference-rollback` 回復 #42。WebUI 已切換時，先預覽 `dispatch-native-vision-webui-rollback`，還原 #48 account 與兩項聊天設定，驗收後才可回復推論。回復不刪除 Blob 或聊天記錄。舊 account 無法解讀圖片對話，已有此類對話時請先評估影響，優先保留相容版本修正。
 
 ### 共用 MCP 設定更新及 Canva
 
@@ -233,6 +241,6 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 | `dispatch-native-mcp-config-rollback` | 還原原 catalog 及 Canva 掛載，適用於 cleanup 前後。仍使用同一份發布收據及兩份切換參數。 |
 | `dispatch-native-mcp-config-rollback-cleanup` | 確認回復修訂為唯一作用中修訂後，清除未掛載的新 App secret 參照。若沒有新參照需清除，略過此步。 |
 
-每階段先預覽核對固定版本、掛載及 SHA-256，再以核准摘要執行。保留舊憑證在 Key Vault，cleanup 只移除 Container App 未使用的參照。四階段都以現有 account 映像執行，查核推論保持 `AI_NATIVE_BASE`、Native mode 與既有身分及其他容器設定。若新修訂未確認接手或狀態不符，先查明修訂狀態與實際掛載再預覽後續階段。
+每階段先預覽核對固定版本、掛載及 SHA-256，再以核准摘要執行。保留舊憑證在 Key Vault，cleanup 只移除 Container App 未使用的參照。四階段都以現有 account 映像執行，查核 Native mode、既有身分及其他容器設定。P2A 及更早版本要求推論保持 `AI_NATIVE_BASE`。P2B 要求推論與 account 均符合本次 main 收據的 api 摘要，保留原生圖片與個人附件設定。若新修訂未確認接手或狀態不符，先查明修訂狀態與實際掛載再預覽後續階段。
 
 功能驗收及所需 cleanup 通過後，才更新 `AI_MCP_VERSION_PINS`：`catalog` 改成新版本，`catalogRef` 寫入 `mcp-cat-` 加該版本前 12 位小寫十六進位字元（若 catalog 未換版本，沿用原有 `catalogRef` 或無此鍵），依實際狀態新增或移除 `canva-client-secret`。Canva 的參照名稱自動從版本導出 `mcp-cva-` 加前 12 位，完整 32 位版本仍須核對。若需回復且已更新參數，先恢復原先兩份參數，再依 rollback 流程執行並恢復目前綁定快照。

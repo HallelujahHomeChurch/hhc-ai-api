@@ -195,7 +195,7 @@ def main():
     require(bool(dispatch_pin) == (stage in mcp.DISPATCH and stage not in mcp.NATIVE_UI))
     require(bool(native_base) == (stage in mcp.NATIVE_UI))
     require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
-    require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES))
+    require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION))
     change = worker.Transition(stage, sub, target, raw, mcp_pins, dispatch_pin, native_base, mcp_desired,
                                runtime_target, runtime_base) if raw else None
     dispatch_pin = native_base or dispatch_pin
@@ -278,6 +278,13 @@ def main():
                       worker.INTERFACE, "memory=true" if not rollback else "memory=false", flush=True)
             elif stage in mcp.BRANDING:
                 print("WebUI browser branding: account image only. Inference pinned", change.api, flush=True)
+            elif stage in mcp.VISION_API:
+                print("Vision inference image only. Text attachment WebUI pinned", change.account_base,
+                      "chat pinned", change.chat_before, flush=True)
+            elif stage in mcp.VISION_UI:
+                print("Vision account image, DEFAULT_MODEL_METADATA vision and ALLOWED_FILE_EXTENSIONS png,jpg,jpeg",
+                      "disabled" if rollback else "enabled", "chat pinned", change.chat_before,
+                      "inference pinned", change.api, flush=True)
             elif stage in mcp.PERSONAL_FILES:
                 print("Native files", "disabled" if rollback else "enabled", "hhcaidocuments/webui-files",
                       "chat pinned", change.chat_before, "inference pinned", change.api, flush=True)
