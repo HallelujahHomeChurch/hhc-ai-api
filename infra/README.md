@@ -177,3 +177,7 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 ## 個人 MCP 平台更新
 
 使用發版收據中的 api 映像執行 dispatch-personal-webui，僅切換 WebUI account，固定推論服務為 #40 的已驗收映像。沿用既有 AI_DISPATCH_ACCOUNT_BASE、AI_MCP_VERSION_PINS 及派工與 NAS 參照，沒有新資料庫、金鑰或網路設定。preview 留空 reviewed，核准該次 SHA256 才套用。回復用同一收據的 dispatch-personal-webui-rollback，保留加密的個人設定但恢復舊入口。正式驗收包含匿名拒絕、全域管理員與同工個人介面、合成服務測試及既有共用 MCP 的連結入口。
+
+## 原生 Function Calling 前置更新
+
+使用同一個發布收據，依序預覽與核准 dispatch-native-inference（固定 #41 WebUI account）及 dispatch-native-webui（新版 account、DEFAULT_MODEL_PARAMS.function_calling=native）。推論使用一般 Chat Completions 的函式、工具結果以及保留原本的模型/用量契約，提供 WebUI embeddings 使用既有向量模型。先驗收聊天服務再切 Native 模式，現有工具介面保留至下一階段。回復依序使用 dispatch-native-webui-rollback 及 dispatch-native-inference-rollback，維持舊功能與既有資料。

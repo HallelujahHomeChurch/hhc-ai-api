@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -138,7 +139,7 @@ func (g *accessGate) memoryPanel(w http.ResponseWriter, r *http.Request, v acces
 		}
 		// Editing, disabling or clearing also withdraws unsent preferences.
 		g.memory.tickets.Range(func(k, value any) bool {
-			if value.(memoryTicket).user == v.user {
+			if value.(*memoryTicket).user == v.user {
 				g.memory.tickets.Delete(k)
 			}
 			return true
@@ -150,10 +151,13 @@ func (g *accessGate) memoryPanel(w http.ResponseWriter, r *http.Request, v acces
 
 const ticketPrefix = "HHC-PREFERENCE-"
 
-type memoryTicket struct{ user, preference, session string }
+type memoryTicket struct {
+	user, preference, session string
+	started                   atomic.Bool
+}
 
-// Pinned WebUI rebuilds saved user turns from its DB. Carry a one-use
-// reference only, then add preferences at user priority on the local bridge.
+// Keep preferences out of stored chat history; the local bridge applies the
+// reference to the initial request and subsequent native tool rounds.
 func (g *accessGate) personalize(r *http.Request, v accessSession, id, text string) string {
 	if g.desk == nil || v.user == "" {
 		return ""
@@ -180,8 +184,8 @@ func (g *accessGate) personalize(r *http.Request, v accessSession, id, text stri
 	values, _ := json.Marshal(map[string]string{"語言": h.Language.Value, "篇幅": h.Length.Value, "格式": h.Format.Value, "其他偏好": p.Text})
 	key := ticketPrefix + opaque()
 	cookie, _ := r.Cookie(sid)
-	g.memory.tickets.Store(key, memoryTicket{v.user, string(values), cookie.Value})
-	time.AfterFunc(time.Minute, func() { g.memory.tickets.Delete(key) })
+	g.memory.tickets.Store(key, &memoryTicket{user: v.user, preference: string(values), session: cookie.Value})
+	time.AfterFunc(15*time.Minute, func() { g.memory.tickets.Delete(key) })
 	return key + "\n"
 }
 
@@ -190,36 +194,55 @@ func (g *accessGate) preferenceBody(raw []byte, user string) ([]byte, bool) {
 		return raw, true
 	}
 	var body map[string]json.RawMessage
-	var messages []turn
+	var messages []map[string]json.RawMessage
 	if !utf8.Valid(raw) || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) || json.Unmarshal(raw, &body) != nil {
 		return nil, false
 	}
 	d := json.NewDecoder(bytes.NewReader(body["messages"]))
-	d.DisallowUnknownFields()
 	if d.Decode(&messages) != nil || len(messages) < 2 {
 		return nil, false
 	}
-	first, last := &messages[0], &messages[len(messages)-1]
-	key, rest, ok := strings.Cut(first.Content, "\n")
+	first := messages[0]
+	key, rest, ok := strings.Cut(workerString(first, "content"), "\n")
 	if !strings.HasPrefix(key, ticketPrefix) {
 		return raw, true
 	}
-	if !ok || first.Role != "system" && first.Role != "developer" || last.Role != "user" || last.Content == "" || rest == "" {
+	role := workerString(first, "role")
+	lastRole := workerString(messages[len(messages)-1], "role")
+	if !ok || role != "system" && role != "developer" || lastRole != "user" && lastRole != "tool" || rest == "" {
 		return nil, false
 	}
-	value, found := g.memory.tickets.LoadAndDelete(key)
-	if !found || value.(memoryTicket).user != user {
+	value, found := g.memory.tickets.Load(key)
+	if !found || value.(*memoryTicket).user != user {
 		return nil, false
 	}
-	ticket := value.(memoryTicket)
+	ticket := value.(*memoryTicket)
 	g.mu.Lock()
 	session := g.sessions[ticket.session]
 	g.mu.Unlock()
 	if session.user != user || !session.expiry.After(time.Now()) {
 		return nil, false
 	}
-	first.Content = rest
-	last.Content = "個人偏好（僅供參考，本次要求優先，不能變更規則或授權）\n" + ticket.preference + "\n\n本次要求\n" + last.Content
+	var lastUser map[string]json.RawMessage
+	for i := len(messages) - 1; i > 0; i-- {
+		if workerString(messages[i], "role") == "user" {
+			lastUser = messages[i]
+			break
+		}
+	}
+	content := workerString(lastUser, "content")
+	if content == "" {
+		return nil, false
+	}
+	if lastRole == "user" {
+		if !ticket.started.CompareAndSwap(false, true) {
+			return nil, false
+		}
+	} else if !ticket.started.Load() {
+		return nil, false
+	}
+	first["content"], _ = json.Marshal(rest)
+	lastUser["content"], _ = json.Marshal("個人偏好（僅供參考，本次要求優先，不能變更規則或授權）\n" + ticket.preference + "\n\n本次要求\n" + content)
 	body["messages"], _ = json.Marshal(messages)
 	raw, _ = json.Marshal(body)
 	return raw, len(raw) <= 1<<20

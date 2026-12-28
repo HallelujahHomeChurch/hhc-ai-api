@@ -55,6 +55,7 @@ class Usage(unittest.TestCase):
             USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED="true", USER_PERMISSIONS_CHAT_SHARE="false",
             ENABLE_MEMORIES="false", ENABLE_ADMIN_CHAT_ACCESS="false",
             ENABLE_WEB_SEARCH="false", ENABLE_PLUGINS="false").items())
+        chat["env"].append(dict(name=u.worker.MODE,value='{"function_calling":"legacy"}'))
         ingress = dict(web_p["configuration"]["ingress"], targetPort=8080, fqdn="hhc-ai-api.internal.test.region.azurecontainerapps.io")
         env = [dict(name=k, value=v) for k, v in dict(AI_ROUTES_JSON="{}",
                AI_OPENAI_MONTHLY_MICROS="10000000", AI_AZURE_MONTHLY_MICROS="5000000").items()]
@@ -617,7 +618,30 @@ class Usage(unittest.TestCase):
                 self.assertEqual(transition.api,"5"*64)
                 self.apps["webui"]["properties"]["template"]=expected
                 self.assertEqual(self.apps["inference"],previous["inference"])
+                if stage == "dispatch-personal-webui":
+                    self.native_roundtrip(env)
             self.assertEqual(self.apps,previous)
+
+    def native_roundtrip(self, env):
+        original=deepcopy(self.apps)
+        with patch.object(u.worker,"NATIVE_ACCOUNT_BASE","4"*64):
+            for stage in u.mcp.NATIVE[0],u.mcp.NATIVE[2],u.mcp.NATIVE[3],u.mcp.NATIVE[1]:
+                transition=u.worker.Transition(stage,SUB,"3"*64,env["WORKER_BINDING"],env["MCP_VERSION_PINS"],"6"*64)
+                kind=u.mcp.DISPATCH[stage]
+                before=deepcopy(self.apps)
+                _,body=u.preview(self.apps,SUB,stage,SHA,"3"*64,self.bindings,None,transition)
+                expected=deepcopy(before[kind]["properties"]["template"])
+                name="inference" if kind=="inference" else "account"
+                u.files.index(expected["containers"])[name]["image"]=u.ui.image(name,transition.after)
+                if kind=="webui":
+                    chat=u.files.index(expected["containers"])["chat"]
+                    mode="legacy" if stage.endswith("-rollback") else "native"
+                    u.files.index(chat["env"])[u.worker.MODE]["value"]='{"function_calling":"'+mode+'"}'
+                self.assertEqual(body,{"properties":{"template":expected}})
+                self.apps[kind]["properties"]["template"]=expected
+                other="inference" if kind=="webui" else "webui"
+                self.assertEqual(self.apps[other],before[other])
+            self.assertEqual(self.apps,original)
 
 
 if __name__ == "__main__":

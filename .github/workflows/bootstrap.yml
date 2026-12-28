@@ -8,7 +8,7 @@ on:
         required: true
       stage:
         type: choice
-        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-scope, nas-ro-scope-rollback, usage-migrate, usage-inference, usage-webui, usage-webui-rollback, usage-inference-rollback, worker-migrate, worker-inference, worker-inference-rollback, worker-webui, worker-webui-rollback, worker-webui-cleanup, worker-webui-history, worker-webui-history-rollback, worker-webui-session, worker-webui-session-rollback, worker-webui-view, worker-webui-view-rollback, worker-webui-soul, worker-webui-soul-rollback, worker-webui-mcp, worker-webui-mcp-rollback, worker-webui-mcp-cleanup, dispatch-inference, dispatch-webui, dispatch-webui-rollback, dispatch-inference-rollback, dispatch-personal-webui, dispatch-personal-webui-rollback]
+        options: [migrate, inference, webui, webui-account, webui-rollback, chat-models, chat-rollback, nas-probe, nas-files, nas-files-rollback, nas-files-cleanup, webui-global, webui-global-rollback, webui-staff, webui-staff-rollback, nas-ro, nas-ro-rollback, nas-ro-cleanup, nas-ro-scope, nas-ro-scope-rollback, usage-migrate, usage-inference, usage-webui, usage-webui-rollback, usage-inference-rollback, worker-migrate, worker-inference, worker-inference-rollback, worker-webui, worker-webui-rollback, worker-webui-cleanup, worker-webui-history, worker-webui-history-rollback, worker-webui-session, worker-webui-session-rollback, worker-webui-view, worker-webui-view-rollback, worker-webui-soul, worker-webui-soul-rollback, worker-webui-mcp, worker-webui-mcp-rollback, worker-webui-mcp-cleanup, dispatch-inference, dispatch-webui, dispatch-webui-rollback, dispatch-inference-rollback, dispatch-personal-webui, dispatch-personal-webui-rollback, dispatch-native-inference, dispatch-native-inference-rollback, dispatch-native-webui, dispatch-native-webui-rollback]
         required: true
       migration_execution:
         description: Exact verified execution name from the migration stage, required for usage-inference and worker-inference only
@@ -61,12 +61,12 @@ jobs:
           test "$(cat receipt/revision)" = "$GITHUB_SHA"
           python3 infra/check.py receipt/main.json receipt/webui.json
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-') || inputs.stage == 'usage-inference' || inputs.stage == 'worker-inference' || inputs.stage == 'dispatch-inference'
+        if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-') || inputs.stage == 'usage-inference' || inputs.stage == 'worker-inference' || (inputs.stage == 'dispatch-inference' || inputs.stage == 'dispatch-native-inference')
         with:
           go-version-file: go.mod
           cache: false
       - name: Reject invalid tariffs and routes before preview
-        if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-') || inputs.stage == 'usage-inference' || inputs.stage == 'worker-inference' || inputs.stage == 'dispatch-inference'
+        if: inputs.stage == 'inference' || startsWith(inputs.stage, 'chat-') || inputs.stage == 'usage-inference' || inputs.stage == 'worker-inference' || (inputs.stage == 'dispatch-inference' || inputs.stage == 'dispatch-native-inference')
         env:
           BOOTSTRAP_BUDGET: ${{ inputs.stage == 'inference' && vars.AI_BUDGET_JSON || '' }}
           BOOTSTRAP_TEMPLATE: receipt/main.json

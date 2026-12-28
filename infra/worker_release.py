@@ -20,6 +20,8 @@ HISTORY_IMAGE = "2de076985cb54d621a9c0b2bf304c1a3d7dd5e30a04357b631351619327f577
 TEMPORARY = "USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED"
 BOUND_IMAGE = "2f382886161db4f3a3f90e3e70030b71f3bd13e4948c425accc28e4e2c146cb3"
 PERSONAL_BASE = "556c009507d5772140b1af51980743ab5a94cc2d76636eb6202caa500e408813"
+NATIVE_ACCOUNT_BASE = "78ee4dab997236594eadd00a8ea22596dc1ed3a345899469c942fefd80f78a7d"
+MODE = "DEFAULT_MODEL_PARAMS"
 STATES = {DEPLOY: ("off", "bound"), ROLLBACK: ("bound", "detached"), CLEANUP: ("detached", "off"),
           REFRESH: ("bound", "bound"), REVERT: ("bound", "bound"),
           **{stage: ("bound", "bound") for stage in (*IMAGE_ONLY, *mcp.STATES)}}
@@ -38,6 +40,7 @@ class Transition:
         require(re.fullmatch("[0-9a-f]{32}", cfg["version"]))
         require(bool(dispatch_pin) == (stage in mcp.DISPATCH))
         self.stage, self.target, self.dispatch_pin = stage, target, dispatch_pin
+        self.account_base = dispatch_pin
         self.source, self.destination = STATES[stage]
         self.api = target
         self.usage = cfg["usageDigest"]
@@ -64,6 +67,13 @@ class Transition:
                     self.api = PERSONAL_BASE
                     self.before, self.after = ((target, PERSONAL_BASE) if stage.endswith("-rollback")
                                                else (PERSONAL_BASE, target))
+                if stage in mcp.NATIVE:
+                    require(target not in (PERSONAL_BASE, NATIVE_ACCOUNT_BASE))
+                    self.account_base = NATIVE_ACCOUNT_BASE
+                    base = PERSONAL_BASE if api_step else NATIVE_ACCOUNT_BASE
+                    self.before, self.after = ((target, base) if stage.endswith("-rollback")
+                                               else (base, target))
+                    self.api = self.before if api_step else target
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
             base = BOUND_IMAGE
             if stage in (SESSION, UNDO_SESSION):
@@ -86,6 +96,11 @@ class Transition:
         state = self.destination if after else self.source
         projected = deepcopy(app)
         p = projected["properties"]
+        if self.stage in mcp.NATIVE:
+            chat = files.index(p["template"]["containers"])["chat"]
+            mode = files.index(chat["env"])[MODE]
+            native = mcp.DISPATCH[self.stage] == "webui" and after != self.stage.endswith("-rollback")
+            require(mode == dict(name=MODE,value=json.dumps({"function_calling":"native" if native else "legacy"},separators=(",",":"))))
         if self.mcp:
             self.mcp.project(projected, after)
         if self.mcp or self.stage in (REFRESH, REVERT, *IMAGE_ONLY):
@@ -117,6 +132,10 @@ class Transition:
             template = app["properties"]["template"]
             name = "inference" if mcp.DISPATCH[self.stage] == "inference" else "account"
             files.index(template["containers"])[name]["image"] = ui.image(name, self.after)
+            if self.stage in mcp.NATIVE and name == "account":
+                mode = "legacy" if self.stage.endswith("-rollback") else "native"
+                chat = files.index(template["containers"])["chat"]
+                files.index(chat["env"])[MODE]["value"] = json.dumps({"function_calling":mode},separators=(",",":"))
             return {"properties": {"template": template}}
         if self.mcp:
             return self.mcp.patch(app)
