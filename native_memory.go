@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -149,7 +150,21 @@ func (g *accessGate) nativeMemoryCall(ctx context.Context, v accessSession, meth
 	req.Header.Set(trustedUser, v.user)
 	req.Header.Set(trustedRole, "user")
 	req.Header.Set("Authorization", "Bearer "+v.localToken)
-	return g.read(req, result)
+	if method != http.MethodPost || !strings.HasPrefix(path, nativeMemoryPath+"/") {
+		return g.read(req, result)
+	}
+
+	// Native memory writes wait for embedding after committing the SQL row.
+	// Keep the short Account/settings timeout on every other request.
+	client := *g.client
+	client.Timeout = 45 * time.Second
+	response, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, 65537))
+	return response.StatusCode == http.StatusOK && err == nil && len(raw) <= 65536 && json.Unmarshal(raw, result) == nil
 }
 
 type nativeMemorySettingsDocument struct {
