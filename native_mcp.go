@@ -23,9 +23,13 @@ type nativeMCPPrincipal struct {
 	g       *accessGate
 	cookie  string
 	session accessSession
+	child   string
 }
 
 func (g *accessGate) nativeMCPPrincipal(r *http.Request) (nativeMCPPrincipal, bool) {
+	if nativeChildHeaders(r) {
+		return g.nativeChildPrincipal(r)
+	}
 	h := r.Header.Values("Authorization")
 	if len(h) != 1 || !strings.HasPrefix(h[0], "Bearer ") || len(h[0]) > 8192 {
 		return nativeMCPPrincipal{}, false
@@ -55,7 +59,7 @@ func (g *accessGate) nativeMCPPrincipal(r *http.Request) (nativeMCPPrincipal, bo
 func (p nativeMCPPrincipal) present() bool {
 	p.g.mu.Lock()
 	defer p.g.mu.Unlock()
-	return time.Now().Before(p.session.expiry) && p.g.sessions[p.cookie] == p.session
+	return p.childPresentLocked() && time.Now().Before(p.session.expiry) && p.g.sessions[p.cookie] == p.session
 }
 
 func (p nativeMCPPrincipal) active(ctx context.Context) bool {
@@ -137,6 +141,9 @@ func (g *accessGate) nativePersonalTools(ctx context.Context, server *mcp.Server
 			continue
 		}
 		for _, tool := range connection.Tools {
+			if p.childReadOnly() && !tool.ReadOnly {
+				continue
+			}
 			if personalSchema(tool.Schema) == nil {
 				return false
 			}
@@ -507,6 +514,9 @@ func nativeConfirmationOwner(p nativeMCPPrincipal, purpose string) [32]byte {
 }
 
 func (g *accessGate) nativeConfirmation(p nativeMCPPrincipal, purpose, message string, proposal agentProposal) (*mcp.CallToolResult, error) {
+	if p.childReadOnly() {
+		return nativeMCPUnavailable()
+	}
 	if !p.present() || len(message) == 0 || len(message) > 512<<10 {
 		return nativeMCPUnavailable()
 	}
@@ -523,6 +533,9 @@ func (g *accessGate) nativeConfirmation(p nativeMCPPrincipal, purpose, message s
 }
 
 func (g *accessGate) nativeConfirmed(p nativeMCPPrincipal, purpose string, params *mcp.CallToolParamsRaw) (agentProposal, bool, bool) {
+	if p.childReadOnly() {
+		return agentProposal{}, false, false
+	}
 	if params.RequestState == "" || len(params.RequestState) > 128 {
 		return agentProposal{}, false, false
 	}
@@ -643,6 +656,9 @@ func (g *accessGate) nativeBackendTools(server *mcp.Server, p nativeMCPPrincipal
 		}
 		return g.nativeBackendInspect(ctx, p, operation, values, false)
 	})
+	if p.childReadOnly() {
+		return
+	}
 	server.AddTool(&mcp.Tool{Name: "hhc_backend_execute", Title: "執行教會後台作業",
 		Description: "執行已授權的後台作業。使用 hhc_backend_operations 回傳的欄位名稱和 hhc_backend_choices 回傳的選項 ID。涉及異動或付費時，會在對話中顯示內容並請本人確認，未確認不執行。",
 		InputSchema: nativeBackendSchema()}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -819,6 +835,9 @@ func (g *accessGate) nativeWorkerTools(server *mcp.Server, p nativeMCPPrincipal)
 		}
 		return nativeBackendResult(result.Jobs)
 	})
+	if p.childReadOnly() {
+		return
+	}
 	server.AddTool(&mcp.Tool{Name: "windows_split_submit", Title: "主日影音分檔",
 		Description: "使用現場提供的素材識別碼，由 Windows 工作機執行主日影音分檔。會顯示操作內容，須由本人確認。完成後可查詢 windows_split_jobs。",
 		InputSchema: nativeMCPStringSchema(map[string]string{"source_id": "現場提供的六十四位素材識別碼"})}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

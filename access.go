@@ -37,6 +37,8 @@ type accessSession struct {
 }
 type accessGate struct {
 	uploading      atomic.Bool
+	subagents      bool
+	nativeRuns     map[string]*nativeRunGrant
 	worker         *workerQueue
 	mcp            *mcpRegistry
 	memory         memoryState
@@ -289,6 +291,12 @@ func nativeToolRead(r *http.Request) bool {
 
 func denyUI(w http.ResponseWriter) { http.Error(w, "Access denied", 403) }
 func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r.Header.Del(nativeRunHeader)
+	r.Header.Del(nativeChildHeader)
+	if strings.HasPrefix(r.URL.Path, "/api/v1/subagents/") {
+		denyUI(w)
+		return
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if "https://"+r.Host != g.origin || r.URL.IsAbs() || (r.URL.RawPath != "" && !(nativeToolRead(r) && r.URL.RawPath == "/api/v1/tools/id/server%3Amcp%3Ahhc/specs")) || strings.ContainsAny(r.URL.Path, "\\") || strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.Path, "//") || r.Header.Get("Upgrade") != "" {
@@ -427,7 +435,11 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (r.URL.Path == "/api/v1/chats" || strings.HasPrefix(r.URL.Path, historyPath)) && !ephemeralRun.MatchString(r.URL.Path) {
-		if !historyWithFiles(r, owns, files) {
+		var childAccess []func(parent, child string) bool
+		if g.subagents && owns != nil {
+			childAccess = append(childAccess, func(parent, child string) bool { return g.nativeChildView(r, v, display.localID, parent, child) })
+		}
+		if !historyWithFiles(r, owns, files, childAccess...) {
 			denyUI(w)
 			return
 		}
@@ -491,8 +503,8 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		enabled := nativeFeatures{files: files, tools: true, memory: historyEnabled && g.nativeMemoryEnabled(r.Context(), v), webSearch: true,
-			pythonSession: func(socket string) bool { return g.polls.ownsSocket(tabID(r), socket) }}
-
+			pythonSession: func(socket string) bool { return g.polls.ownsSocket(tabID(r), socket) },
+			subagentGrant: func(parent, turn string) { g.issueNativeRun(r, v, display.localID, parent, turn) }}
 		if !filterChat(r, policy, owns, func(id, text string) string { return g.personalize(r, v, id, text, false) }, enabled) {
 			if files != nil && files.multipleNew {
 				w.Header().Set("Content-Type", "application/json")
@@ -503,6 +515,9 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			denyUI(w)
 			return
 		}
+	}
+	if g.subagents && r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, historyPath) && strings.HasSuffix(r.URL.Path, "/runs/cancel") {
+		g.cancelNativeRuns(r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, historyPath), "/runs/cancel"))
 	}
 	if r.URL.Path == "/api/v1/auths/signout" {
 		g.logout(w, r)
@@ -539,7 +554,7 @@ func webuiAccess() error {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	local, _ := url.Parse(webuiLocal)
-	g := &accessGate{origin: origin, secret: secret, initial: phase == "bootstrap", client: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, sessions: map[string]accessSession{}}
+	g := &accessGate{subagents: os.Getenv("WEBUI_NATIVE_SUBAGENTS") == "true", origin: origin, secret: secret, initial: phase == "bootstrap", client: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, sessions: map[string]accessSession{}}
 	proxy := &httputil.ReverseProxy{Transport: tr, ModifyResponse: func(res *http.Response) error {
 		if pyodideAsset(res.Request) {
 			return pyodideResponse(res)

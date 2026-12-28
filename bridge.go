@@ -24,6 +24,21 @@ func (g *accessGate) chatBridge(origin, token string, transport http.RoundTrippe
 			denyUI(w)
 			return
 		}
+		var actor string
+		if nativeChildHeaders(r) {
+			p, ok := g.nativeChildPrincipal(r)
+			if !ok {
+				denyUI(w)
+				return
+			}
+			actor = p.checkedActor(r.Context())
+			if actor == "" {
+				denyUI(w)
+				return
+			}
+		} else if users := r.Header.Values("X-OpenWebUI-User-Email"); len(users) == 1 {
+			actor = users[0]
+		}
 		var body io.Reader
 		if r.Method == "POST" {
 			var raw []byte
@@ -42,10 +57,7 @@ func (g *accessGate) chatBridge(origin, token string, transport http.RoundTrippe
 					return
 				}
 			}
-			user := ""
-			if users := r.Header.Values("X-OpenWebUI-User-Email"); len(users) == 1 {
-				user = users[0]
-			}
+			user := actor
 			if path == "/chat/completions" {
 				var ok bool
 				raw, ok = g.preferenceBody(raw, user)
@@ -63,8 +75,8 @@ func (g *accessGate) chatBridge(origin, token string, transport http.RoundTrippe
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
-		if users := r.Header.Values("X-OpenWebUI-User-Email"); r.Method == "POST" && len(users) == 1 {
-			attachActor(req, users[0], token)
+		if r.Method == "POST" && actor != "" {
+			attachActor(req, actor, token)
 		}
 		res, err := client.Do(req)
 		if err != nil {
