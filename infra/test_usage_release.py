@@ -973,6 +973,7 @@ class Usage(unittest.TestCase):
         flags["DEFAULT_MODEL_METADATA"]["value"] = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
         flags["USER_PERMISSIONS_CHAT_FILE_UPLOAD"]["value"] = "true"
         flags["FILE_MAX_SIZE"]["value"] = "7"
+        flags["DDGS_BACKEND"]["value"] = "auto"
         extra = dict(FILE_MAX_COUNT="4", ALLOWED_FILE_EXTENSIONS="txt,md,csv,pdf,docx,pptx,xlsx",
                      RETRIEVAL_FULL_CONTEXT="true", BYPASS_EMBEDDING_AND_RETRIEVAL="true",
                      PDF_LOADER_MAX_CONTENT_BYTES="8388608", PDF_LOADER_MAX_TEXT_CHARS="120000",
@@ -1004,7 +1005,7 @@ class Usage(unittest.TestCase):
                 with patch.dict(actual, env=actual["env"]+[dict(name=key, secretRef="forbidden")]), self.assertRaises(ValueError):
                     plan(stage)
             for key in extra.keys() | {"DEFAULT_MODEL_METADATA", "USER_PERMISSIONS_CHAT_FILE_UPLOAD",
-                                        "FILE_MAX_SIZE", "ENABLE_WEB_SEARCH", "DEFAULT_INTERFACE_SETTINGS"}:
+                                        "FILE_MAX_SIZE", "DDGS_BACKEND", "ENABLE_WEB_SEARCH", "DEFAULT_INTERFACE_SETTINGS"}:
                 flags = u.files.index(actual["env"])
                 change = patch.dict(flags[key], value="wrong") if key in flags else patch.dict(
                     actual, env=actual["env"]+[dict(name=key, value="wrong")])

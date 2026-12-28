@@ -146,6 +146,7 @@ FILE_BASE_ENV = {
     "USER_PERMISSIONS_CHAT_FILE_UPLOAD": "false",
     "DEFAULT_MODEL_METADATA": FULL_SEARCH_ENV["DEFAULT_MODEL_METADATA"],
     "FILE_MAX_SIZE": FULL_SEARCH_ENV["FILE_MAX_SIZE"],
+    "DDGS_BACKEND": FULL_SEARCH_ENV["DDGS_BACKEND"],
 }
 
 
@@ -164,6 +165,7 @@ def personal_files_env(app, caller, enabled, destination):
         "USER_PERMISSIONS_CHAT_FILE_UPLOAD": "true",
         "DEFAULT_MODEL_METADATA": compact(meta),
         "FILE_MAX_SIZE": "7", "FILE_MAX_COUNT": "4",
+        "DDGS_BACKEND": "auto",
         "ALLOWED_FILE_EXTENSIONS": "txt,md,csv,pdf,docx,pptx,xlsx",
         "RETRIEVAL_FULL_CONTEXT": "true", "BYPASS_EMBEDDING_AND_RETRIEVAL": "true",
         "PDF_LOADER_MAX_CONTENT_BYTES": "8388608", "PDF_LOADER_MAX_TEXT_CHARS": "120000",
