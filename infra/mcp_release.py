@@ -9,8 +9,10 @@ import webui_account as ui
 
 BASE = "c7c16c0a6d1208292d86fbbd4851c6066cfcfe42faf2444981bdcbeface1d523"
 DEPLOY, ROLLBACK, CLEANUP = "worker-webui-mcp", "worker-webui-mcp-rollback", "worker-webui-mcp-cleanup"
+PERSONAL = ("dispatch-personal-webui", "dispatch-personal-webui-rollback")
 DISPATCH = {"dispatch-inference": "inference", "dispatch-inference-rollback": "inference",
-            "dispatch-webui": "webui", "dispatch-webui-rollback": "webui"}
+            "dispatch-webui": "webui", "dispatch-webui-rollback": "webui",
+            **{stage: "webui" for stage in PERSONAL}}
 STATES = {DEPLOY: ("off", "mounted"), ROLLBACK: ("mounted", "detached"), CLEANUP: ("detached", "off"),
           **{stage: ("mounted", "mounted") for stage in DISPATCH}}
 ROLE = "webui-mcp"

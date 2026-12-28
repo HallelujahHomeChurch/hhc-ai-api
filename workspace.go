@@ -96,6 +96,10 @@ func attachWorkspace(res *http.Response) error {
 	return nil
 }
 func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessSession) {
+	if strings.HasPrefix(r.URL.Path, personalMCPCallback+"/") && r.Method == "GET" {
+		g.personalMCPAuthorization(w, r, v)
+		return
+	}
 	if (r.URL.Path == "/hhc/connections/callback" || r.URL.Path == "/hhc/connections/onedrive/callback" || r.URL.Path == "/hhc/connections/canva/callback") && r.Method == "GET" && g.mcp != nil && v.links != nil {
 		g.linkCallback(w, r, v)
 		return
@@ -120,6 +124,9 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 			if g.mcp != nil && g.desk != nil {
 				script = bytes.Replace(script, []byte("/*MCP_ENABLED*/false"), []byte("true"), 1)
 			}
+			if g.hasPersonalMCP() {
+				script = bytes.Replace(script, []byte("/*PERSONAL_MCP_ENABLED*/false"), []byte("true"), 1)
+			}
 			w.Write(script)
 		case r.URL.Path == "/hhc/agent.js" && v.role == "admin":
 			w.Write(agentJS)
@@ -133,6 +140,8 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		return
 	}
 	switch {
+	case r.URL.Path == personalMCPPath:
+		g.personalMCPPanel(w, r, v)
 	case r.URL.Path == "/hhc/dispatch":
 		g.dispatch(w, r, v)
 	case r.URL.Path == "/hhc/mcp", r.URL.Path == "/hhc/mcp/admin" && v.role == "admin":

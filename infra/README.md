@@ -173,3 +173,7 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 | `dispatch-inference-rollback` | 新版回到原版 | 保持 #37 |
 
 每一步先將 `reviewed` 留空，核對前版、後版和預覽摘要。取得當步核准才填入摘要執行。若只更新了推論服務，可直接回復該服務。每步只改一個容器的映像，核對另一服務與原有設定不變，確認健康修訂承接全部流量。先驗證原 #37 功能，再用合成工作核對使用者隔離及授權。不使用真實素材或重送結果不明的工作。基準、收據、綁定或修訂有變時停止並重新預覽。
+
+## 個人 MCP 平台更新
+
+使用發版收據中的 api 映像執行 dispatch-personal-webui，僅切換 WebUI account，固定推論服務為 #40 的已驗收映像。沿用既有 AI_DISPATCH_ACCOUNT_BASE、AI_MCP_VERSION_PINS 及派工與 NAS 參照，沒有新資料庫、金鑰或網路設定。preview 留空 reviewed，核准該次 SHA256 才套用。回復用同一收據的 dispatch-personal-webui-rollback，保留加密的個人設定但恢復舊入口。正式驗收包含匿名拒絕、全域管理員與同工個人介面、合成服務測試及既有共用 MCP 的連結入口。
