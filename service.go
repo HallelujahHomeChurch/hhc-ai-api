@@ -88,7 +88,8 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	models := r.Method == "GET" && r.URL.EscapedPath() == uiBase+"/models"
-	chat := r.Method == "POST" && r.URL.EscapedPath() == uiBase+"/chat/completions"
+	dispatch := r.Method == "POST" && r.URL.EscapedPath() == dispatchAPI
+	chat := dispatch || r.Method == "POST" && r.URL.EscapedPath() == uiBase+"/chat/completions"
 	usage := r.Method == "GET" && r.URL.EscapedPath() == uiBase+"/usage"
 	worker := r.Method == "POST" && r.URL.EscapedPath() == workerAPI
 	if models || chat || usage || worker {
@@ -200,6 +201,13 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400)
 		return
 	}
+	if dispatch {
+		if actor == "" || stream || tier.Key != "webui" || len(raw) > 128<<10 || out > 512 {
+			reject(w, 400)
+			return
+		}
+		setDispatchTool(m)
+	}
 	var binding []byte
 	if twoPhase {
 		mac := hmac.New(sha256.New, []byte(rt.token))
@@ -306,6 +314,10 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		pinnedDeployment := alias && provider == "azure" && price.Model == "hhc-bulletin-ai" && envelope.Model == price.Model
 		if (work == "recognition" || work == "evaluation") && envelope.Model != expectedModel && !pinnedDeployment {
 			reject(w, 502)
+			return
+		}
+		if dispatch {
+			writeDispatch(w, result.Body)
 			return
 		}
 		if chat {

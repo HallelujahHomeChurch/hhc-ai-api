@@ -216,7 +216,7 @@ func (n *nasWorkspace) nasInput(w http.ResponseWriter, r *http.Request, op strin
 		return m, len(m) == 1
 	case "search":
 		q := strings.TrimSpace(m["query"])
-		return m, len(m) == 2 && len(q) <= 256 && !strings.Contains(q, "/") && nasPath("/"+q)
+		return m, len(m) == 2 && validNASQuery(q)
 	case "dismiss":
 		return m, n.ro != nil && len(m) == 2 && nasToken.MatchString(m["preview"])
 	case "ask":
@@ -361,7 +361,13 @@ func (g *accessGate) nasAPI(w http.ResponseWriter, r *http.Request, v accessSess
 		context.AfterFunc(s.life, e.cancel)
 		n.mu.Unlock()
 	case "search":
-		result["files"], err = s.search(ctx, owner, m["query"])
+		if s.service {
+			var out nasToolResult
+			out, err = s.nasTool(ctx, g.desk, owner, "nas_search", m["query"])
+			result["files"] = out.Files
+		} else {
+			result["files"], err = s.search(ctx, owner, m["query"])
+		}
 	case "read", "ask":
 		select {
 		case g.desk.slots <- struct{}{}:
@@ -374,20 +380,15 @@ func (g *accessGate) nasAPI(w http.ResponseWriter, r *http.Request, v accessSess
 			result["answer"], err = g.askNAS(context.WithValue(ctx, usageUserKey{}, v.user), s, owner, p, m["question"])
 			break
 		}
-		var src job
-		src, err = s.read(ctx, owner, m["handle"])
-		if err == nil {
-			defer clear(src.Data)
-			if !s.allowed(ctx) {
-				w.WriteHeader(401)
-				return
+		if s.service {
+			var out nasToolResult
+			out, err = s.nasTool(ctx, g.desk, owner, "nas_read", m["handle"])
+			if err == nil {
+				result["text"] = out.Text
+				result["preview"] = n.stagePreview(k, e, out.Text)
 			}
-			var preview job
-			preview, err = g.desk.convert(ctx, src)
-			result["text"] = preview.Text
-			if err == nil && s.service {
-				result["preview"] = n.stagePreview(k, e, preview.Text)
-			}
+		} else {
+			result["text"], err = s.readText(ctx, g.desk, owner, m["handle"])
 		}
 	}
 	if err != nil {

@@ -133,6 +133,8 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		return
 	}
 	switch {
+	case r.URL.Path == "/hhc/dispatch":
+		g.dispatch(w, r, v)
 	case r.URL.Path == "/hhc/mcp", r.URL.Path == "/hhc/mcp/admin" && v.role == "admin":
 		g.mcpPanel(w, r, v)
 	case r.URL.Path == "/hhc/memory" && g.desk != nil:

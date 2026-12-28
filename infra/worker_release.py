@@ -1,4 +1,4 @@
-"""WebUI-only delta over the verified, deployed usage release."""
+"""Reviewed worker bindings and image changes over the deployed usage release."""
 from copy import deepcopy
 import json
 import re
@@ -26,7 +26,7 @@ ENV = {"name": "HHC_WORKER_TOKEN", "secretRef": "worker-token"}
 
 
 class Transition:
-    def __init__(self, stage, sub, target, raw, mcp_pins=""):
+    def __init__(self, stage, sub, target, raw, mcp_pins="", dispatch_pin=""):
         def unique(pairs):
             require(len(dict(pairs)) == len(pairs))
             return dict(pairs)
@@ -35,7 +35,8 @@ class Transition:
         require(set(cfg) == {"usageDigest", "version"})
         require(re.fullmatch("[0-9a-f]{64}", cfg["usageDigest"]) and cfg["usageDigest"] != target)
         require(re.fullmatch("[0-9a-f]{32}", cfg["version"]))
-        self.stage = stage
+        require(bool(dispatch_pin) == (stage in mcp.DISPATCH))
+        self.stage, self.target, self.dispatch_pin = stage, target, dispatch_pin
         self.source, self.destination = STATES[stage]
         self.api = target
         self.usage = cfg["usageDigest"]
@@ -47,6 +48,16 @@ class Transition:
             require(target not in (BOUND_IMAGE, HISTORY_IMAGE, SESSION_IMAGE, VIEW_IMAGE))
             self.api = BOUND_IMAGE
             self.before, self.after = self.mcp.before, self.mcp.after
+            if dispatch_pin:
+                require(re.fullmatch("[0-9a-f]{64}", dispatch_pin))
+                require(dispatch_pin not in (target, self.usage, BOUND_IMAGE, HISTORY_IMAGE,
+                                             SESSION_IMAGE, VIEW_IMAGE, mcp.BASE))
+                # API first. WebUI always requires the new API. Returning the
+                # API to its baseline always requires the prior WebUI.
+                api_step = mcp.DISPATCH[stage] == "inference"
+                base = BOUND_IMAGE if api_step else dispatch_pin
+                self.before, self.after = (target, base) if stage.endswith("-rollback") else (base, target)
+                self.api = self.before if api_step else target
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
             base = BOUND_IMAGE
             if stage in (SESSION, UNDO_SESSION):
@@ -96,6 +107,11 @@ class Transition:
         return projected
 
     def patch(self, app):
+        if self.dispatch_pin:
+            template = app["properties"]["template"]
+            name = "inference" if mcp.DISPATCH[self.stage] == "inference" else "account"
+            files.index(template["containers"])[name]["image"] = ui.image(name, self.after)
+            return {"properties": {"template": template}}
         if self.mcp:
             return self.mcp.patch(app)
         return {"properties": self.delta(app)}

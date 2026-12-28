@@ -59,6 +59,8 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 #memoryPanel textarea{margin:.35rem 0;border:1px solid #becfc9;border-radius:10px}
 #memoryPanel .tools,#memoryMsg:not(:empty){margin-top:.8rem}
 #memoryLearned{overflow-wrap:anywhere}
+#ezraQuestion{border:1px solid #becfc9;margin:.35rem 0 .7rem}
+#ezraStatus:not(:empty){white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;margin:.8rem 0;padding:.7rem;border-left:3px solid #146457;background:white}
 #usageBody,#splitPanel{overflow-wrap:anywhere}
 #splitSource{display:block;width:100%;font:inherit;border:1px solid #becfc9;border-radius:10px;margin:.35rem 0 .8rem;padding:.6rem}
 #splitMsg{margin:.7rem 0}
@@ -75,6 +77,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <button id="launcher" aria-expanded="false" aria-controls="actions">同工工具</button>
 <nav id="actions" hidden aria-label="同工工具">
 <small>聊天使用教會共用 OpenAI API，供應商額度用完時改用 Azure 同款模型。</small>
+<button id="ezra">Ezra 幫手 · /ezra</button>
 <button id="mcp" hidden>唯讀工具 · /mcp</button>
 <button id="connections" hidden>我的連結</button>
 <button id="mcpAdmin" hidden>MCP 管理</button>
@@ -148,6 +151,14 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <small>載入只會替換草稿，確認發布後才生效。</small></details>
 <div class="tools"><button id="policyReload">重新載入</button><button id="policyPublish" class="primary">確認發布</button></div>
 </fieldset><div id="policyMsg" role="status"></div></main></dialog>
+<dialog id="ezraPanel" aria-labelledby="ezraTitle">
+<header><h1 id="ezraTitle">Ezra 幫手</h1><button id="ezraClose">關閉</button></header>
+<main><p class="hint">送出 /ezra 或按「請 Ezra 建議」會把這次需求交給共用模型挑選工具或共用 Skill，使用教會額度。請勿填入個資或密碼。</p>
+<label for="ezraQuestion">想完成什麼？請用一行描述，最多 240 字。</label>
+<textarea id="ezraQuestion" rows="3" autocomplete="off" spellcheck="false" placeholder="例如，幫我在 NAS 找上週的週報"></textarea>
+<div class="tools"><button id="ezraAsk" class="primary" disabled>請 Ezra 建議</button></div>
+<div id="ezraStatus" role="status"></div>
+<button id="ezraNext" class="primary" hidden></button></main></dialog>
 <dialog id="mcpPanel" aria-labelledby="mcpTitle">
 <header><h1 id="mcpTitle">唯讀工具</h1><button id="closeMcp">關閉</button></header>
 <main><p id="mcpIntro">預覽會使用一次共用模型額度，只送出這次問題、共用技能與選項。查詢結果不加入聊天。</p>
@@ -203,7 +214,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   async function post(path, value = {}, kind = "") {
     if (
       expired ||
-      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|mcp(?:\/admin)?|memory|policy|check|logout)$/.test(path)
+      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|dispatch|mcp(?:\/admin)?|memory|policy|check|logout)$/.test(path)
     )
       throw Error("不支援的操作");
     const result = await fetch(path, {
@@ -369,6 +380,120 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     el("actions").hidden = !show;
     el("launcher").setAttribute("aria-expanded", String(show));
   };
+  // Consume only recognized commands before the native composer sends a chat.
+  function chatCommand(panel, pattern, open, limit = Infinity, hint = "") {
+    const command = event => {
+      const editor = document.getElementById("chat-input");
+      if (!editor || expired || panel.open || event.isComposing) return;
+      if (event.type === "keydown") {
+        if (event.key !== "Enter" || event.shiftKey || !editor.contains(event.target)) return;
+      } else if (!event.target.closest?.("#send-message-button")) return;
+      const match = pattern.exec((editor.value ?? editor.innerText).trim());
+      if (!match) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const query = match[1].trim();
+      if (query.length > limit) return window.alert(hint);
+      if ("value" in editor) editor.value = "";
+      else editor.replaceChildren();
+      editor.dispatchEvent(new Event("input",{bubbles:true}));
+      open(query);
+    };
+    window.addEventListener("keydown",command,true);
+    window.addEventListener("click",command,true);
+  }
+  let suggestNAS, suggestMCP, suggestAdmin;
+  {
+    const panel = el("ezraPanel"), input = el("ezraQuestion"), status = el("ezraStatus");
+    const ask = el("ezraAsk"), next = el("ezraNext");
+    let generation = 0;
+    function reset() {
+      generation++;
+      next.onclick = null;
+      next.hidden = true;
+      next.textContent = "";
+      status.textContent = files === "true" ? "" : "Ezra 幫手目前停用。請從同工工具自行選擇。";
+      input.disabled = files !== "true";
+      ask.disabled = input.disabled || !input.value.trim();
+    }
+    function show(data) {
+      if (!data || !["id","label","skill","query"].every(k => typeof data[k] === "string")) throw Error();
+      if (data.kind === "none") {
+        status.textContent = "無法判斷適合的工具或共用 Skill。請說明要處理的資料與動作，或從同工工具自行選擇。";
+        return;
+      }
+      const skill = data.skill ? "共用 Skill · " + data.skill.replace(/^共用 · /,"") + "\n" : "";
+      if (data.kind === "skill" && typeof data.answer === "string" && data.answer.trim()) {
+        status.textContent = skill + data.answer;
+        return;
+      }
+      let open, name;
+      if (data.kind === "nas" && suggestNAS && data.query.length <= 128) {
+        name = "NAS 搜尋";
+        open = () => suggestNAS(data.query);
+      } else if (data.kind === "mcp" && suggestMCP && data.id && data.query.length <= 160) {
+        name = "唯讀工具";
+        open = () => suggestMCP(data.id, data.query);
+      } else if (data.kind === "admin" && suggestAdmin && data.id) {
+        name = "後台操作";
+        open = () => suggestAdmin(data.id);
+      } else {
+        status.textContent = "建議的工具已停用、無法使用或超出目前權限。請重新描述工作或從同工工具選擇。";
+        return;
+      }
+      status.textContent = "建議使用 " + name + " · " + data.label + "\n" + skill +
+        (data.kind !== "admin" && data.query ? "關鍵字 · " + data.query + "\n" : "") +
+        "尚未執行。請在工具中核對內容，決定是否繼續。";
+      next.textContent = "前往" + name;
+      next.hidden = false;
+      next.onclick = () => {
+        if (expired || !panel.open) return;
+        panel.close();
+        open();
+      };
+    }
+    async function dispatch() {
+      if (expired || !panel.open || ask.disabled) return;
+      const question = input.value.trim();
+      reset();
+      if (/[\p{Cc}\u2028\u2029]/u.test(question) || [...question].length > 240) {
+        status.textContent = "請將需求縮短為一行，最多 240 字。";
+        return;
+      }
+      const id = generation;
+      ask.disabled = true;
+      status.textContent = "Ezra 正在挑選工具與共用 Skill…";
+      try {
+        const data = await post("/hhc/dispatch",{question});
+        if (generation === id && panel.open) show(data);
+      } catch (err) {
+        if (generation !== id || !panel.open) return;
+        status.textContent = err.status === 409 ? "工具已停用或設定已變更。請從同工工具確認。" :
+          err.status === 400 || err.status === 422 ? "無法判斷需求，請用簡短的一行文字重新描述。" :
+          "目前無法取得建議。請稍後再試或從同工工具自行選擇。";
+      } finally {
+        if (generation === id) ask.disabled = false;
+      }
+    }
+    const clear = () => { input.value = ""; reset(); };
+    function open(value) {
+      if (expired || panel.open) return;
+      toggle(false);
+      input.value = value;
+      reset();
+      panel.showModal();
+      input.focus();
+      if (value) dispatch();
+    }
+    el("ezra").onclick = () => open("");
+    el("ezraClose").onclick = () => panel.close();
+    panel.onclose = () => { if (!panel.open) clear(); };
+    ask.onclick = dispatch;
+    input.oninput = reset;
+    session.signal.addEventListener("abort",clear);
+    window.addEventListener("pagehide",clear);
+    chatCommand(panel, /^\/ezra(?=\s|$)\s*([\s\S]*)$/i, open);
+  }
   if (files === "true") {
     const panel = el("memoryPanel"), form = el("memoryForm"), msg = el("memoryMsg");
     const enabled = el("memoryEnabled"), text = el("memoryText"), learned = el("memoryLearned");
@@ -501,8 +626,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       el("linkAction").textContent = linked() ? "解除連結" : "連結 " + name;
       oauth.textContent = "前往 " + name + " 授權";
     };
-    const loadMenu = () => {
-      const selected = menu.value;
+    const loadMenu = (selected = menu.value) => {
       menu.replaceChildren();
       changeTool();
       runMCP({}, items => {
@@ -515,14 +639,18 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
           option.dataset.forgetOnly = item.forgetOnly || "";
           menu.add(option);
         }
-        if ([...menu.options].some(option => option.value === selected)) menu.value = selected;
+        if (selected && (!linksOnly || [...menu.options].some(option => option.value === selected)))
+          menu.value = selected;
+        const unavailable = !linksOnly && selected && menu.value !== selected;
+        if (unavailable) question.value = "";
         changeTool();
         el("mcpFields").disabled = false;
-        if (!menu.length) note.textContent = linksOnly ? "目前沒有可連結的個人服務。" : "目前沒有可用的唯讀工具。";
+        if (unavailable) note.textContent = "指定工具已停用或無權使用，請重新選擇。";
+        else if (!menu.length) note.textContent = linksOnly ? "目前沒有可連結的個人服務。" : "目前沒有可用的唯讀工具。";
         (linksOnly ? menu : question).focus();
       });
     };
-    el("linkCheck").onclick = loadMenu;
+    el("linkCheck").onclick = () => loadMenu();
     el("linkAction").onclick = () => {
       const remove = linked();
       if (!cloud()) return;
@@ -537,7 +665,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
         note.textContent = "請前往 " + name + " 授權，完成後回來更新連結狀態。";
       });
     };
-    const openMCP = (value, connections = false) => {
+    const openMCP = (value, connections = false, selected = "") => {
       toggle(false);
       linksOnly = connections;
       el("mcpTitle").textContent = linksOnly ? "我的連結" : "唯讀工具";
@@ -546,8 +674,9 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       menu.replaceChildren();
       question.value = value;
       panel.showModal();
-      loadMenu();
+      loadMenu(selected);
     };
+    suggestMCP = (id,query) => openMCP(query,false,id);
     el("mcp").hidden = false;
     el("mcp").onclick = () => openMCP("");
     el("connections").hidden = false;
@@ -574,24 +703,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
         note.textContent = "收到回覆時間 " + new Date(data.received).toLocaleString("zh-TW") + "\n" + data.result;
       });
     };
-    const shortcut = event => {
-      const editor = document.getElementById("chat-input");
-      if (!editor || panel.open || expired || event.isComposing) return;
-      if (event.type === "keydown") {
-        if (event.key !== "Enter" || event.shiftKey || !editor.contains(event.target)) return;
-      } else if (!event.target.closest?.("#send-message-button")) return;
-      const text = (editor.value ?? editor.innerText).trim();
-      if (!/^\/mcp(?:\s|$)/i.test(text)) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (text.slice(4).trim().length > 160) return window.alert("請將查詢縮短至 160 字。");
-      if ("value" in editor) editor.value = "";
-      else editor.replaceChildren();
-      editor.dispatchEvent(new Event("input",{bubbles:true}));
-      openMCP(text.slice(4).trim());
-    };
-    window.addEventListener("keydown",shortcut,true);
-    window.addEventListener("click",shortcut,true);
+    chatCommand(panel, /^\/mcp(?=\s|$)\s*([\s\S]*)$/i, openMCP, 160, "請將查詢縮短至 160 字。");
   }
   if (mcpEnabled && admin === "true") {
     const panel = el("mcpAdminPanel"), form = el("mcpAdminForm"), reload = el("mcpAdminReload");
@@ -1110,7 +1222,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       });
     };
     window.hhcPost = post;
-    el("agent").onclick = async () => {
+    suggestAdmin = async (id) => {
       const b = el("agent");
       if (b.disabled) return;
       b.disabled = true;
@@ -1123,13 +1235,14 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
             script.onerror = reject;
             document.head.append(script);
           });
-        if (!expired) await window.openHHCAgent();
+        if (!expired) await window.openHHCAgent(id,session.signal);
       } catch {
         if (!expired) window.alert("無法開啟後台操作，請重新登入後再試。");
       } finally {
         b.disabled = false;
       }
     };
+    el("agent").onclick = () => suggestAdmin();
   } else el("agent").remove();
   el("exit").onclick = async () => {
     try {
@@ -1220,29 +1333,14 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     view.innerHTML = reader[0];
     const open = reader[1](view, tab, panel, session.signal);
     if (open) {
+      suggestNAS = query => {
+        open(query);
+        if (!panel.open && !expired) window.alert("NAS 搜尋目前無法使用，請重新登入。");
+      };
       button.hidden = false;
       button.onclick = () => open("");
-      // Consume an explicit NAS command before the native composer sends a chat.
-      const command = event => {
-        const editor = document.getElementById("chat-input");
-        if (!editor || expired || panel.open || event.isComposing) return;
-        if (event.type === "keydown") {
-          if (event.key !== "Enter" || event.shiftKey || !editor.contains(event.target)) return;
-        } else if (!event.target.closest?.("#send-message-button")) return;
-        const value = (editor.value ?? editor.innerText).trim();
-        const match = /^(?:\/nas(?=\s|$)|(?:請)?(?:幫我)?(?:找一下|搜尋|查找|找)\s*nas(?=[\s：:]|$)[：:]?)\s*([\s\S]*)$/i.exec(value);
-        if (!match) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        const query = (match[1] || "").trim();
-        if (query.length > 128) return window.alert("請縮短 NAS 檔名關鍵字。");
-        if ("value" in editor) editor.value = "";
-        else editor.replaceChildren();
-        editor.dispatchEvent(new Event("input",{bubbles:true}));
-        open(query);
-      };
-      window.addEventListener("keydown",command,true);
-      window.addEventListener("click",command,true);
+      chatCommand(panel, /^(?:\/nas(?=\s|$)|(?:請)?(?:幫我)?(?:找一下|搜尋|查找|找)\s*nas(?=[\s：:]|$)[：:]?)\s*([\s\S]*)$/i,
+        open, 128, "請縮短 NAS 檔名關鍵字。");
       button.addEventListener("nas-search", e => {
         if (typeof e.detail === "string" && e.detail.length <= 128) open(e.detail);
       });

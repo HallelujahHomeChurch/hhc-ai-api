@@ -160,3 +160,16 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 - `worker-webui-mcp-cleanup` 只在回復版健康且確認為唯一作用中修訂後移除五筆參照並解除 App 對 MCP 專用身分的綁定，同時移除該身分的生命週期設定。保留身分資源、資料表、連結資料及 Key Vault 密鑰。撤銷讀權及供應商授權另行處理。若候選版未接手或狀態不明，先核對現場，避免跳階或重送。
 
 離線驗收執行 `python3 -B infra/test_usage_release.py`。測試使用合成版本與模擬回應。
+
+## 派工映像更新與回復
+
+先確認 #37 已驗收，從該次發布收據核對線上 `account` 的完整映像摘要。將其 64 位小寫十六進位值填入受保護環境 `ai-bootstrap` 的 `AI_DISPATCH_ACCOUNT_BASE`，不加 `sha256:`。原推論映像固定為 `BOUND_IMAGE`（`2f382886…e2c146cb3`）。沿用 #37 的 `AI_MCP_VERSION_PINS`、工作機、NAS 及模型設定。整次切換與回復都必須保留同一份基準值及本次 main 的新發布收據。API 與 account 共用收據中的 `hhc-ai-api` 映像摘要。無資料庫遷移，`migration_execution` 保持空白。
+
+| 依序執行 | 推論映像 | account 映像 |
+|---|---|---|
+| `dispatch-inference` | 原版換成新版 | 保持 #37 |
+| `dispatch-webui` | 保持新版 | #37 換成新版 |
+| `dispatch-webui-rollback` | 保持新版 | 新版回到 #37 |
+| `dispatch-inference-rollback` | 新版回到原版 | 保持 #37 |
+
+每一步先將 `reviewed` 留空，核對前版、後版和預覽摘要。取得當步核准才填入摘要執行。若只更新了推論服務，可直接回復該服務。每步只改一個容器的映像，核對另一服務與原有設定不變，確認健康修訂承接全部流量。先驗證原 #37 功能，再用合成工作核對使用者隔離及授權。不使用真實素材或重送結果不明的工作。基準、收據、綁定或修訂有變時停止並重新預覽。

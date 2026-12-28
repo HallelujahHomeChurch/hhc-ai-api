@@ -25,7 +25,7 @@
 
 由受控的內部 HTTPS 入口終止 TLS。應用程式只在隔離網段以 HTTP 監聽 PORT，預設 8080。禁止建立公開路由或記錄請求內容、授權標頭、回應及查詢參數。健康檢查使用 GET /healthz，資料庫就緒檢查使用 GET /readyz。兩者都不做推論。
 
-呼叫端送 POST `/priv/v1/{workload}/responses`，使用 JSON、各用途的 Bearer 服務憑證和每次新請求獨立的 UUID v4 `X-Request-ID`。成功時讀取 `X-AI-Provider` 及 `X-AI-Model`，兩者代表路由與設定的模型或部署。上游回傳的修訂版另見 Responses 的 model。只收非串流、store=false、無背景處理的請求。只允許 LINE 本地函式定義，以及 PDF 辨識、評估和私人文件的單張內嵌 PNG。權限、實際工具、結果驗證及發布都由來源服務處理。
+呼叫端送 POST `/priv/v1/{workload}/responses`，使用 JSON、各用途的 Bearer 服務憑證和每次新請求獨立的 UUID v4 `X-Request-ID`。成功時讀取 `X-AI-Provider` 及 `X-AI-Model`，兩者代表路由與設定的模型或部署。上游回傳的修訂版另見 Responses 的 model。只收非串流、store=false、無背景處理的請求。LINE 可傳入本地函式定義，WebUI 專用的調度請求由服務附加固定的選項函式。另允許 PDF 辨識、評估和私人文件的單張內嵌 PNG。權限、實際工具、結果驗證及發布都由來源服務處理。
 
 | workload | 來源 | 服務憑證 | 最大輸出 tokens | 期限 |
 | --- | --- | --- | ---: | ---: |
@@ -47,7 +47,7 @@
 
 目前未連結個人 ChatGPT 訂閱。授權同工登入後即可使用教會共用 OpenAI API，無須另填金鑰。「同工工具」會顯示聊天額度來源。
 
-WebUI 只能呼叫 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions。模型選單預設為 GPT-6 Luna（便宜，沿用 hhc-chat），另有 GPT-6.1 Terra、GPT-6.2 Sol（中價）與 GPT-6.3 Astra（高價）。四款共享同一個 webui 並行限制和兩個供應商的月預算。只有上游明確表示額度用完時才切至 Azure 同款部署。文件工作區固定使用 Luna。支援文字訊息及文件模式的一張受限 PNG。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。拒絕指定其他模型、工具、檔案與自訂上游參數。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
+一般聊天只呼叫 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions。模型選單預設為 GPT-6 Luna（便宜，沿用 hhc-chat），另有 GPT-6.1 Terra、GPT-6.2 Sol（中價）與 GPT-6.3 Astra（高價）。四款共享同一個 webui 並行限制和兩個供應商的月預算。只有上游明確表示額度用完時才切至 Azure 同款部署。文件工作區固定使用 Luna。支援文字訊息及文件模式的一張受限 PNG。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。拒絕指定其他模型、工具、檔案與自訂上游參數。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
 
 所有新請求先透過固定的 CONNECT Proxy 和官方 OpenAI Go SDK 呼叫 Responses 或 Embeddings。只接受明確的 429 餘額、配額或強制支出上限錯誤，最多轉 Azure 一次。不因一般限流、超時、5xx、驗證失敗、無法連線、未判明的錯誤或本地預算不足切換。新請求會再試 OpenAI，補值無須重啟。詳見 [支出限制](https://developers.openai.com/api/docs/guides/spend-limits) 與 [預付點數說明](https://help.openai.com/en/articles/8264644-how-can-i-set-up-prepaid-billing)。
 
@@ -165,6 +165,16 @@ Only the sidecar calls the private worker endpoint using its WebUI credential.
 The inference service stores job metadata in its existing PostgreSQL database.
 No audio, file paths, account names or credentials enter the queue.
 See the [staged release and rollback](infra/README.md) before activation.
+
+## Ezra 幫手
+
+輸入 `/ezra 幫我搜尋 NAS 裡的週報`，或在「同工工具 → Ezra 幫手」輸入一行工作需求，最多 240 字。這次文字會送往教會共用 Luna，選單只含目前可用項目和已發布的共用 Skill 描述。私人 Skill 仍用 `$` 手動選取。避免在需求中放入敏感資料或密碼。一般聊天不會自動派工。
+
+- 純文字工作會自動套用選中的共用 Skill，再用一次模型額度產生文字，顯示在幫手面板。
+- NAS 和已開放的 MCP 會提示使用者前往指定工具，僅帶入原文中的搜尋字詞。選檔、查詢和送出摘要仍須本人操作。直接用 `/nas` 可以略過調度模型。
+- 全域管理員可要求「檢查週報 PDF 進度」或「建立消息草稿」。確認前往後台才載入表單。模型不會填寫業務欄位或送出確認。
+
+每次只選下一個動作。沒有可靠選項時請改用既有入口。模型不可串接任意操作或將 NAS 原文自動傳給另一工具。參見[調度契約](MCP.md)與[上版及回復順序](infra/README.md)。
 
 ## 共用 Skill 與 MCP
 
