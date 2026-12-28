@@ -56,6 +56,15 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 #mcpAdminStatus:not(:empty),#mcpLink{margin:.65rem 0}
 #linkOAuth{display:inline-block;padding:.6rem}
 #mcpPanel [hidden],#mcpAdminPanel [hidden]{display:none}
+#personalMCPPanel{overflow-wrap:anywhere}
+#personalMCPPanel [hidden]{display:none}
+#personalMCPPanel label{display:block;margin-top:.65rem;font-weight:600}
+#personalMCPPanel input,#personalMCPPanel select,#personalMCPPanel textarea{font:inherit;width:100%;padding:.55rem;border:1px solid #becfc9;border-radius:.6rem;background:white;color:inherit}
+#personalMCPPanel pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;background:white;padding:.6rem}
+#personalMCPOAuthInfo,#personalMCPServiceState{white-space:pre-wrap;unicode-bidi:plaintext}
+#personalMCPPanel summary{cursor:pointer;margin:.7rem 0}
+#personalMCPPanel .tools{margin-top:.65rem}
+#personalMCPRemove{color:#97372a}
 #memoryPanel textarea{margin:.35rem 0;border:1px solid #becfc9;border-radius:10px}
 #memoryPanel .tools,#memoryMsg:not(:empty){margin-top:.8rem}
 #memoryLearned{overflow-wrap:anywhere}
@@ -80,6 +89,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <button id="ezra">Ezra 幫手 · /ezra</button>
 <button id="mcp" hidden>唯讀工具 · /mcp</button>
 <button id="connections" hidden>我的連結</button>
+<button id="personalMCP" hidden>我的 MCP</button>
 <button id="mcpAdmin" hidden>MCP 管理</button>
 <button id="library">共用 Skills</button>
 <button id="skills">我的 Skills</button>
@@ -154,6 +164,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <dialog id="ezraPanel" aria-labelledby="ezraTitle">
 <header><h1 id="ezraTitle">Ezra 幫手</h1><button id="ezraClose">關閉</button></header>
 <main><p class="hint">送出 /ezra 或按「請 Ezra 建議」會把這次需求交給共用模型挑選工具或共用 Skill，使用教會額度。請勿填入個資或密碼。</p>
+<p class="hint" id="ezraPersonalNotice" hidden>啟用的個人 MCP 工具名稱、說明及所選工具的參數規格，也會送給共用模型。工具憑證與執行結果不會自動交給模型，外連調用須本人確認。</p>
 <label for="ezraQuestion">想完成什麼？請用一行描述，最多 240 字。</label>
 <textarea id="ezraQuestion" rows="3" autocomplete="off" spellcheck="false" placeholder="例如，幫我在 NAS 找上週的週報"></textarea>
 <div class="tools"><button id="ezraAsk" class="primary" disabled>請 Ezra 建議</button></div>
@@ -170,6 +181,38 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <button id="mcpPreview" disabled>預覽查詢</button></div>
 <pre id="mcpStatus" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
 <button id="mcpConfirm" class="primary" hidden>確認查詢</button></fieldset></main></dialog>
+<dialog id="personalMCPPanel" aria-labelledby="personalMCPTitle">
+<header><h1 id="personalMCPTitle">我的 MCP</h1><button id="personalMCPClose">關閉</button></header>
+<main><p class="hint">連結本人信任的遠端 HTTPS MCP。探索後 Ezra 可依工作需求建議工具。每次實際調用前需核對目的地及參數，憑證由平台加密保存。</p>
+<button id="personalMCPReload">重新載入</button>
+<fieldset id="personalMCPFields" disabled>
+<details id="personalMCPAddForm"><summary>新增 MCP</summary>
+<label for="personalMCPName">名稱</label><input id="personalMCPName" maxlength="64" autocomplete="off" placeholder="例如，Canva">
+<label for="personalMCPURL">遠端 MCP 網址</label><input id="personalMCPURL" type="url" maxlength="512" placeholder="https://example.com/mcp" autocomplete="off" spellcheck="false" autocapitalize="none">
+<label for="personalMCPAuth">認證方式</label><select id="personalMCPAuth"><option value="oauth">OAuth</option><option value="bearer">Bearer Token</option><option value="api-key">API Key（X-API-Key）</option><option value="none">無認證</option></select>
+<div id="personalMCPSecretForm" hidden><label for="personalMCPSecret">個人憑證</label><input id="personalMCPSecret" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false"></div>
+<div id="personalMCPOAuthForm"><p class="hint">先探索 OAuth 設定，取得此服務的回呼網址。支援自動註冊時可保留 Client ID 空白。若服務方要求自行註冊，請依探索結果設定回呼，再填寫用戶端資料。</p>
+<button id="personalMCPOAuthDiscover">探索 OAuth 設定</button>
+<div id="personalMCPOAuthSetup" hidden><pre id="personalMCPOAuthSetupInfo"></pre><label for="personalMCPRedirectURI">OAuth 回呼網址</label><input id="personalMCPRedirectURI" readonly spellcheck="false"></div>
+<label for="personalMCPClientID">Client ID（選填）</label><input id="personalMCPClientID" maxlength="512" autocomplete="off" spellcheck="false">
+<label for="personalMCPClientSecret">Client Secret（選填）</label><input id="personalMCPClientSecret" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false">
+<label for="personalMCPScope">OAuth scopes（選填，以空格分隔）</label><input id="personalMCPScope" maxlength="512" autocomplete="off" spellcheck="false"></div>
+<div class="tools"><button id="personalMCPAdd" class="primary">新增並儲存</button></div>
+</details>
+<label for="personalMCPServer">我的服務</label><select id="personalMCPServer"></select>
+<div id="personalMCPService" hidden><p id="personalMCPServiceState"></p>
+<div class="tools"><button id="personalMCPConnect" hidden>準備 OAuth 授權</button><button id="personalMCPDiscover">探索工具</button><button id="personalMCPRemove">移除服務</button></div>
+<div id="personalMCPOAuthLink" hidden><p id="personalMCPOAuthInfo"></p><a id="personalMCPAuthorize" target="_blank" rel="noopener noreferrer">前往授權（新分頁）</a><p class="hint">完成授權後回到此頁重新載入。</p></div>
+<label for="personalMCPFilter">探索工具關鍵字（選填）</label><input id="personalMCPFilter" maxlength="128" autocomplete="off" placeholder="例如，search、export"><p class="hint">每次探索最多保留 32 個相容工具。工具較多時，可輸入關鍵字重新探索並替換這個服務的清單。</p>
+<div id="personalMCPTools" hidden>
+<label for="personalMCPTool">工具</label><select id="personalMCPTool"></select>
+<p id="personalMCPToolInfo"></p>
+<details><summary>參數規格（JSON Schema）</summary><pre id="personalMCPSchema"></pre></details>
+<label for="personalMCPArgs">工具參數（JSON）</label><textarea id="personalMCPArgs" rows="5" maxlength="8192" autocomplete="off" spellcheck="false" autocapitalize="none"></textarea>
+<p class="hint">確認調用後會將此處參數送至遠端服務。請勿填入教會系統密鑰、私密資料或其他不宜交付給該服務的內容。</p>
+<div class="tools"><button id="personalMCPPreview">核對調用內容</button><button id="personalMCPConfirm" class="primary" hidden>確認執行</button></div>
+</div></div></fieldset>
+<pre id="personalMCPStatus" role="status"></pre></main></dialog>
 <dialog id="mcpAdminPanel" aria-labelledby="mcpAdminTitle">
 <header><h1 id="mcpAdminTitle">MCP 管理</h1><button id="mcpAdminClose">關閉</button></header>
 <main><p class="hint">僅列出已核准的伺服器、認證設定檔與唯讀工具。新增網址或金鑰需透過受保護的部署設定。</p>
@@ -214,7 +257,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   async function post(path, value = {}, kind = "") {
     if (
       expired ||
-      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|dispatch|mcp(?:\/admin)?|memory|policy|check|logout)$/.test(path)
+      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|dispatch|mcp(?:\/admin)?|personal-mcp|memory|policy|check|logout)$/.test(path)
     )
       throw Error("不支援的操作");
     const result = await fetch(path, {
@@ -402,7 +445,8 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     window.addEventListener("keydown",command,true);
     window.addEventListener("click",command,true);
   }
-  let suggestNAS, suggestMCP, suggestAdmin;
+  let suggestNAS, suggestMCP, suggestAdmin, suggestPersonalMCP;
+  const plainObject = value => !!value && typeof value === "object" && !Array.isArray(value);
   {
     const panel = el("ezraPanel"), input = el("ezraQuestion"), status = el("ezraStatus");
     const ask = el("ezraAsk"), next = el("ezraNext");
@@ -434,6 +478,9 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       } else if (data.kind === "mcp" && suggestMCP && data.id && data.query.length <= 160) {
         name = "唯讀工具";
         open = () => suggestMCP(data.id, data.query);
+      } else if (data.kind === "personal_mcp" && suggestPersonalMCP && data.id && typeof data.tool === "string" && data.tool && plainObject(data.arguments)) {
+        name = "我的 MCP";
+        open = () => suggestPersonalMCP(data.id, data.tool, data.arguments);
       } else if (data.kind === "admin" && suggestAdmin && data.id) {
         name = "後台操作";
         open = () => suggestAdmin(data.id);
@@ -570,6 +617,315 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   } else {
     el("memory").remove();
     el("memoryPanel").remove();
+  }
+  const personalMCPEnabled = /*PERSONAL_MCP_ENABLED*/false;
+  if (personalMCPEnabled) {
+    const panel = el("personalMCPPanel"), fields = el("personalMCPFields"), status = el("personalMCPStatus");
+    const close = el("personalMCPClose"), reload = el("personalMCPReload"), add = el("personalMCPAdd");
+    const server = el("personalMCPServer"), tool = el("personalMCPTool"), args = el("personalMCPArgs");
+    const auth = el("personalMCPAuth"), connect = el("personalMCPConnect"), discover = el("personalMCPDiscover");
+    const preview = el("personalMCPPreview"), confirm = el("personalMCPConfirm"), oauth = el("personalMCPAuthorize");
+    const modes = new Set(["none","bearer","api-key","oauth"]);
+    let revision, servers = [], generation = 0, pending = false, proposal, oauthSetup;
+    const selected = () => servers.find(item => item.id === server.value);
+    const selectedTool = () => selected()?.tools.find(item => item.name === tool.value);
+    const changes = "BroadcastChannel" in window ? new BroadcastChannel("hhc-personal-mcp-changed") : null;
+    function clearPreview() {
+      proposal = undefined;
+      confirm.hidden = true;
+    }
+    function clearOAuth() {
+      oauth.removeAttribute("href");
+      oauth.onclick = null;
+      el("personalMCPOAuthInfo").textContent = "";
+      el("personalMCPOAuthLink").hidden = true;
+    }
+    function clearSecrets() {
+      el("personalMCPSecret").value = el("personalMCPClientSecret").value = "";
+    }
+    function clearOAuthSetup() {
+      oauthSetup = undefined;
+      el("personalMCPOAuthSetupInfo").textContent = el("personalMCPRedirectURI").value = "";
+      el("personalMCPOAuthSetup").hidden = true;
+    }
+    function update() {
+      fields.disabled = pending || revision === undefined;
+      reload.disabled = pending;
+    }
+    function reset() {
+      generation++;
+      pending = false;
+      revision = undefined;
+      servers = [];
+      clearPreview();
+      clearOAuth();
+      clearOAuthSetup();
+      clearSecrets();
+      for (const id of ["personalMCPName","personalMCPURL","personalMCPClientID","personalMCPScope"]) el(id).value = "";
+      el("personalMCPAddForm").open = false;
+      auth.value = "oauth";
+      authChanged();
+      server.replaceChildren();
+      tool.replaceChildren();
+      args.value = status.textContent = el("personalMCPToolInfo").textContent = el("personalMCPSchema").textContent = el("personalMCPServiceState").textContent = "";
+      el("personalMCPService").hidden = el("personalMCPTools").hidden = true;
+      close.disabled = false;
+      update();
+    }
+    function authChanged() {
+      clearSecrets();
+      clearOAuthSetup();
+      el("personalMCPOAuthForm").hidden = auth.value !== "oauth";
+      el("personalMCPSecretForm").hidden = !["bearer","api-key"].includes(auth.value);
+    }
+    function httpsURL(value) {
+      const url = new URL(value);
+      if (url.protocol !== "https:" || url.username || url.password || url.hash) throw Error();
+      return url;
+    }
+    function serverURL() {
+      const url = httpsURL(el("personalMCPURL").value.trim());
+      if (url.href.includes("?") || url.port || url.href.length > 512) throw Error();
+      return url;
+    }
+    function oauthInfo(data) {
+      const issuer = httpsURL(data.issuer), tokenURL = httpsURL(data.tokenUrl), redirect = httpsURL(data.redirectUri);
+      if (redirect.origin !== location.origin || !/^\/hhc\/personal-mcp\/callback\/[a-f0-9]{64}$/.test(redirect.pathname) || redirect.search ||
+          typeof data.scope !== "string") throw Error();
+      return {issuer,tokenURL,redirect,scope:data.scope};
+    }
+    function showTool(argumentsValue) {
+      clearPreview();
+      const item = selectedTool();
+      const risk = item?.readOnly ? "遠端標記為唯讀，仍須本人核對內容。" : "遠端可能新增、修改、刪除資料或觸發其他操作。";
+      el("personalMCPToolInfo").textContent = item ? [item.description,risk].filter(Boolean).join("\n") : "";
+      el("personalMCPSchema").textContent = item ? JSON.stringify(item.schema,null,2) : "";
+      args.value = item ? JSON.stringify(argumentsValue ?? {},null,2) : "";
+      preview.disabled = !item;
+    }
+    function showServer(preferredTool, argumentsValue) {
+      clearOAuth();
+      const item = selected();
+      el("personalMCPService").hidden = !item;
+      el("personalMCPServiceState").textContent = item ? item.url + "\n" + (item.connected ? "已連結" : "尚未連結") : "";
+      connect.hidden = !item || item.auth !== "oauth" || item.connected;
+      discover.disabled = !item?.connected;
+      tool.replaceChildren();
+      if (item?.connected) for (const t of item.tools) tool.add(new Option(t.name,t.name));
+      if (preferredTool !== undefined) tool.value = preferredTool;
+      el("personalMCPTools").hidden = !tool.length;
+      showTool(argumentsValue);
+    }
+    function catalog(data, preferredServer, preferredTool, argumentsValue) {
+      if (!data || typeof data.revision !== "string" || !Array.isArray(data.servers) ||
+          new Set(data.servers.map(item => item.id)).size !== data.servers.length ||
+          data.servers.some(item => !item || !["id","name","url"].every(k => typeof item[k] === "string" && item[k]) ||
+            !modes.has(item.auth) || typeof item.connected !== "boolean" || !Array.isArray(item.tools) ||
+            new Set(item.tools.map(t => t.name)).size !== item.tools.length || item.tools.some(t =>
+              !t || typeof t.name !== "string" || !t.name || typeof t.description !== "string" ||
+              !plainObject(t.schema) || typeof t.readOnly !== "boolean"))) throw Error();
+      for (const item of data.servers) httpsURL(item.url);
+      revision = data.revision;
+      servers = data.servers;
+      server.replaceChildren();
+      for (const item of servers) server.add(new Option(item.name,item.id));
+      if (preferredServer) server.value = preferredServer;
+      showServer(preferredTool,argumentsValue);
+      if (!servers.length) {
+        el("personalMCPAddForm").open = true;
+        status.textContent = "尚未新增個人 MCP。";
+      } else if (preferredServer && (!selected() || preferredTool && !selectedTool())) {
+        status.textContent = "指定服務或工具未連結、尚未探索或已移除，請重新選擇。";
+      } else if (selected()?.connected && !selected().tools.length) {
+        status.textContent = "請探索工具後開始使用。";
+      } else status.textContent = "";
+    }
+    function invalidate(message) {
+      generation++;
+      pending = false;
+      revision = undefined;
+      clearPreview();
+      clearOAuth();
+      clearOAuthSetup();
+      clearSecrets();
+      args.value = "";
+      close.disabled = false;
+      status.textContent = message;
+      update();
+    }
+    async function request(body, receive, changesCatalog = false) {
+      if (expired || pending || !panel.open || body.action && revision === undefined) return false;
+      clearPreview();
+      clearOAuth();
+      const current = ++generation;
+      pending = true;
+      close.disabled = body.action === "confirm";
+      update();
+      status.textContent = body.action === "confirm" ? "正在執行，請等待回覆…" : "處理中…";
+      try {
+        const data = await post("/hhc/personal-mcp",body);
+        if (changesCatalog && !expired) changes?.postMessage("changed");
+        if (generation !== current || !panel.open) return false;
+        receive(data);
+        return true;
+      } catch (error) {
+        if (generation !== current || !panel.open) return false;
+        if (changesCatalog || body.action === "confirm") changes?.postMessage("changed");
+        if (error.status === 409 || changesCatalog || body.action === "confirm") {
+          invalidate(body.action === "confirm" ? "未能確認執行結果。請先在遠端服務核對狀態，系統不會自動重送。請重新載入。" :
+            "服務或授權狀態可能已變更。請重新載入再核對。");
+        } else status.textContent = error.status === 422 || error.status === 400 ? "參數或設定不符合服務要求，請核對後再試。" : "無法取得服務回覆，請檢查設定或稍後再試。";
+        return false;
+      } finally {
+        if (generation === current) {
+          pending = false;
+          close.disabled = false;
+          update();
+        }
+      }
+    }
+    function load(preferredServer = server.value, preferredTool, argumentsValue) {
+      return request({},data => catalog(data,preferredServer,preferredTool,argumentsValue));
+    }
+    function open(preferredServer, preferredTool, argumentsValue) {
+      if (expired || panel.open) return;
+      toggle(false);
+      reset();
+      panel.showModal();
+      load(preferredServer,preferredTool,argumentsValue);
+    }
+    suggestPersonalMCP = open;
+    el("personalMCP").hidden = false;
+    el("ezraPersonalNotice").hidden = false;
+    el("personalMCP").onclick = () => open();
+    close.onclick = () => panel.close();
+    panel.oncancel = e => { if (close.disabled) e.preventDefault(); };
+    panel.onclose = () => { if (!panel.open) reset(); };
+    session.signal.addEventListener("abort",() => { reset(); changes?.close(); });
+    window.addEventListener("pagehide",reset);
+    if (changes) changes.onmessage = e => {
+      if (e.data === "changed" && panel.open) invalidate(close.disabled ?
+        "其他分頁已變更 MCP 設定。未能確認本次執行結果，請先在遠端服務核對，再重新載入。" :
+        "其他分頁可能已變更 MCP 設定，請重新載入。");
+    };
+    auth.onchange = authChanged;
+    el("personalMCPURL").oninput = clearOAuthSetup;
+    reload.onclick = async () => {
+      const waiting = oauth.hasAttribute("href"), id = server.value;
+      if (await load() && waiting && selected()?.id === id && selected().connected && !selected().tools.length) await explore();
+    };
+    server.onchange = () => { status.textContent = ""; showServer(); };
+    tool.onchange = () => { status.textContent = ""; showTool(); };
+    args.oninput = () => { status.textContent = ""; clearPreview(); };
+    function explore() {
+      const id = selected()?.id;
+      const filter = el("personalMCPFilter").value.trim();
+      if (id && selected().connected) return request({action:"discover",id,revision,...(filter ? {filter} : {})},data => {
+        catalog(data,id);
+        status.textContent = "已更新工具清單，共 " + selected().tools.length + " 項。尚未執行工具。";
+      },true);
+    }
+    discover.onclick = explore;
+    el("personalMCPOAuthDiscover").onclick = () => {
+      let url;
+      try { url = serverURL(); }
+      catch { status.textContent = "請輸入不含查詢參數的 HTTPS MCP 網址，使用標準連接埠。"; return; }
+      clearOAuthSetup();
+      request({action:"oauth-info",url:url.href,revision},data => {
+        const info = oauthInfo(data);
+        if (typeof data.registrationAvailable !== "boolean") throw Error();
+        oauthSetup = {url:url.href,registrationAvailable:data.registrationAvailable};
+        el("personalMCPOAuthSetupInfo").textContent = ["OAuth 發行者：" + info.issuer.href,"權杖端點：" + info.tokenURL.href,
+          "授權範圍：" + (info.scope || "由服務方決定"),data.registrationAvailable ? "服務支援自動註冊。" : "請先至服務方註冊 OAuth 用戶端，使用下方回呼網址，再填寫 Client ID。"].join("\n");
+        el("personalMCPRedirectURI").value = info.redirect.href;
+        el("personalMCPOAuthSetup").hidden = false;
+        status.textContent = "已探索 OAuth 設定，尚未註冊用戶端或發出授權。";
+      });
+    };
+    add.onclick = async () => {
+      const name = el("personalMCPName").value.trim();
+      let url;
+      try { url = serverURL(); }
+      catch { status.textContent = "請輸入不含查詢參數的 HTTPS MCP 網址，使用標準連接埠。"; return; }
+      if (!name || !modes.has(auth.value)) { status.textContent = "請填寫名稱與認證方式。"; return; }
+      const body = {action:"add",name,url:url.href,auth:auth.value,revision,secret:"",clientId:"",clientSecret:"",scope:""};
+      if (body.auth === "oauth") {
+        body.clientId = el("personalMCPClientID").value.trim();
+        body.clientSecret = el("personalMCPClientSecret").value;
+        body.scope = el("personalMCPScope").value.trim();
+        if (body.clientSecret && !body.clientId) { status.textContent = "填寫 Client Secret 時也需要 Client ID。"; return; }
+        if (oauthSetup?.url === url.href && !oauthSetup.registrationAvailable && !body.clientId) { status.textContent = "此服務需要先註冊 OAuth 用戶端並填寫 Client ID。"; return; }
+      } else if (body.auth !== "none") {
+        body.secret = el("personalMCPSecret").value;
+        if (!body.secret.trim()) { status.textContent = "請填寫個人憑證。"; return; }
+      }
+      if (Object.entries({name:100,url:512,secret:4096,clientId:512,clientSecret:4096,scope:512}).some(([key,limit])=>new TextEncoder().encode(body[key]).length>limit)) {
+        status.textContent = "請縮短名稱、網址或認證欄位。"; return;
+      }
+      if (!window.confirm("新增本人專用的 MCP「" + name + "」？\n" + url.href + "\n此動作可能連線探索遠端工具，請確認您信任此服務。")) return;
+      clearSecrets();
+      const existing = new Set(servers.map(item => item.id));
+      const saved = await request(body,data => {
+        const created = data.servers?.find(item => !existing.has(item.id));
+        if (!created) throw Error();
+        catalog(data,created.id);
+        clearOAuthSetup();
+        for (const id of ["personalMCPName","personalMCPURL","personalMCPClientID","personalMCPScope"]) el(id).value = "";
+        el("personalMCPAddForm").open = false;
+        status.textContent = created.connected ? "已新增服務。" : "已新增服務，請準備 OAuth 授權。";
+      },true);
+      if (saved && selected()?.connected && !selected().tools.length) await explore();
+    };
+    connect.onclick = () => {
+      const item = selected();
+      if (!item || item.connected || item.auth !== "oauth") return;
+      request({action:"connect",id:item.id,revision},data => {
+        const url = httpsURL(data.authorize), info = oauthInfo(data);
+        if (url.searchParams.get("redirect_uri") !== info.redirect.href) throw Error();
+        const details = "OAuth 發行者：" + info.issuer.href + "\n授權頁：" + url.origin + url.pathname + "\n權杖端點：" + info.tokenURL.href + "\n回呼網址：" + info.redirect.href + "\n授權範圍：" + (info.scope || "由服務方決定");
+        el("personalMCPOAuthInfo").textContent = details;
+        oauth.href = url.href;
+        oauth.onclick = e => { if (!window.confirm(details + "\n確認前往此服務授權？")) e.preventDefault(); };
+        el("personalMCPOAuthLink").hidden = false;
+        status.textContent = "請核對 OAuth 發行者與授權範圍，再開啟新分頁授權。";
+      },true);
+    };
+    el("personalMCPRemove").onclick = () => {
+      const item = selected();
+      if (item && window.confirm("移除「" + item.name + "」？平台將清除本人所有裝置的連結設定及憑證。供應商端授權可另至該服務撤銷。"))
+        request({action:"remove",id:item.id,revision},data => {
+          catalog(data);
+          status.textContent = "已移除服務與平台上的個人憑證。";
+        },true);
+    };
+    preview.onclick = () => {
+      const item = selected(), t = selectedTool();
+      if (!item || !t) return;
+      let parameters;
+      try {
+        if (new TextEncoder().encode(args.value).length > 8192) throw Error();
+        parameters = JSON.parse(args.value,(_key,value) => {
+          if (typeof value === "number" && (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value))) throw Error();
+          return value;
+        });
+        if (!plainObject(parameters)) throw Error();
+      } catch { status.textContent = "請輸入 8 KiB 以內的 JSON 物件，並核對參數規格。超出安全整數範圍的識別碼請依規格以字串提供。"; clearPreview(); return; }
+      request({action:"preview",id:item.id,tool:t.name,arguments:parameters,revision},data => {
+        if (typeof data.label !== "string" || data.url !== item.url || data.tool !== t.name || typeof data.ticket !== "string" || !data.ticket ||
+            !plainObject(data.args) || typeof data.readOnly !== "boolean") throw Error();
+        proposal = {action:"confirm",id:item.id,tool:t.name,arguments:data.args,revision,ticket:data.ticket};
+        status.textContent = ["服務：" + item.name,"目的地：" + item.url,"工具：" + data.tool,"實際傳送參數：",JSON.stringify(data.args,null,2),
+          data.readOnly ? "遠端標記為唯讀，仍須核對。" : "可能變更、刪除遠端資料或觸發其他操作。", "兩分鐘內確認才會執行。"].join("\n");
+        confirm.textContent = data.readOnly ? "確認執行" : "確認執行（可能變更資料）";
+        confirm.hidden = false;
+      });
+    };
+    confirm.onclick = () => {
+      if (proposal) request(proposal,data => {
+        if (typeof data.result !== "string" || !Number.isFinite(Date.parse(data.received))) throw Error();
+        status.textContent = "收到回覆時間 " + new Date(data.received).toLocaleString("zh-TW") + "\n" + data.result;
+      });
+    };
   }
   const mcpEnabled = /*MCP_ENABLED*/false;
   if (mcpEnabled) {

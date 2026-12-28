@@ -19,6 +19,7 @@ SESSION_IMAGE = "87c91fdb475ea199939d66ac62a931cdb7c0963cc13b843403279270a6d46cd
 HISTORY_IMAGE = "2de076985cb54d621a9c0b2bf304c1a3d7dd5e30a04357b631351619327f5773"
 TEMPORARY = "USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED"
 BOUND_IMAGE = "2f382886161db4f3a3f90e3e70030b71f3bd13e4948c425accc28e4e2c146cb3"
+PERSONAL_BASE = "556c009507d5772140b1af51980743ab5a94cc2d76636eb6202caa500e408813"
 STATES = {DEPLOY: ("off", "bound"), ROLLBACK: ("bound", "detached"), CLEANUP: ("detached", "off"),
           REFRESH: ("bound", "bound"), REVERT: ("bound", "bound"),
           **{stage: ("bound", "bound") for stage in (*IMAGE_ONLY, *mcp.STATES)}}
@@ -58,6 +59,11 @@ class Transition:
                 base = BOUND_IMAGE if api_step else dispatch_pin
                 self.before, self.after = (target, base) if stage.endswith("-rollback") else (base, target)
                 self.api = self.before if api_step else target
+                if stage in mcp.PERSONAL:
+                    require(target != PERSONAL_BASE and dispatch_pin != PERSONAL_BASE)
+                    self.api = PERSONAL_BASE
+                    self.before, self.after = ((target, PERSONAL_BASE) if stage.endswith("-rollback")
+                                               else (PERSONAL_BASE, target))
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
             base = BOUND_IMAGE
             if stage in (SESSION, UNDO_SESSION):

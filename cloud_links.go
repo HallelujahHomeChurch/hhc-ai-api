@@ -23,8 +23,9 @@ type personalGrant struct {
 // Only PKCE challenges live in the session. The encrypted authorization
 // belongs to the verified HHC account, not a browser or an administrator.
 type personalLinks struct {
-	mu   sync.Mutex
-	byID map[string]*personalGrant
+	mu       sync.Mutex
+	byID     map[string]*personalGrant
+	personal *personalOAuthPending
 }
 
 func (g *accessGate) linkCallback(w http.ResponseWriter, r *http.Request, v accessSession) {

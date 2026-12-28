@@ -95,3 +95,13 @@ Google Drive 是第一個個人 OAuth 來源。沿用相同目錄、共用 Skill
 - OneDrive 須額外設定 OAuth.Tenant，使用 Entra 租戶與用戶端的 GUID。其他供應商不填此欄。採用同一程序內的 MCP 工具與記憶體傳輸，每次只有當事人的短效憑證。工具只向 [Microsoft Graph 個人雲端硬碟搜尋](https://learn.microsoft.com/en-us/graph/api/driveitem-search) 送出 GET，指定只選 name。Graph 可能以檔案內容比對關鍵字。委派 Files.Read 本身可讀文件，應用僅取名稱。未開放下載、上傳、全租戶權限或 Work IQ 通用問答。
 - Canva 需建立 [Canva MCP 用戶端](https://www.canva.dev/docs/apps/mcp/access/)，使用其 [MCP OAuth 中繼資料](https://www.canva.com/.well-known/oauth-authorization-server)。只調用 [search-designs](https://www.canva.dev/docs/apps/mcp/tools/search-designs/)，不轉送連結、預覽、文字或續頁代碼。僅權杖端點接受用戶端驗證。
 - 上線前逐個核對實際回傳 scope、refresh token、撤銷及再次登入。遠端工具如沒有唯讀標記或要求更廣權限，就停止驗收。不得以共用帳號或舊服務憑證代替。未實測前保持未登錄。
+
+## 我的 MCP（個人遠端工具）
+
+同工和全域管理員在同工工具中均可新增本人使用的公網 HTTPS Streamable HTTP MCP 服務。直接選擇無認證、Bearer、X-API-Key 或 OAuth。OAuth 先探索資源及發行者中繼資料，支援服務端動態註冊或依畫面提供的回呼網址自行登錄 Client ID/Secret。回呼依發行者區分，驗證 PKCE、一次性 state、登入工作階段、本人及設定版本；要求並加密保存 refresh token。使用時自動續期，遠端撤權需重新連結。金鑰類認證須由本人更新，移除即可清除本地設定和憑證。供應商授權可另在供應商端撤銷。
+
+- 使用原 ai_mcp_connection 表的獨立每人 HMAC 擁有者代碼與 AES-GCM 密文，不增加資料庫權限或遷移。設定、工具和權杖一起加密，其他同工與管理員均無跨帳號查詢入口。更新採版本及密文比較，續期在同一資料列鎖定並保存旋轉後的 refresh token。
+- 個人登錄不改動正式共用 MCP 目錄。探索使用 tools/list，最多 5 頁、256 個候選；每次保留最多 32 個相容工具，並可輸入關鍵字篩選後重新探索。每人最多 8 個服務、合計 64 個已探索工具且須符合加密記錄大小限制。使用 JSON Schema 實際驗證參數，拒絕遠端及無界 schema 引用、重複欄位與不精確數值。使用 bounded text/structured JSON 回覆。
+- 可直接選工具及填參數，或使用 /ezra。Ezra 將本人可用工具的名稱與描述及當次需求交給共用模型選擇一項，再以選中工具的 schema 產生建議參數。提示中不得放入秘密。模型不取得登入憑證、端點設定或其他帳號工具。本人可修改建議的 JSON，預覽時顯示目的地、工具及確切參數；每次呼叫須明確確認，有寫入／未知風險的工具均提示遠端可能變更或刪除資料。伺服器直接回傳純文字，結果不自動再送模型。請只登錄可信任的服務，MCP 遠端所宣告的唯讀資訊不能保證其真實行為。
+- 網路只允許公網 HTTPS 標準連接埠，實際 DNS 回應逐筆驗證、鎖定 IP 連線，拒絕非公網及特殊用途位址、教會與 Azure 管理網域、重新導向及環境 Proxy。每個請求只送該服務憑證，拒絕任意身分標頭、伺服器發起的互動或本機工具。每次確認重新探索比對工具及 schema；不自動重送操作。發出後才撤權無法收回遠端行為，禁止回傳已撤權的結果。
+- 新的相容服務可由本人直接設定，無須改程式或 PR。此版本不執行 stdio、任意 shell、內網個人 MCP、特殊認證協定、二進位或異步操作。供應商未提供相容 metadata、refresh token、DCR 或已登錄 Client ID 時，OAuth 可能須先在供應商端完成註冊；實際供應商相容性逐項驗收。

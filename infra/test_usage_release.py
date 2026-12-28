@@ -598,8 +598,26 @@ class Usage(unittest.TestCase):
                 self.assertEqual(self.apps[kind]["identity"], previous[kind]["identity"])
                 self.assertEqual(self.apps[kind]["properties"]["configuration"],
                                  previous[kind]["properties"]["configuration"])
+                if dispatch == "dispatch-webui":
+                    self.personal_roundtrip(env)
                 with patch.dict(env, REVIEWED=""), self.assertRaises(ValueError):
                     invoke()
+
+    def personal_roundtrip(self, env):
+        previous = deepcopy(self.apps)
+        with patch.object(u.worker,"PERSONAL_BASE","5"*64):
+            for stage, destination in (("dispatch-personal-webui","4"*64),
+                                       ("dispatch-personal-webui-rollback","5"*64)):
+                transition = u.worker.Transition(stage,SUB,"4"*64, env["WORKER_BINDING"],
+                                                 env["MCP_VERSION_PINS"],"6"*64)
+                _, body = u.preview(self.apps,SUB,stage,SHA,"4"*64,self.bindings,None,transition)
+                expected = deepcopy(self.apps["webui"]["properties"]["template"])
+                u.files.index(expected["containers"])["account"]["image"] = u.ui.image("account",destination)
+                self.assertEqual(body,{"properties":{"template":expected}})
+                self.assertEqual(transition.api,"5"*64)
+                self.apps["webui"]["properties"]["template"]=expected
+                self.assertEqual(self.apps["inference"],previous["inference"])
+            self.assertEqual(self.apps,previous)
 
 
 if __name__ == "__main__":
