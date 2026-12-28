@@ -16,12 +16,13 @@ INTEGRATED = ("dispatch-native-integrated-webui", "dispatch-native-integrated-we
 MEMORY_DEFAULT = ("dispatch-native-memory-default", "dispatch-native-memory-default-rollback")
 BRANDING = ("dispatch-native-branding", "dispatch-native-branding-rollback")
 FULL_WEB_SEARCH = ("dispatch-native-full-web-search", "dispatch-native-full-web-search-rollback")
+PERSONAL_FILES = ("dispatch-native-personal-files", "dispatch-native-personal-files-rollback")
 CONFIG, CONFIG_CLEANUP, CONFIG_ROLLBACK, CONFIG_ROLLBACK_CLEANUP = (
     "dispatch-native-mcp-config", "dispatch-native-mcp-config-cleanup",
     "dispatch-native-mcp-config-rollback", "dispatch-native-mcp-config-rollback-cleanup")
 CONFIG_STAGES = (CONFIG, CONFIG_CLEANUP, CONFIG_ROLLBACK, CONFIG_ROLLBACK_CLEANUP)
 CONFIG_CLEANUPS = (CONFIG_CLEANUP, CONFIG_ROLLBACK_CLEANUP)
-NATIVE_UI = (*INTEGRATED, *MEMORY_DEFAULT, *BRANDING, *FULL_WEB_SEARCH, *CONFIG_STAGES)
+NATIVE_UI = (*INTEGRATED, *MEMORY_DEFAULT, *BRANDING, *FULL_WEB_SEARCH, *PERSONAL_FILES, *CONFIG_STAGES)
 DISPATCH = {"dispatch-inference": "inference", "dispatch-inference-rollback": "inference",
             "dispatch-webui": "webui", "dispatch-webui-rollback": "webui",
             **{stage: "webui" for stage in (*PERSONAL, *NATIVE_UI)},

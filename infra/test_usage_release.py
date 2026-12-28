@@ -14,6 +14,8 @@ PIN = "a"*32
 MCP_IDS = dict(clientId="33333333-3333-4333-8333-333333333333",
                principalId="44444444-4444-4444-8444-444444444444")
 MCP_ROLE = u.files.identity(SUB, "webui-mcp")
+CALLER = u.files.identity(SUB, "caller-webui")
+CALLER_IDS = dict(clientId="55555555-5555-4555-8555-555555555551", principalId="66666666-6666-4666-8666-666666666666")
 
 
 def apply_identity(app, body):
@@ -45,7 +47,10 @@ class Usage(unittest.TestCase):
         web_p = web["properties"]
         web_p["managedEnvironmentId"] = u.environment_id(SUB)
         account, chat, _ = web_p["template"]["containers"]
-        account["env"].extend([dict(name="HHC_AI_URL", value="https://hhc-ai-api.internal.test.region.azurecontainerapps.io"),
+        web["identity"]["userAssignedIdentities"][CALLER] = CALLER_IDS.copy()
+        account["env"].extend([dict(name="DOCUMENT_STORAGE", value="hhcaidocuments"),
+                               dict(name="AZURE_CLIENT_ID", value=CALLER_IDS["clientId"]),
+                               dict(name="HHC_AI_URL", value="https://hhc-ai-api.internal.test.region.azurecontainerapps.io"),
                                dict(name="AI_WEBUI_TOKEN", secretRef="chat")])
         del chat["args"]
         chat["env"].extend(dict(name=k, value=v) for k, v in dict(
@@ -840,6 +845,7 @@ class Usage(unittest.TestCase):
         self.assertEqual(self.apps, original)
 
     @patch.object(u.worker, "BRANDING_ACCOUNT_BASE", "a"*64)
+    @patch.object(u.worker, "FULL_ACCOUNT_BASE", "0"*64)
     def full_search_roundtrip(self, env):
         original = deepcopy(self.apps)
         web = self.apps["webui"]["properties"]
@@ -927,6 +933,98 @@ class Usage(unittest.TestCase):
                 plan()
             if not rollback:
                 self.config_roundtrip(env, account_target="0"*64, runtime_base="f"*64)
+                self.personal_files_roundtrip(env)
+        self.assertEqual(self.apps, original)
+
+    def files_main_roundtrip(self, env, invoke, change, desired):
+        app = self.apps["webui"]
+        base = deepcopy(app["properties"]["template"])
+        # The P2 receipt's chat image must not replace the pinned P1 runtime.
+        receipt = "\n".join(u.ui.image(k, v*64) for k, v in zip(("account", "chat", "document-worker"), "c8d"))
+        with patch.object(Path, "read_text", lambda path: SHA if path.name == "revision" else receipt):
+            for stage in u.mcp.PERSONAL_FILES:
+                with patch.dict(env, STAGE=stage, REVIEWED="", WEBUI_RUNTIME_BASE="f"*64):
+                    prior = change.call_count
+                    for key in CALLER_IDS:
+                        with patch.dict(app["identity"]["userAssignedIdentities"][CALLER], {key:"wrong"}), self.assertRaises(ValueError):
+                            invoke()
+                    for bad in ({"WEBUI_RUNTIME_BASE": ""}, {"MCP_CONFIG_DESIRED": desired}, {"REVIEWED": "stale"}):
+                        with patch.dict(env, bad), self.assertRaises(ValueError):
+                            invoke()
+                    env["REVIEWED"] = invoke()
+                    self.assertEqual(change.call_count, prior)
+                    invoke()
+                    self.assertEqual(change.call_count, prior+1)
+                    if stage == u.mcp.PERSONAL_FILES[0]:
+                        with patch.dict(env, STAGE=u.mcp.CONFIG, REVIEWED="", MCP_CONFIG_DESIRED=desired):
+                            self.assertTrue(invoke())
+        self.assertEqual(app["properties"]["template"], base)
+
+    def personal_files_roundtrip(self, env):
+        original = deepcopy(self.apps)
+        web = self.apps["webui"]["properties"]
+        forward, reverse = u.mcp.PERSONAL_FILES
+        expected = deepcopy(web["template"])
+        account, chat, _ = expected["containers"]
+        account["image"] = u.ui.image("account", "c"*64)
+        flags = u.files.index(chat["env"])
+        meta = json.loads(flags["DEFAULT_MODEL_METADATA"]["value"])
+        meta["capabilities"].update(file_upload=True, file_context=True)
+        flags["DEFAULT_MODEL_METADATA"]["value"] = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+        flags["USER_PERMISSIONS_CHAT_FILE_UPLOAD"]["value"] = "true"
+        flags["FILE_MAX_SIZE"]["value"] = "7"
+        flags["DDGS_BACKEND"]["value"] = "auto"
+        extra = dict(FILE_MAX_COUNT="4", ALLOWED_FILE_EXTENSIONS="txt,md,csv,pdf,docx,pptx,xlsx",
+                     RETRIEVAL_FULL_CONTEXT="true", BYPASS_EMBEDDING_AND_RETRIEVAL="true",
+                     PDF_LOADER_MAX_CONTENT_BYTES="8388608", PDF_LOADER_MAX_TEXT_CHARS="120000",
+                     PDF_EXTRACT_IMAGES="false", STORAGE_LOCAL_CACHE="false", STORAGE_PROVIDER="azure",
+                     AZURE_STORAGE_ENDPOINT="https://hhcaidocuments.blob.core.windows.net",
+                     AZURE_STORAGE_CONTAINER_NAME="webui-files", AZURE_CLIENT_ID=CALLER_IDS["clientId"])
+        chat["env"].extend(dict(name=k, value=v) for k, v in extra.items())
+
+        def plan(stage, runtime="f"*64, pin="3"*64, target="c"*64):
+            change = u.worker.Transition(stage, SUB, target, env["WORKER_BINDING"], env["MCP_VERSION_PINS"],
+                                         native_base=pin, runtime_base=runtime,
+                                         mcp_desired=json.dumps({"catalog": "1"*32}) if stage == u.mcp.CONFIG else "")
+            return u.preview(self.apps, SUB, stage, SHA, target, self.bindings, None, change)[1]
+
+        for stage in (forward, reverse):
+            current, actual, _ = web["template"]["containers"]
+            for bad in ("", "latest", "8"*64, u.ui.BASELINE["chat"]):
+                with self.assertRaises(ValueError):
+                    plan(stage, runtime=bad)
+            for kwargs in (dict(pin="8"*64), dict(target="0"*64)):
+                with self.assertRaises(ValueError):
+                    plan(stage, **kwargs)
+            with patch.object(u.worker, "FULL_ACCOUNT_BASE", "pending"), self.assertRaises(ValueError):
+                plan(stage)
+            for key in ("AZURE_CLIENT_ID", "DOCUMENT_STORAGE"):
+                with patch.dict(u.files.index(current["env"])[key], value="wrong"), self.assertRaises(ValueError):
+                    plan(stage)
+            for key in ("AZURE_STORAGE_KEY", "AZURE_CLIENT_SECRET", "MSI_ENDPOINT", "RAG_FILE_MAX_SIZE"):
+                with patch.dict(actual, env=actual["env"]+[dict(name=key, secretRef="forbidden")]), self.assertRaises(ValueError):
+                    plan(stage)
+            for key in extra.keys() | {"DEFAULT_MODEL_METADATA", "USER_PERMISSIONS_CHAT_FILE_UPLOAD",
+                                        "FILE_MAX_SIZE", "DDGS_BACKEND", "ENABLE_WEB_SEARCH", "DEFAULT_INTERFACE_SETTINGS"}:
+                flags = u.files.index(actual["env"])
+                change = patch.dict(flags[key], value="wrong") if key in flags else patch.dict(
+                    actual, env=actual["env"]+[dict(name=key, value="wrong")])
+                with change:
+                    with self.assertRaises(ValueError):
+                        plan(stage)
+                    if stage == reverse:
+                        with self.assertRaises(ValueError):
+                            plan(u.mcp.CONFIG)
+            before = deepcopy(self.apps)
+            body = plan(stage)
+            self.assertEqual(self.apps, before)
+            self.assertEqual(body, {"properties": {"template": expected if stage == forward else
+                                                   original["webui"]["properties"]["template"]}})
+            web["template"] = body["properties"]["template"]
+            with self.assertRaises(ValueError):
+                plan(stage)
+            if stage == forward:
+                self.config_roundtrip(env, account_target="c"*64, runtime_base="f"*64)
         self.assertEqual(self.apps, original)
 
     def config_roundtrip(self, env, account_target="2"*64, runtime_base=""):
@@ -1054,6 +1152,8 @@ class Usage(unittest.TestCase):
             if args[0] == "account":
                 return dict(id=SUB)
             if args[0] == "identity":
+                if "hhc-ai-api-caller-webui" in args:
+                    return dict(id=CALLER, **CALLER_IDS)
                 if "hhc-ai-api-webui-mcp" in args:
                     return dict(id=MCP_ROLE, **MCP_IDS)
                 return dict(id=u.files.identity(SUB, "nas-files"), **base)
@@ -1070,7 +1170,7 @@ class Usage(unittest.TestCase):
         def apply(url, body):
             self.assertIn("hhc-webui", url)
             self.assertEqual(set(body), {"properties"})
-            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH) else (
+            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH, *u.mcp.PERSONAL_FILES) else (
                 {"configuration"} if env["STAGE"] in u.mcp.CONFIG_CLEANUPS else {"template", "configuration"})
             self.assertEqual(set(body["properties"]), expected)
             delta = body["properties"]
@@ -1187,6 +1287,7 @@ class Usage(unittest.TestCase):
                                                 return SHA if path.name == "revision" else full_receipt
 
                                             with patch.object(Path, "read_text", read_full), \
+                                                 patch.object(u.worker, "FULL_ACCOUNT_BASE", "0"*64), \
                                                  patch.object(u.worker, "BRANDING_ACCOUNT_BASE", "a"*64):
                                                 full_base = deepcopy(web["template"])
                                                 for full_stage in u.mcp.FULL_WEB_SEARCH:
@@ -1216,6 +1317,7 @@ class Usage(unittest.TestCase):
                                                             with patch.dict(env, WEBUI_RUNTIME_BASE="f"*64):
                                                                 self.assertTrue(invoke())
                                                             self.assertEqual(change.call_count, prior+1)
+                                                        self.files_main_roundtrip(env, invoke, change, desired)
                                                 self.assertEqual(web["template"], full_base)
                                 receipt = memory_receipt
                     receipt = old_receipt

@@ -195,7 +195,7 @@ def main():
     require(bool(dispatch_pin) == (stage in mcp.DISPATCH and stage not in mcp.NATIVE_UI))
     require(bool(native_base) == (stage in mcp.NATIVE_UI))
     require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
-    require(not runtime_base or stage in mcp.CONFIG_STAGES)
+    require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES))
     change = worker.Transition(stage, sub, target, raw, mcp_pins, dispatch_pin, native_base, mcp_desired,
                                runtime_target, runtime_base) if raw else None
     dispatch_pin = native_base or dispatch_pin
@@ -234,6 +234,11 @@ def main():
         if change and change.mcp:
             change.mcp.verify_role(az("identity", "show", "--name", "hhc-ai-api-" + mcp.ROLE,
                                       "--resource-group", b.GROUP))
+        if change and change.file_profile:
+            caller = az("identity", "show", "--name", "hhc-ai-api-caller-webui", "--resource-group", b.GROUP)
+            assigned = files.normalized_identity(apps["webui"]["identity"])["userAssignedIdentities"].get(change.caller)
+            require(caller["id"].lower() == change.caller and assigned and
+                    all(assigned.get(k) and assigned[k] == caller[k] for k in ("clientId", "principalId")))
         api, account = source_images(stage, target, change)
         active(apps["inference"], "inference", api, False, rollback and kind == "inference")
         active(apps["webui"], "webui", account, forwarding, rollback and kind == "webui")
@@ -273,6 +278,9 @@ def main():
                       worker.INTERFACE, "memory=true" if not rollback else "memory=false", flush=True)
             elif stage in mcp.BRANDING:
                 print("WebUI browser branding: account image only. Inference pinned", change.api, flush=True)
+            elif stage in mcp.PERSONAL_FILES:
+                print("Native files", "disabled" if rollback else "enabled", "hhcaidocuments/webui-files",
+                      "chat pinned", change.chat_before, "inference pinned", change.api, flush=True)
             elif stage in mcp.FULL_WEB_SEARCH:
                 print("Native full runtime and search profile. Inference pinned", change.api,
                       "chat", change.chat_before, "->", change.chat_after, flush=True)

@@ -66,33 +66,46 @@ jobs:
         env:
           PG_FIXTURE: ${{ job.services.postgres.id }}
         run: |
-          set -eu
+          set -euo pipefail
           webui_net=$(docker network create --internal webui-fixture)
           webui_container=hhc-webui-fixture
           trap 'docker stop "$webui_container" >/dev/null 2>&1 || true; docker network disconnect "$webui_net" "$PG_FIXTURE" >/dev/null 2>&1 || true; docker network rm "$webui_net" >/dev/null 2>&1 || true' EXIT
           docker exec "$PG_FIXTURE" psql -v ON_ERROR_STOP=1 -U fixture -d ai_test -c 'CREATE DATABASE webui_test'
           docker exec -i "$PG_FIXTURE" psql -v ON_ERROR_STOP=1 -U fixture -d webui_test <<'SQL'
-          CREATE EXTENSION vector;
+          CREATE ROLE webui_fixture LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+          REVOKE ALL ON DATABASE webui_test FROM PUBLIC;
+          GRANT CONNECT ON DATABASE webui_test TO webui_fixture;
+          REVOKE ALL ON SCHEMA public FROM PUBLIC;
+          CREATE SCHEMA chat AUTHORIZATION webui_fixture;
+          ALTER ROLE webui_fixture IN DATABASE webui_test SET search_path TO chat;
+          CREATE EXTENSION vector WITH SCHEMA chat;
+          SET ROLE webui_fixture;
+          SET search_path TO chat;
           CREATE TABLE document_chunk (id text PRIMARY KEY, vector vector(1536), collection_name text NOT NULL, text text, vmetadata jsonb);
           INSERT INTO document_chunk VALUES ('existing-memory-fixture', array_fill(0.01::real, ARRAY[1536])::vector, 'fixture-memory', 'synthetic existing preference', '{}');
           SQL
           docker network connect --alias pg-fixture "$webui_net" "$PG_FIXTURE"
           docker run -d --name "$webui_container" --network "$webui_net" --memory 3g --cpus 1.5 --rm \
             -e WEBUI_SECRET_KEY=synthetic-offline-check-only \
-            -e DATABASE_URL=postgresql://fixture@pg-fixture:5432/webui_test \
+            -e DATABASE_URL=postgresql://webui_fixture@pg-fixture:5432/webui_test \
             -e VECTOR_DB=pgvector -e EMBEDDING_ENGINE=openai -e EMBEDDING_MODEL=text-embedding-3-small \
             -e EMBEDDING_OPENAI_API_BASE_URL=http://127.0.0.1:8082 -e EMBEDDING_OPENAI_API_KEY=local-only \
             -e OFFLINE_MODE=true -e HF_HUB_OFFLINE=1 -e ENABLE_OLLAMA_API=false -e ENABLE_OPENAI_API=false \
             -e ENABLE_WEBSOCKET_SUPPORT=false -e ENABLE_SIGNUP=false -e ENABLE_PERSISTENT_CONFIG=false \
             -e WEBUI_AUTH_TRUSTED_EMAIL_HEADER=X-Staff-Email -e WEBUI_AUTH_TRUSTED_ROLE_HEADER=X-Staff-Role \
             -e USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS=true -e ENABLE_WEB_SEARCH=true \
-            -e USER_PERMISSIONS_FEATURES_WEB_SEARCH=true -e WEB_SEARCH_ENGINE=duckduckgo -e DDGS_BACKEND=duckduckgo \
-            -e ENABLE_LOCAL_WEB_FETCH=false -e WEB_SEARCH_TRUST_ENV=false hhc-ai-webui:check
+            -e USER_PERMISSIONS_FEATURES_WEB_SEARCH=true -e WEB_SEARCH_ENGINE=duckduckgo -e DDGS_BACKEND=auto \
+            -e ENABLE_LOCAL_WEB_FETCH=false -e WEB_SEARCH_TRUST_ENV=false \
+            -e USER_PERMISSIONS_CHAT_FILE_UPLOAD=true -e RETRIEVAL_FULL_CONTEXT=true \
+            -e BYPASS_EMBEDDING_AND_RETRIEVAL=true -e FILE_MAX_SIZE=7 -e FILE_MAX_COUNT=4 \
+            -e ALLOWED_FILE_EXTENSIONS=txt,md,csv,pdf,docx,pptx,xlsx -e PDF_EXTRACT_IMAGES=false hhc-ai-webui:check
           for _ in {1..90}; do
             if docker exec "$webui_container" python -c 'import os,urllib.request as u;assert os.getuid()!=0 and u.urlopen("http://127.0.0.1:8080/health",timeout=2).status==200' 2>/dev/null; then
               docker exec -i "$webui_container" python - < infra/test_policy_webui.py
               docker exec -i "$webui_container" python - < infra/test_native_web_search.py
-              docker exec "$PG_FIXTURE" psql -v ON_ERROR_STOP=1 -U fixture -d webui_test -tAc "SELECT text || ':' || vector_dims(vector) FROM document_chunk WHERE id='existing-memory-fixture'" | grep -Fx 'synthetic existing preference:1536'
+              docker cp infra/test_native_personal_files.py "$webui_container":/tmp/test_native_personal_files.py
+              docker run --rm --network none --entrypoint python hhc-ai-documents:check -c 'from convert import render; import json; print(json.dumps({kind:render(text,kind)["data"] for kind,text in [("docx","PublicFixture DOCX"),("pptx","PublicFixture PPTX"),("xlsx","Marker,Count\nPublicFixture XLSX,7")]}))' | docker exec -i "$webui_container" python /tmp/test_native_personal_files.py
+              docker exec "$PG_FIXTURE" psql -v ON_ERROR_STOP=1 -U webui_fixture -d webui_test -tAc "SELECT text || ':' || vector_dims(vector) FROM document_chunk WHERE id='existing-memory-fixture'" | grep -Fx 'synthetic existing preference:1536'
               docker stats --no-stream --format '{{.MemUsage}}' "$webui_container"
               exit 0
             fi

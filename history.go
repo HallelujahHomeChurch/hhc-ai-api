@@ -46,7 +46,8 @@ func (g *accessGate) historyAccess(r *http.Request, v accessSession, id string) 
 	}
 }
 
-func historyRequest(r *http.Request, owns historyAccess) bool {
+func historyRequest(r *http.Request, owns historyAccess) bool { return historyWithFiles(r, owns, nil) }
+func historyWithFiles(r *http.Request, owns historyAccess, files *nativeFiles) bool {
 	if owns == nil || r.Header.Get("Content-Encoding") != "" {
 		return false
 	}
@@ -79,19 +80,42 @@ func historyRequest(r *http.Request, owns historyAccess) bool {
 	case "pin", "archive", "runs/cancel", "runs/resume":
 		return r.ContentLength == 0 && owns(id)
 	case "":
-		// The generic chat update API can replace entire histories. Only rename.
+		// Never forward a generic chat update. Only rename or save checked file references.
 		kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if kind != "application/json" || r.Body == nil {
 			return false
 		}
-		raw, err := io.ReadAll(io.LimitReader(r.Body, 2049))
+		limit := 2048
+		if files != nil {
+			limit = 1 << 20
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit+1)))
 		r.Body.Close()
-		var body map[string]map[string]string
-		if err != nil || len(raw) > 2048 || !utf8.Valid(raw) || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) ||
+		var body map[string]map[string]any
+		if err != nil || len(raw) > limit || !utf8.Valid(raw) || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) ||
 			json.Unmarshal(raw, &body) != nil || len(body) != 1 || len(body["chat"]) != 1 {
 			return false
 		}
-		title := strings.TrimSpace(body["chat"]["title"])
+		if list, ok := body["chat"]["files"].([]any); ok && files != nil {
+			if !owns(id) {
+				return false
+			}
+			refs, ok := files.references(list)
+			if !ok {
+				return false
+			}
+			body["chat"]["files"] = refs
+			clean, _ := json.Marshal(body)
+			r.Body = io.NopCloser(bytes.NewReader(clean))
+			r.ContentLength = int64(len(clean))
+			r.Header.Set("Content-Length", strconv.Itoa(len(clean)))
+			return true
+		}
+		if len(raw) > 2048 {
+			return false
+		}
+		title, _ := body["chat"]["title"].(string)
+		title = strings.TrimSpace(title)
 		if title == "" || len(title) > 512 || strings.ContainsAny(title, "\x00\r\n") {
 			return false
 		}
@@ -152,7 +176,7 @@ func savedTurn(m map[string]any, chat string, owns historyAccess) bool {
 	session, _ := m["session_id"].(string)
 	parent, hasParent := m["parent_id"]
 	if owns == nil || !hasParent || !engineID.MatchString(session) || !chatKey.MatchString(uid) || !chatKey.MatchString(response) || uid == response ||
-		user["role"] != "user" || strings.TrimSpace(text) == "" || strings.ContainsRune(text, 0) || user["files"] != nil ||
+		user["role"] != "user" || strings.TrimSpace(text) == "" || strings.ContainsRune(text, 0) ||
 		m["assistant_message_id"] != nil || m["regeneration_message_id"] != nil || m["folder_id"] != nil ||
 		m["messages"] != nil || !utf8.ValidString(text) {
 		return false

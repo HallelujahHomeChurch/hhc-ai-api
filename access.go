@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,6 +36,7 @@ type accessSession struct {
 	state, verifier, access, user, role, localToken string
 }
 type accessGate struct {
+	uploading      atomic.Bool
 	worker         *workerQueue
 	mcp            *mcpRegistry
 	memory         memoryState
@@ -218,10 +220,10 @@ func (g *accessGate) currentRole(ctx context.Context, v accessSession) bool {
 	return ok
 }
 func (g *accessGate) localUser(ctx context.Context, v accessSession) (string, bool) {
-	id, _, ok := g.localProfile(ctx, v)
+	id, _, _, ok := g.localProfile(ctx, v)
 	return id, ok
 }
-func (g *accessGate) localProfile(ctx context.Context, v accessSession) (string, bool, bool) {
+func (g *accessGate) localProfile(ctx context.Context, v accessSession) (string, bool, bool, bool) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", webuiLocal+"/api/v1/auths/", nil)
 	req.Header.Set("Authorization", "Bearer "+v.localToken)
 	req.Header.Set(trustedUser, v.user)
@@ -230,14 +232,15 @@ func (g *accessGate) localProfile(ctx context.Context, v accessSession) (string,
 		ID, Email, Role string
 		Permissions     struct {
 			Chat struct {
-				Enforced *bool `json:"temporary_enforced"`
-				Share    *bool
+				Enforced   *bool `json:"temporary_enforced"`
+				FileUpload bool  `json:"file_upload"`
+				Share      *bool
 			}
 		}
 	}
 	ok := v.localToken != "" && g.read(req, &local) && local.Email == v.user && local.Role == "user"
 	chat := local.Permissions.Chat
-	return local.ID, ok && local.ID != "" && chat.Enforced != nil && !*chat.Enforced && chat.Share != nil && !*chat.Share, ok
+	return local.ID, ok && local.ID != "" && chat.Enforced != nil && !*chat.Enforced && chat.Share != nil && !*chat.Share, chat.FileUpload, ok
 }
 
 // Account owns all provisioning and connection settings. Permit only
@@ -343,14 +346,14 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var display displayProfile
-	var historyEnabled bool
+	var historyEnabled, uploadsEnabled bool
 	// Static bundles contain no account data. All data and auth endpoints
 	// re-read live permissions, with no stale cache on an outage or role change.
 	if r.Method != "GET" || !strings.HasPrefix(r.URL.Path, "/_app/immutable/") {
 		user, role, profile := g.identity(r.Context(), v.access)
 		display = profile
-		localID, enabled, verified := g.localProfile(r.Context(), v)
-		historyEnabled = enabled
+		localID, enabled, uploads, verified := g.localProfile(r.Context(), v)
+		historyEnabled, uploadsEnabled = enabled, uploads
 		display.localID = localID
 		if role == "" || role != v.role || user != v.user || !verified {
 			g.session(r, true)
@@ -401,11 +404,21 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var owns historyAccess
+	var files *nativeFiles
 	if bound && historyEnabled && len(r.Header.Values("Authorization")) == 0 {
 		owns = g.historyAccess(r, v, display.localID)
+		if uploadsEnabled {
+			files = &nativeFiles{gate: g, request: r, session: v, owner: display.localID}
+		}
+	}
+	if strings.HasPrefix(r.URL.Path, nativeFilesPath) {
+		if files == nil || !files.serve(w) {
+			denyUI(w)
+		}
+		return
 	}
 	if (r.URL.Path == "/api/v1/chats" || strings.HasPrefix(r.URL.Path, historyPath)) && !ephemeralRun.MatchString(r.URL.Path) {
-		if !historyRequest(r, owns) {
+		if !historyWithFiles(r, owns, files) {
 			denyUI(w)
 			return
 		}
@@ -416,6 +429,13 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if isNativeMemoryPath(r) {
 		if !bound || r.URL.Path != settingsPath+"/update" && !nativeMemoryRequest(r) {
+			denyUI(w)
+			return
+		}
+	} else if r.URL.Path == "/api/v1/configs/banners" {
+		// v0.14.2 reads this list for the chat home screen. Leave the
+		// administrator config router and the banner update verb closed.
+		if !bound || r.Method != "GET" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.Header.Values("Authorization")) != 0 {
 			denyUI(w)
 			return
 		}
@@ -461,7 +481,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "policy unavailable", 503)
 			return
 		}
-		enabled := nativeFeatures{tools: true, memory: historyEnabled && g.nativeMemoryEnabled(r.Context(), v), webSearch: true}
+		enabled := nativeFeatures{files: files, tools: true, memory: historyEnabled && g.nativeMemoryEnabled(r.Context(), v), webSearch: true}
 		if !filterChat(r, policy, owns, func(id, text string) string { return g.personalize(r, v, id, text, false) }, enabled) {
 			denyUI(w)
 			return
