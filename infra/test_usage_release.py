@@ -54,7 +54,7 @@ class Usage(unittest.TestCase):
             ENABLE_OLLAMA_API="false", ENABLE_TOOL_SERVERS="false", ENABLE_TOOLS="false",
             USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED="true", USER_PERMISSIONS_CHAT_SHARE="false",
             ENABLE_MEMORIES="false", ENABLE_ADMIN_CHAT_ACCESS="false",
-            ENABLE_WEB_SEARCH="false", ENABLE_PLUGINS="false").items())
+            ENABLE_WEB_SEARCH="false", ENABLE_PLUGINS="false", ENABLE_FUNCTIONS="false", ENABLE_TETHER="false").items())
         chat["env"].append(dict(name=u.worker.MODE,value='{"function_calling":"legacy"}'))
         chat["env"].append(dict(name="DEFAULT_MODEL_METADATA", value='{"capabilities":{"builtin_tools":false,"vision":false,"file_upload":false}}'))
         ingress = dict(web_p["configuration"]["ingress"], targetPort=8080, fqdn="hhc-ai-api.internal.test.region.azurecontainerapps.io")
@@ -663,7 +663,7 @@ class Usage(unittest.TestCase):
                                                    "principal_id": "*", "permission": "read"}]}}],
             "DEFAULT_INTERFACE_SETTINGS": {"memory": False},
         }
-        expected_values = {"ENABLE_TOOL_SERVERS": "true", "ENABLE_MEMORIES": "true",
+        expected_values = {"ENABLE_PLUGINS": "true", "ENABLE_TOOL_SERVERS": "true", "ENABLE_MEMORIES": "true",
                            "ENABLE_MEMORY_BACKGROUND_REVIEW": "false",
                            "MEMORIES_USER_CHAR_LIMIT": "4096",
                            "EMBEDDING_ENGINE": "openai", "EMBEDDING_MODEL": "text-embedding-3-small",
@@ -690,7 +690,7 @@ class Usage(unittest.TestCase):
                 plan(selected=u.mcp.INTEGRATED[0] if stage.endswith("-rollback") else u.mcp.INTEGRATED[1])
             with patch.dict(flags[u.worker.MODE], value='{"function_calling":"legacy"}'), self.assertRaises(ValueError):
                 plan()
-            for key in ("ENABLE_MEMORIES", "ENABLE_TOOL_SERVERS", "DEFAULT_MODEL_METADATA", "ENABLE_TOOLS",
+            for key in ("ENABLE_PLUGINS", "ENABLE_MEMORIES", "ENABLE_TOOL_SERVERS", "DEFAULT_MODEL_METADATA", "ENABLE_TOOLS", "ENABLE_FUNCTIONS", "ENABLE_TETHER",
                         "ENABLE_ADMIN_CHAT_ACCESS", "ENABLE_PERSISTENT_CONFIG"):
                 with patch.dict(flags[key], value="unexpected"), self.assertRaises(ValueError):
                     plan()
@@ -716,7 +716,7 @@ class Usage(unittest.TestCase):
                 dest_account["image"] = u.ui.image("account", "2"*64)
                 entries = u.files.index(dest_chat["env"])
                 # Existing settings keep their positions; new settings are appended in their reviewed order.
-                for key in ("ENABLE_MEMORIES", "ENABLE_TOOL_SERVERS", "DEFAULT_MODEL_METADATA", "TOOL_SERVER_CONNECTIONS",
+                for key in ("ENABLE_PLUGINS", "ENABLE_MEMORIES", "ENABLE_TOOL_SERVERS", "DEFAULT_MODEL_METADATA", "TOOL_SERVER_CONNECTIONS",
                             "DEFAULT_INTERFACE_SETTINGS", "ENABLE_MEMORY_BACKGROUND_REVIEW", "MEMORIES_USER_CHAR_LIMIT",
                             "EMBEDDING_ENGINE", "EMBEDDING_MODEL",
                             "EMBEDDING_OPENAI_API_BASE_URL", "EMBEDDING_OPENAI_API_KEY", "EMBEDDING_BATCH_SIZE"):

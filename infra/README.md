@@ -186,7 +186,7 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 確認原生 Function Calling 前置更新已完成，將該次發布收據的完整 64 位 api 映像摘要填入受保護 `ai-bootstrap` 環境的 `AI_NATIVE_BASE`。本階段使用這個基準，預覽時同時要求推論服務及 account 位於該版本，且聊天已是 Native mode。沿用既有 MCP 五筆固定版本、NAS 及工作機綁定。
 
-- `dispatch-native-integrated-webui` 使用新 main 發布收據，只更新 account 映像，開啟聊天容器的原生 MCP、Skills 及 Memory。預設連接本機代理的 HHC MCP，個人記憶預設關閉，啟用後使用既有 AI API 的 `text-embedding-3-small`。停用 Python Tools 及其他內建工具類別。推論映像固定為 `AI_NATIVE_BASE`。
+- `dispatch-native-integrated-webui` 使用新 main 發布收據，只更新 account 映像，開啟聊天容器的原生 MCP、Skills 及 Memory。預設連接本機代理的 HHC MCP，個人記憶預設關閉，啟用後使用既有 AI API 的 `text-embedding-3-small`。啟用固定版的 ENABLE_PLUGINS 母開關及 MCP 工具伺服器，維持 ENABLE_TOOLS、ENABLE_FUNCTIONS、ENABLE_TETHER 為 false。其他內建工具類別仍停用。推論映像固定為 `AI_NATIVE_BASE`。
 - `dispatch-native-integrated-webui-rollback` 使用同一份收據與基準，還原 Phase 1 account 映像及原本的聊天環境變數，保留既有資料和 Native mode。
 
 每步先留空 `reviewed` 取得預覽，核准摘要後執行。確認新修訂擁有全部流量、匿名拒絕、使用者和管理員的工具範圍、本人記憶設定及既有帳戶和聊天功能。兩個步驟均未新增資料庫遷移、受控身分、密鑰或公網入口。

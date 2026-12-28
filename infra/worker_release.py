@@ -33,6 +33,7 @@ def compact(value):
 
 
 NATIVE_BASE_ENV = {
+    "ENABLE_PLUGINS": "false",
     "ENABLE_MEMORIES": "false",
     "ENABLE_TOOL_SERVERS": "false",
     "DEFAULT_MODEL_METADATA": compact({"capabilities": {"builtin_tools": False, "vision": False,
@@ -46,6 +47,8 @@ BUILTIN_TOOLS = {key: key in ("skills", "memory") for key in (
     "skills", "subagents", "tasks", "time", "todos", "tools", "user_input", "users",
     "video_generation", "visualizations", "web_search")}
 NATIVE_INTEGRATED_ENV = {
+    # The pinned upstream master switch gates MCP, even when TOOL_SERVERS is true.
+    "ENABLE_PLUGINS": "true",
     "ENABLE_MEMORIES": "true",
     "ENABLE_TOOL_SERVERS": "true",
     "DEFAULT_MODEL_METADATA": compact({"capabilities": {"builtin_tools": True, "vision": False,
@@ -71,6 +74,8 @@ NATIVE_INTEGRATED_ENV = {
 def native_env(chat, integrated, destination):
     """Verify the exact reviewed settings, then change only those settings."""
     entries = files.index(chat["env"])
+    for key in ("ENABLE_TOOLS", "ENABLE_FUNCTIONS", "ENABLE_TETHER"):
+        require(entries.get(key) == dict(name=key, value="false"))
     source = NATIVE_INTEGRATED_ENV if integrated else NATIVE_BASE_ENV
     target = NATIVE_INTEGRATED_ENV if destination else NATIVE_BASE_ENV
     for key in NATIVE_INTEGRATED_ENV:
