@@ -263,6 +263,8 @@ def main():
             elif stage in mcp.MEMORY_DEFAULT:
                 print("Native memory default. Inference pinned", change.api, "account image and",
                       worker.INTERFACE, "memory=true" if not rollback else "memory=false", flush=True)
+            elif stage in mcp.BRANDING:
+                print("WebUI browser branding: account image only. Inference pinned", change.api, flush=True)
             elif stage in mcp.NATIVE:
                 print("Native function calling stage. API baseline", worker.PERSONAL_BASE,
                       "account baseline", change.account_base, flush=True)

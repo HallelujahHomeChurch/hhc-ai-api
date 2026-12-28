@@ -72,6 +72,9 @@ func attachWorkspace(res *http.Response) error {
 			return showIdentity(res, d)
 		}
 	}
+	if path == "/api/config" && typ == "application/json" && res.StatusCode == 200 && res.Request.Method == "GET" {
+		return brandConfig(res)
+	}
 	if path == "/api/models" && typ == "application/json" && res.StatusCode == 200 && res.Request.Method == "GET" {
 		return labelModels(res)
 	}
@@ -87,6 +90,7 @@ func attachWorkspace(res *http.Response) error {
 		return ErrUnavailable
 	}
 	tag := fmt.Sprintf(`<script src="/hhc/session.js" data-session="%s"></script><script defer src="/hhc/workspace.js" data-session="%s" data-admin="%t" data-files="%t" data-nas="%t" data-worker="%t"></script></head>`, info.tab, info.tab, info.admin, info.files, info.nas, info.worker)
+	raw = brandShell(raw)
 	raw = bytes.Replace(raw, []byte("</head>"), []byte(tag), 1)
 	res.Body = io.NopCloser(bytes.NewReader(raw))
 	res.ContentLength = int64(len(raw))

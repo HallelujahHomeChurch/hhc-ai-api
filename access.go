@@ -305,6 +305,9 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		denyUI(w)
 		return
 	}
+	if serveSiteIcon(w, r) {
+		return
+	}
 	if signedOutPage(w, r) {
 		return
 	}
