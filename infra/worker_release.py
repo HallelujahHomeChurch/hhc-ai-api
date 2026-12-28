@@ -194,6 +194,21 @@ def vision_env(chat, enabled, destination):
     reviewed_env(chat, vision if enabled else base, vision if destination else base, base)
 
 
+def browser_python_env(chat, enabled, destination):
+    """Overlay on the exact P2B profile. No live stage until P2B pins are verified."""
+    base = {**attachment_settings(True), "ENABLE_CODE_EXECUTION": "false",
+            "ENABLE_CODE_INTERPRETER": "false", "USER_PERMISSIONS_FEATURES_CODE_INTERPRETER": "false"}
+    meta = json.loads(base["DEFAULT_MODEL_METADATA"])
+    meta["capabilities"]["code_interpreter"] = True
+    meta["builtinTools"]["code_interpreter"] = True
+    profile = {**base, "DEFAULT_MODEL_METADATA": compact(meta), "ENABLE_CODE_INTERPRETER": "true",
+               "USER_PERMISSIONS_FEATURES_CODE_INTERPRETER": "true", "CODE_INTERPRETER_ENGINE": "pyodide"}
+    for key in files.index(chat["env"]):
+        if key.upper().startswith(("CODE_INTERPRETER_", "CODE_EXECUTION_", "JUPYTER_", "PYODIDE_")):
+            require(key in profile)
+    reviewed_env(chat, profile if enabled else base, profile if destination else base, profile)
+
+
 class Transition:
     def __init__(self, stage, sub, target, raw, mcp_pins="", dispatch_pin="", native_base="", mcp_desired="",
                  runtime_target="", runtime_base=""):

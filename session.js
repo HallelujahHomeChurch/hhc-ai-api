@@ -4,6 +4,24 @@
   "use strict";
   const tab = document.currentScript.dataset.session;
   if (!/^[0-9a-f]{64}$/.test(tab) || window.top !== window.self) return;
+  // The pinned v0.14.2 host constructs its opaque Pyodide frame via srcdoc.
+  // Narrow this frame only. A document-wide policy would break Account renewal.
+  if (window.HTMLIFrameElement) {
+    const proto = window.HTMLIFrameElement.prototype;
+    const srcdoc = Object.getOwnPropertyDescriptor(proto, "srcdoc");
+    const runtime = location.origin + "/pyodide/";
+    const csp = "default-src 'none'; base-uri 'none'; form-action 'none'; " +
+      "script-src 'unsafe-inline' 'unsafe-eval' " + runtime + "; connect-src " + runtime;
+    Object.defineProperty(proto, "srcdoc", { ...srcdoc, set(value) {
+      if (this.title === "pyodide-sandbox") {
+        if (this.getAttribute("sandbox") !== "allow-scripts" ||
+            typeof value !== "string" || !value.startsWith("<!doctype html><html><head>"))
+          throw new Error("Unexpected Pyodide frame");
+        value = value.replace("<head>", '<head><meta http-equiv="Content-Security-Policy" content="' + csp + '">');
+      }
+      return srcdoc.set.call(this, value);
+    }});
+  }
   // Engine.IO uses XHR by default, including on a reconnect with a new sid.
   const poll = "/ws/socket.io/";
   const open = XMLHttpRequest.prototype.open;
@@ -25,8 +43,11 @@
       url.pathname = url.pathname.replaceAll("%3A", ":");
     const headers = new Headers(init?.headers ?? (request ? input.headers : undefined));
     headers.set("X-Document-Session", tab);
-    return send(request ? input : url.href, {
+    const response = send(request ? input : url.href, {
       ...init, headers, credentials: "same-origin", redirect: "error"
     });
+    if (url.pathname === "/api/v1/auths/signout" && (init?.method ?? input.method) === "POST")
+      response.then(res => res.ok && window.dispatchEvent(new Event("hhc-native-signout")), () => {});
+    return response;
   };
 })();

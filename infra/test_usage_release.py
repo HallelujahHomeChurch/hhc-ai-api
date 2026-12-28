@@ -1091,7 +1091,40 @@ class Usage(unittest.TestCase):
                 plan(stage)
             if stage == ui:
                 self.config_roundtrip(env, account_target=target, runtime_base=runtime)
+                self.browser_python_roundtrip(web["template"])
         self.assertEqual(self.apps, original)
+
+    def browser_python_roundtrip(self, original):
+        template = deepcopy(original)
+        chat = u.files.index(template["containers"])["chat"]
+        for enabled in (False, True):
+            for key in ("CODE_EXECUTION_ENGINE", "CODE_INTERPRETER_JUPYTER_URL", "PYODIDE_INDEX_URL"):
+                with patch.dict(chat, env=chat["env"]+[dict(name=key, value="unreviewed")]), self.assertRaises(ValueError):
+                    u.worker.browser_python_env(deepcopy(chat), enabled, not enabled)
+            for key in ("DEFAULT_MODEL_METADATA", "ALLOWED_FILE_EXTENSIONS", "ENABLE_CODE_EXECUTION",
+                        "ENABLE_CODE_INTERPRETER", "USER_PERMISSIONS_FEATURES_CODE_INTERPRETER"):
+                with patch.dict(u.files.index(chat["env"])[key], value="wrong"), self.assertRaises(ValueError):
+                    u.worker.browser_python_env(deepcopy(chat), enabled, not enabled)
+            if enabled:
+                with patch.dict(u.files.index(chat["env"])["CODE_INTERPRETER_ENGINE"], value="jupyter"), self.assertRaises(ValueError):
+                    u.worker.browser_python_env(deepcopy(chat), True, False)
+            u.worker.browser_python_env(chat, enabled, not enabled)
+            with self.assertRaises(ValueError):
+                u.worker.browser_python_env(deepcopy(chat), enabled, not enabled)
+            if not enabled:
+                expected = deepcopy(original)
+                env = u.files.index(expected["containers"])["chat"]["env"]
+                flags = u.files.index(env)
+                flags["ENABLE_CODE_INTERPRETER"]["value"] = "true"
+                flags["USER_PERMISSIONS_FEATURES_CODE_INTERPRETER"]["value"] = "true"
+                env.append(dict(name="CODE_INTERPRETER_ENGINE", value="pyodide"))
+                meta = json.loads(flags["DEFAULT_MODEL_METADATA"]["value"])
+                meta["capabilities"]["code_interpreter"] = True
+                meta["builtinTools"]["code_interpreter"] = True
+                self.assertEqual(meta["defaultFeatureIds"], ["web_search"])
+                flags["DEFAULT_MODEL_METADATA"]["value"] = u.worker.compact(meta)
+                self.assertEqual(template, expected)
+        self.assertEqual(template, original)
 
     def vision_main_roundtrip(self, env, invoke, change, desired):
         original = deepcopy(self.apps)

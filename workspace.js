@@ -1396,15 +1396,19 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       }
     };
   } else el("agent").remove();
+  function endSession() {
+    expire();
+    if ("BroadcastChannel" in window) {
+      const changes = new BroadcastChannel("hhc-session-ended");
+      changes.postMessage("logout");
+      changes.close();
+    }
+  }
+  window.addEventListener("hhc-native-signout", endSession, {signal:session.signal});
   el("exit").onclick = async () => {
     try {
       await post("/hhc/logout");
-      expire();
-      if ("BroadcastChannel" in window) {
-        const changes = new BroadcastChannel("hhc-session-ended");
-        changes.postMessage("logout");
-        changes.close();
-      }
+      endSession();
       location.replace("/");
     } catch {
       if (!expired) window.alert("尚未完成登出，請再試一次。");
@@ -1414,8 +1418,13 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     const changes = new BroadcastChannel("hhc-session-ended");
     changes.onmessage = event => {
       if (event.data === "logout") expire();
+      // A new Account shell must also invalidate hidden tabs and destroy
+      // their browser-only Python frames. Never broadcast a session header.
+      if (event.data === "check-python" && document.querySelector('iframe[title="pyodide-sandbox"]'))
+        post("/hhc/check").catch(expire);
     };
     session.signal.addEventListener("abort", () => changes.close());
+    changes.postMessage("check-python");
   }
   // A visible, recently used tab may ask Account for a new authorization.
   // Heartbeats alone must not keep an unattended browser signed in.

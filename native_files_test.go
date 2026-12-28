@@ -220,6 +220,30 @@ func TestNativePersonalFiles(t *testing.T) {
 			if json.Unmarshal([]byte(output), &result) != nil || len(result.Files) != 1 || len(result.User.Files) != 1 || result.Files[0]["context"] != "full" || result.User.Files[0]["id"] != personalID {
 				t.Error("missing file references")
 			}
+			for _, pair := range [][2]string{{"週報.txt", "text/plain"}, {"numbers.csv", "text/csv"}, {"sheet.xlsx", nativeMedia("sheet.xlsx")}} {
+				row = strings.NewReplacer("週報.txt", pair[0], "text/plain", pair[1]).Replace(personalRow)
+				send(post(chat, first), 204)
+				if json.Unmarshal([]byte(output), &result) != nil {
+					t.Fatal("bad output")
+				}
+				refs, _ := json.Marshal(result.Files)
+				r := file("GET", personalID+"/content")
+				r.AddCookie(&http.Cookie{Name: sid, Value: "a"})
+				f := &nativeFiles{gate: g, request: r, session: v, owner: "local"}
+				if !pythonOwnedFiles(refs, f) || pythonOwnedFiles(refs, nil) {
+					t.Fatal("bad Python file owner")
+				}
+				for _, invalid := range []string{strings.Replace(string(refs), pair[0], "../wrong.txt", 1), strings.Replace(string(refs), `"type":`, `"filename":"other","type":`, 1), `[` + personalRef + `]`} {
+					if pythonOwnedFiles([]byte(invalid), f) {
+						t.Fatal("forged Python file ref")
+					}
+				}
+				row = strings.Replace(row, `"local"`, `"other"`, 1)
+				if pythonOwnedFiles(refs, f) {
+					t.Fatal("foreign file mounted")
+				}
+			}
+			row = personalRow
 			send(post(chat, next), 204)
 			send(post(historyPath+savedID, save), 204)
 			send(post(historyPath+savedID, `{"chat":{"files":[]}}`), 204)
@@ -274,6 +298,11 @@ func TestNativePersonalFiles(t *testing.T) {
 			if w := send(preview(), 200); w.Body.String() != stored || w.Header().Get("Content-Type") != "image/png" || w.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
 				t.Fatal("unsafe inline response")
 			}
+			stored = string(visionPNG(t, 900, 2))
+			row = fmt.Sprintf(`{"id":%q,"user_id":"local","filename":"photo.png","meta":{"content_type":"image/png","size":%d}}`, personalID, len(stored))
+			send(preview(), 403)
+			row = strings.Replace(row, "photo.png", "generated-image.png", 1)
+			send(preview(), 200)
 			staleImage := preview()
 			staleImage.Header.Set("X-Document-Session", "stale")
 			send(staleImage, 403)

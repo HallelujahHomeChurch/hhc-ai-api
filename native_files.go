@@ -313,7 +313,7 @@ func (f *nativeFiles) content(w http.ResponseWriter, row nativeFile, inline bool
 		return false
 	}
 	if inline {
-		if !validNativePNG(raw) {
+		if !validNativePNG(raw) && !(row.Filename == "generated-image.png" && validPythonPNG(raw)) {
 			return false
 		}
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
