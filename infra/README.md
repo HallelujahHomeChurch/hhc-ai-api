@@ -201,6 +201,18 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 #44 已驗收後，先確認目前使用人數符合所用 Open WebUI 授權條款。沿用 `AI_NATIVE_BASE`（#42 推論版）、`AI_MCP_VERSION_PINS` 及新 main 發布收據，先預覽 `dispatch-native-branding`。來源 account 固定為 #44 的 `9215876e…7a10406`，Native mode 及預設記憶必須仍為 `{"memory":true}`。核准該次摘要後只替換 account 映像，提供瀏覽器標題「助理｜哈利路亞家教會」及官網 favicon。驗收入口、透過 SPA 切換對話後的瀏覽器標題與圖示、既有聊天和工具。若需回復，以同一收據預覽 `dispatch-native-branding-rollback`，還原 #44 account 映像。兩個階段皆保留全部 chat 容器設定、現有身分、秘密參照及 API 映像。
 
+### 完整 Open WebUI 映像與原生網頁搜尋
+
+#46 已驗收後，沿用 `AI_NATIVE_BASE`（#42 推論版）、`AI_MCP_VERSION_PINS` 及新 main 發布收據，預覽 `dispatch-native-full-web-search`。來源 account 固定為 #46 的 `257337c3…d889db5`，chat 固定為 `e7b26cf3…70e220` 的 slim 映像。來源與目的皆須為 Native mode、記憶預設開啟，推論及 document-worker 版本不變。核准該次摘要後，只將 account、chat 換成收據中 api、webui 的完整固定摘要，配合下列 chat 設定：
+
+- 明確鎖定 `VECTOR_DB=pgvector`，沿用現有 PostgreSQL 及 OpenAI embedding 設定。首次 bootstrap 也保留 pgvector，避免完整映像預設的 Chroma。
+- 開啟原生 web search、一般同工對應權限及模型預設功能，使用 DuckDuckGo/DDGS 的 DuckDuckGo backend。最多三個搜尋結果，搜尋與 loader concurrency 各 1。
+- 使用 `safe_web` loader、10 秒 timeout、SSL 驗證。禁止 local fetch、環境代理與 HTTP redirect。內容最多 12,000 字元，公開檔案擷取大小限制 8 MB；本人附件上傳與程式執行均維持停用。
+
+驗收新修訂接手全部流量、三個容器的 immutable image、既有個人記憶及 MCP，並測試一般聊天網頁搜尋與私網網址拒絕。若需回復，使用同一收據與 `dispatch-native-full-web-search-rollback`，還原 #46 account、slim chat 與先前環境設定。兩階段均不新增 Azure 身分、秘密、資料庫或儲存服務。
+
+完整映像正式驗收後，將其 `webui` 完整 64 位摘要填入受保護 `ai-bootstrap` 環境變數 `AI_WEBUI_RUNTIME_BASE`。這個變數僅供後續 MCP config-only 階段使用，驗證該固定 runtime、完整搜尋設定及 `{"memory":true}`。回到舊 slim 時清空此變數，config-only 階段會驗證舊版 profile。其他發布階段從各自的固定基準及發布收據取得映像。
+
 ### 共用 MCP 設定更新及 Canva
 
 原生工具整合版正式驗收後，可沿用目前 account 映像的成功發布收據更新共用 MCP 設定，毋須變更程式或重新發布映像。`AI_NATIVE_BASE` 保持前置推論服務版本。設定更新支援 #43 的記憶預設關閉與新版預設開啟，沿用當前值。先確認已存在核准的新版 catalog 密鑰版本；若加入 Canva，另需於 `alive-vault` 保管 `hhc-webui-mcp-canva-client-secret` 並給既有 MCP 專用身分單項讀權。準備這些憑證和授權需另依正式流程處理。

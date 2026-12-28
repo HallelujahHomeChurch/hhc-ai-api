@@ -170,18 +170,22 @@ func TestNativeIntegratedChatAdmission(t *testing.T) {
 	const temporary = `{"chat_id":"temporary:abc","model":"hhc-chat","messages":[{"role":"user","content":"幫我找一下 NAS 週報"}]`
 	saved := strings.TrimSuffix(fixtureTurn, "}")
 	for _, tc := range []struct {
-		body             string
-		enabled          nativeFeatures
-		ok, tool, memory bool
+		body                     string
+		enabled                  nativeFeatures
+		ok, tool, memory, search bool
 	}{
-		{temporary + `,"tool_ids":["server:mcp:hhc"],"features":{"memory":true}}`, nativeFeatures{true, true}, true, true, false},
-		{saved + `,"features":{"memory":true,"web_search":true}}`, nativeFeatures{true, true}, true, true, true},
-		{saved + `,"features":{"memory":true}}`, nativeFeatures{true, false}, true, true, false},
-		{fixtureTurn, nativeFeatures{true, true}, true, true, true},
-		{saved + `,"features":{"memory":false}}`, nativeFeatures{true, true}, true, true, true},
-		{temporary + `,"tool_ids":["server:mcp:other"]}`, nativeFeatures{true, true}, false, false, false},
-		{temporary + `,"tool_ids":["server:mcp:hhc","server:mcp:hhc"]}`, nativeFeatures{true, true}, false, false, false},
-		{temporary + `,"tools":[{"type":"function"}]}`, nativeFeatures{true, true}, false, false, false},
+		{temporary + `,"tool_ids":["server:mcp:hhc"],"features":{"memory":true}}`, nativeFeatures{tools: true, memory: true}, true, true, false, false},
+		{saved + `,"features":{"memory":true,"web_search":true}}`, nativeFeatures{tools: true, memory: true}, true, true, true, false},
+		{saved + `,"features":{"memory":true,"web_search":true,"code_interpreter":true}}`, nativeFeatures{tools: true, memory: true, webSearch: true}, true, true, true, true},
+		{temporary + `,"features":{"memory":true,"web_search":true}}`, nativeFeatures{tools: true, memory: true, webSearch: true}, true, true, false, true},
+		{saved + `,"features":{"memory":true,"web_search":true}}`, nativeFeatures{tools: true, webSearch: true}, true, true, false, true},
+		{saved + `,"features":{"web_search":false}}`, nativeFeatures{tools: true, memory: true, webSearch: true}, true, true, true, false},
+		{saved + `,"features":{"memory":true}}`, nativeFeatures{tools: true}, true, true, false, false},
+		{fixtureTurn, nativeFeatures{tools: true, memory: true}, true, true, true, false},
+		{saved + `,"features":{"memory":false}}`, nativeFeatures{tools: true, memory: true}, true, true, true, false},
+		{temporary + `,"tool_ids":["server:mcp:other"]}`, nativeFeatures{tools: true, memory: true}, false, false, false, false},
+		{temporary + `,"tool_ids":["server:mcp:hhc","server:mcp:hhc"]}`, nativeFeatures{tools: true, memory: true}, false, false, false, false},
+		{temporary + `,"tools":[{"type":"function"}]}`, nativeFeatures{tools: true, memory: true}, false, false, false, false},
 	} {
 		r := httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(tc.body))
 		calls := 0
@@ -194,9 +198,17 @@ func TestNativeIntegratedChatAdmission(t *testing.T) {
 			}
 			var out map[string]json.RawMessage
 			if json.NewDecoder(r.Body).Decode(&out) != nil || (string(out["tool_ids"]) == `["server:mcp:hhc"]`) != tc.tool ||
-				(string(out["features"]) == `{"memory":true}`) != tc.memory || strings.Contains(string(out["messages"]), "web_search") ||
 				string(out["params"]) != `{"function_calling":"native"}` {
 				t.Fatal("native feature projection")
+			}
+			var features map[string]bool
+			if raw := out["features"]; len(raw) != 0 && json.Unmarshal(raw, &features) != nil {
+				t.Fatal("native features")
+			}
+			if features["memory"] != tc.memory || features["web_search"] != tc.search || features["code_interpreter"] ||
+				strings.Contains(string(out["messages"]), "個人記憶：") != tc.memory ||
+				strings.Contains(string(out["messages"]), "公開網路搜尋：") != tc.search {
+				t.Fatal("native feature isolation")
 			}
 		}
 	}

@@ -171,6 +171,15 @@ See the [staged release and rollback](infra/README.md) before activation.
 
 Ezra（以斯拉）是 Open WebUI 的共用人格，直接在聊天使用。四款模型均走 Native Function Calling。Open WebUI 自動探索已啟用的 Skills 和 MCP 工具，並將工具結果送回模型完成當次任務。全域管理員可在聊天查詢後台或提交 Windows 分檔，異動及新派工會出現原生確認。
 
+## 通用 Agent 能力
+
+全域管理員與已獲 AI 授權的同工使用相同的原生通用工具，NAS 與教會後台由各 MCP 工具依 HHC 身分查驗。
+
+- 第一階段採官方 Open WebUI v0.14.2 完整映像及原生 DDGS 網路搜尋。搜尋工具可在聊天中自動調用，也可由本人關閉。外部搜尋與網頁擷取使用公開網路，既有 pgvector、OpenAI embedding、記憶、模型與 HHC MCP 保持原設定。
+- 接續在完整映像上驗收本人原生檔案上傳、持久儲存與原生圖片辨識，再開啟瀏覽器 Python、文件與 Artifact 產製。子代理與背景自動化須完成原生工作階段和 HHC 授權的銜接。
+
+各階段獨立驗收後發布，通用功能的開放對象一致。尚需完成的功能不因換成完整映像而自動啟用。
+
 ## 共用 Skill 與 MCP
 
 [工具登錄與權限契約](MCP.md) 說明如何讓相容的唯讀工具重用同一個查詢入口。未掛載登錄資料時停用。啟用後由原生聊天工具自動探索並調用。此入口不會自動發現個人電腦上的工具。全域管理員可在「MCP 管理」測試受保護目錄內的工具、設定角色、啟用或停用。同工從「我的連結」自行授權及解除，個人 OAuth 可跨登入保留加密授權。需先建兩張 MCP 表與掛載專用金鑰。Google Drive 和 OneDrive 只列檔名，Canva 只列設計標題。這三項均需獨立登錄與驗收。

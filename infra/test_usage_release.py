@@ -54,7 +54,11 @@ class Usage(unittest.TestCase):
             ENABLE_OLLAMA_API="false", ENABLE_TOOL_SERVERS="false", ENABLE_TOOLS="false",
             USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED="true", USER_PERMISSIONS_CHAT_SHARE="false",
             ENABLE_MEMORIES="false", ENABLE_ADMIN_CHAT_ACCESS="false",
-            ENABLE_WEB_SEARCH="false", ENABLE_PLUGINS="false", ENABLE_FUNCTIONS="false", ENABLE_TETHER="false").items())
+            ENABLE_WEB_SEARCH="false", USER_PERMISSIONS_FEATURES_WEB_SEARCH="false", ENABLE_PLUGINS="false",
+            ENABLE_FUNCTIONS="false", ENABLE_TETHER="false", USER_PERMISSIONS_CHAT_FILE_UPLOAD="false",
+            USER_PERMISSIONS_CHAT_WEB_UPLOAD="false", ENABLE_CODE_EXECUTION="false", ENABLE_CODE_INTERPRETER="false",
+            USER_PERMISSIONS_FEATURES_CODE_INTERPRETER="false", ENABLE_AUTOMATIONS="false",
+            ENABLE_IMAGE_GENERATION="false", ENABLE_VIDEO_GENERATION="false").items())
         chat["env"].append(dict(name=u.worker.MODE,value='{"function_calling":"legacy"}'))
         chat["env"].append(dict(name="DEFAULT_MODEL_METADATA", value='{"capabilities":{"builtin_tools":false,"vision":false,"file_upload":false}}'))
         ingress = dict(web_p["configuration"]["ingress"], targetPort=8080, fqdn="hhc-ai-api.internal.test.region.azurecontainerapps.io")
@@ -832,9 +836,100 @@ class Usage(unittest.TestCase):
                 plan()
             if stage == u.mcp.BRANDING[0]:
                 self.config_roundtrip(env, account_target="a"*64)
+                self.full_search_roundtrip(env)
         self.assertEqual(self.apps, original)
 
-    def config_roundtrip(self, env, account_target="2"*64):
+    @patch.object(u.worker, "BRANDING_ACCOUNT_BASE", "a"*64)
+    def full_search_roundtrip(self, env):
+        original = deepcopy(self.apps)
+        web = self.apps["webui"]["properties"]
+        old_chat = u.files.index(original["webui"]["properties"]["template"]["containers"])["chat"]
+        meta = json.loads(u.files.index(old_chat["env"])["DEFAULT_MODEL_METADATA"]["value"])
+        meta["capabilities"]["web_search"] = True
+        meta["builtinTools"]["web_search"] = True
+        meta["defaultFeatureIds"] = ["web_search"]
+        expected_values = {
+            "ENABLE_WEB_SEARCH": "true", "USER_PERMISSIONS_FEATURES_WEB_SEARCH": "true",
+            "DEFAULT_MODEL_METADATA": json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
+            "VECTOR_DB": "pgvector", "WEB_SEARCH_ENGINE": "duckduckgo", "DDGS_BACKEND": "duckduckgo",
+            "WEB_SEARCH_RESULT_COUNT": "3", "WEB_SEARCH_CONCURRENT_REQUESTS": "1", "WEB_LOADER_CONCURRENT_REQUESTS": "1",
+            "WEB_FETCH_MAX_CONTENT_LENGTH": "12000", "FILE_MAX_SIZE": "8", "ENABLE_LOCAL_WEB_FETCH": "false",
+            "WEB_SEARCH_TRUST_ENV": "false", "WEB_LOADER_ENGINE": "safe_web", "ENABLE_WEB_LOADER_SSL_VERIFICATION": "true",
+            "WEB_LOADER_TIMEOUT": "10", "AIOHTTP_CLIENT_ALLOW_REDIRECTS": "false",
+        }
+        for stage in u.mcp.FULL_WEB_SEARCH:
+            account, chat, document = web["template"]["containers"]
+            flags = u.files.index(chat["env"])
+            rollback = stage.endswith("-rollback")
+
+            def plan(pin="3"*64, runtime="f"*64, selected=stage, runtime_base=""):
+                transition = u.worker.Transition(selected, SUB, "0"*64, env["WORKER_BINDING"],
+                                                 env["MCP_VERSION_PINS"], native_base=pin,
+                                                 runtime_target=runtime, runtime_base=runtime_base)
+                return u.preview(self.apps, SUB, selected, SHA, "0"*64, self.bindings, None, transition)
+
+            for bad in ("", "latest", "0"*64, "a"*64, "6"*64):
+                with self.assertRaises(ValueError):
+                    plan(pin=bad)
+            for bad in ("", "latest", u.ui.BASELINE["chat"]):
+                with self.assertRaises(ValueError):
+                    plan(runtime=bad)
+            if rollback:
+                with self.assertRaises(ValueError):
+                    plan(runtime="8"*64)
+            with self.assertRaises(ValueError):
+                plan(runtime_base="f"*64)
+            with self.assertRaises(ValueError):
+                plan(selected=u.mcp.FULL_WEB_SEARCH[0] if rollback else u.mcp.FULL_WEB_SEARCH[1])
+            for container in (account, chat, document):
+                with patch.dict(container, image=u.ui.image(container["name"], "6"*64)), self.assertRaises(ValueError):
+                    plan()
+            for key in set(expected_values) | set(u.worker.NATIVE_INTEGRATED_ENV):
+                if key in flags:
+                    with patch.dict(flags[key], value="unexpected"), self.assertRaises(ValueError):
+                        plan()
+                else:
+                    with patch.dict(chat, env=chat["env"]+[dict(name=key, value="unexpected")]), self.assertRaises(ValueError):
+                        plan()
+            with patch.dict(flags["DEFAULT_INTERFACE_SETTINGS"], value='{"memory":false}'), self.assertRaises(ValueError):
+                plan()
+            for key in ("USER_PERMISSIONS_CHAT_FILE_UPLOAD", "USER_PERMISSIONS_CHAT_WEB_UPLOAD", "ENABLE_CODE_INTERPRETER",
+                        "ENABLE_CODE_EXECUTION", "ENABLE_AUTOMATIONS", "ENABLE_IMAGE_GENERATION", "ENABLE_VIDEO_GENERATION"):
+                with patch.dict(flags[key], value="true"), self.assertRaises(ValueError):
+                    plan()
+            untouched = deepcopy(self.apps)
+            _, body = plan()
+            self.assertEqual(self.apps, untouched)
+            expected = deepcopy(original["webui"]["properties"]["template"])
+            if not rollback:
+                dest_account, dest_chat, _ = expected["containers"]
+                dest_account["image"] = u.ui.image("account", "0"*64)
+                dest_chat["image"] = u.ui.image("chat", "f"*64)
+                entries = u.files.index(dest_chat["env"])
+                for key, value in expected_values.items():
+                    if key in entries:
+                        entries[key]["value"] = value
+                    else:
+                        dest_chat["env"].append(dict(name=key, value=value))
+            self.assertEqual(body, {"properties": {"template": expected}})
+            web["template"] = body["properties"]["template"]
+            digest = "a"*64 if rollback else "0"*64
+            runtime = u.ui.BASELINE["chat"] if rollback else "f"*64
+            revision = dict(properties=dict(template=deepcopy(expected), healthState="Healthy", active=True, trafficWeight=100))
+            u.files.verify_active(revision, expected, digest, chat_digest=runtime)
+            for container in revision["properties"]["template"]["containers"]:
+                with patch.dict(container, image=u.ui.image(container["name"], "6"*64)), self.assertRaises(ValueError):
+                    u.files.verify_active(revision, expected, digest, chat_digest=runtime)
+            self.assertEqual(self.apps["inference"], original["inference"])
+            self.assertEqual(self.apps["webui"]["identity"], original["webui"]["identity"])
+            self.assertEqual(web["configuration"], original["webui"]["properties"]["configuration"])
+            with self.assertRaises(ValueError):
+                plan()
+            if not rollback:
+                self.config_roundtrip(env, account_target="0"*64, runtime_base="f"*64)
+        self.assertEqual(self.apps, original)
+
+    def config_roundtrip(self, env, account_target="2"*64, runtime_base=""):
         original = deepcopy(self.apps)
         web = self.apps["webui"]["properties"]
         current_pins = json.loads(env["MCP_VERSION_PINS"])
@@ -843,9 +938,9 @@ class Usage(unittest.TestCase):
         canva = "mcp-cva-" + "2"*12
         versioned = {**current_pins, **desired, "catalogRef": catalog}
 
-        def plan(stage, desired_pins=desired, active_pins=current_pins):
+        def plan(stage, desired_pins=desired, active_pins=current_pins, runtime=runtime_base):
             transition = u.worker.Transition(stage, SUB, account_target, env["WORKER_BINDING"], json.dumps(active_pins),
-                                             native_base="3"*64, mcp_desired=json.dumps(desired_pins))
+                                             native_base="3"*64, mcp_desired=json.dumps(desired_pins), runtime_base=runtime)
             return u.preview(self.apps, SUB, stage, SHA, account_target, self.bindings, None, transition)[1]
 
         def apply(body):
@@ -866,6 +961,11 @@ class Usage(unittest.TestCase):
                 plan(u.mcp.CONFIG, bad)
         with self.assertRaises(ValueError):
             plan(u.mcp.CONFIG, desired, dict(current_pins, catalogRef="not-versioned"))
+        with self.assertRaises(ValueError):
+            plan(u.mcp.CONFIG, runtime="" if runtime_base else "f"*64)
+        for bad in ("latest", u.ui.BASELINE["chat"], "8"*64):
+            with self.assertRaises(ValueError):
+                plan(u.mcp.CONFIG, runtime=bad)
         for stage in (u.mcp.CONFIG_CLEANUP, u.mcp.CONFIG_ROLLBACK, u.mcp.CONFIG_ROLLBACK_CLEANUP):
             with self.assertRaises(ValueError):
                 plan(stage)
@@ -970,7 +1070,7 @@ class Usage(unittest.TestCase):
         def apply(url, body):
             self.assertIn("hhc-webui", url)
             self.assertEqual(set(body), {"properties"})
-            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING) else (
+            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH) else (
                 {"configuration"} if env["STAGE"] in u.mcp.CONFIG_CLEANUPS else {"template", "configuration"})
             self.assertEqual(set(body["properties"]), expected)
             delta = body["properties"]
@@ -1081,6 +1181,42 @@ class Usage(unittest.TestCase):
                                         self.assertEqual(self.apps["inference"], before["inference"])
                                         self.assertEqual(self.apps["webui"]["identity"], before["webui"]["identity"])
                                         self.assertEqual(web["configuration"], before["webui"]["properties"]["configuration"])
+                                        if branding_stage == u.mcp.BRANDING[0]:
+                                            full_receipt = "\n".join(u.ui.image(k, v*64) for k, v in zip(("account", "chat", "document-worker"), "0fd"))
+                                            def read_full(path):
+                                                return SHA if path.name == "revision" else full_receipt
+
+                                            with patch.object(Path, "read_text", read_full), \
+                                                 patch.object(u.worker, "BRANDING_ACCOUNT_BASE", "a"*64):
+                                                full_base = deepcopy(web["template"])
+                                                for full_stage in u.mcp.FULL_WEB_SEARCH:
+                                                    env.update(STAGE=full_stage, REVIEWED="")
+                                                    prior = change.call_count
+                                                    for invalid in ({"NATIVE_BASE": ""}, {"WEBUI_RUNTIME_BASE": "f"*64},
+                                                                    {"MCP_CONFIG_DESIRED": desired}):
+                                                        with patch.dict(env, invalid), self.assertRaises(ValueError):
+                                                            invoke()
+                                                    env["REVIEWED"] = invoke()
+                                                    with patch.dict(env, REVIEWED="stale"), self.assertRaises(ValueError):
+                                                        invoke()
+                                                    self.assertEqual(change.call_count, prior)
+                                                    invoke()
+                                                    self.assertEqual(change.call_count, prior+1)
+                                                    self.assertEqual(self.apps["inference"], before["inference"])
+                                                    self.assertEqual(self.apps["webui"]["identity"], before["webui"]["identity"])
+                                                    self.assertEqual(web["configuration"], before["webui"]["properties"]["configuration"])
+                                                    if full_stage == u.mcp.FULL_WEB_SEARCH[0]:
+                                                        full_account, full_chat, full_document = web["template"]["containers"]
+                                                        self.assertEqual(full_account["image"], u.ui.image("account", "0"*64))
+                                                        self.assertEqual(full_chat["image"], u.ui.image("chat", "f"*64))
+                                                        self.assertEqual(full_document, full_base["containers"][2])
+                                                        with patch.dict(env, STAGE=u.mcp.CONFIG, REVIEWED="", MCP_CONFIG_DESIRED=desired):
+                                                            with self.assertRaises(ValueError):
+                                                                invoke()
+                                                            with patch.dict(env, WEBUI_RUNTIME_BASE="f"*64):
+                                                                self.assertTrue(invoke())
+                                                            self.assertEqual(change.call_count, prior+1)
+                                                self.assertEqual(web["template"], full_base)
                                 receipt = memory_receipt
                     receipt = old_receipt
             self.assertEqual(web["template"], before["webui"]["properties"]["template"])

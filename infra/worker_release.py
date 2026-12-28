@@ -23,6 +23,7 @@ PERSONAL_BASE = "556c009507d5772140b1af51980743ab5a94cc2d76636eb6202caa500e40881
 NATIVE_ACCOUNT_BASE = "78ee4dab997236594eadd00a8ea22596dc1ed3a345899469c942fefd80f78a7d"
 INTEGRATED_ACCOUNT_BASE = "98e459ceff0240ac82b5dd41a262b06d7827e63b74ea0d3c50b105c93c06cef8"
 MEMORY_ACCOUNT_BASE = "9215876e67c6b8796064f4093265c17d1b666ab5bac9c33b1a70a8b0c7a10406"
+BRANDING_ACCOUNT_BASE = "257337c3814bf8fb40dd5250ecd4d0c23394de5b1ebbfcae7ecfe2ae4d889db5"
 MODE = "DEFAULT_MODEL_PARAMS"
 INTERFACE = "DEFAULT_INTERFACE_SETTINGS"
 MEMORY_OFF, MEMORY_ON = '{"memory":false}', '{"memory":true}'
@@ -73,17 +74,40 @@ NATIVE_INTEGRATED_ENV = {
     "EMBEDDING_OPENAI_API_KEY": "local-only",
     "EMBEDDING_BATCH_SIZE": "8",
 }
+FULL_SEARCH_BASE_ENV = {
+    "ENABLE_WEB_SEARCH": "false",
+    "USER_PERMISSIONS_FEATURES_WEB_SEARCH": "false",
+    "DEFAULT_MODEL_METADATA": NATIVE_INTEGRATED_ENV["DEFAULT_MODEL_METADATA"],
+}
+FULL_SEARCH_ENV = {
+    "ENABLE_WEB_SEARCH": "true",
+    "USER_PERMISSIONS_FEATURES_WEB_SEARCH": "true",
+    "DEFAULT_MODEL_METADATA": compact({"capabilities": {"builtin_tools": True, "vision": False,
+                                                       "file_upload": False, "web_search": True},
+                                       "toolIds": ["server:mcp:hhc"],
+                                       "builtinTools": {**BUILTIN_TOOLS, "web_search": True},
+                                       "defaultFeatureIds": ["web_search"]}),
+    # The standard image otherwise defaults to local Chroma; the slim image uses Postgres.
+    "VECTOR_DB": "pgvector",
+    "WEB_SEARCH_ENGINE": "duckduckgo",
+    "DDGS_BACKEND": "duckduckgo",
+    "WEB_SEARCH_RESULT_COUNT": "3",
+    "WEB_SEARCH_CONCURRENT_REQUESTS": "1",
+    "WEB_LOADER_CONCURRENT_REQUESTS": "1",
+    "WEB_FETCH_MAX_CONTENT_LENGTH": "12000",
+    "FILE_MAX_SIZE": "8",
+    "ENABLE_LOCAL_WEB_FETCH": "false",
+    "WEB_SEARCH_TRUST_ENV": "false",
+    "WEB_LOADER_ENGINE": "safe_web",
+    "ENABLE_WEB_LOADER_SSL_VERIFICATION": "true",
+    "WEB_LOADER_TIMEOUT": "10",
+    "AIOHTTP_CLIENT_ALLOW_REDIRECTS": "false",
+}
 
 
-def native_env(chat, integrated, destination, memory_default=False):
-    """Verify the exact reviewed settings, then change only those settings."""
+def reviewed_env(chat, source, target, keys):
     entries = files.index(chat["env"])
-    for key in ("ENABLE_TOOLS", "ENABLE_FUNCTIONS", "ENABLE_TETHER"):
-        require(entries.get(key) == dict(name=key, value="false"))
-    source = ({**NATIVE_INTEGRATED_ENV, INTERFACE: MEMORY_ON if memory_default else MEMORY_OFF}
-              if integrated else NATIVE_BASE_ENV)
-    target = NATIVE_INTEGRATED_ENV if destination else NATIVE_BASE_ENV
-    for key in NATIVE_INTEGRATED_ENV:
+    for key in keys:
         entry = entries.get(key)
         require(entry == (dict(name=key, value=source[key]) if key in source else None))
         if key not in target:
@@ -95,8 +119,31 @@ def native_env(chat, integrated, destination, memory_default=False):
             entry["value"] = target[key]
 
 
+def native_env(chat, integrated, destination, memory_default=False):
+    """Verify the exact reviewed settings, then change only those settings."""
+    entries = files.index(chat["env"])
+    for key in ("ENABLE_TOOLS", "ENABLE_FUNCTIONS", "ENABLE_TETHER"):
+        require(entries.get(key) == dict(name=key, value="false"))
+    source = ({**NATIVE_INTEGRATED_ENV, INTERFACE: MEMORY_ON if memory_default else MEMORY_OFF}
+              if integrated else NATIVE_BASE_ENV)
+    target = NATIVE_INTEGRATED_ENV if destination else NATIVE_BASE_ENV
+    reviewed_env(chat, source, target, NATIVE_INTEGRATED_ENV)
+
+
+def full_search_env(chat, full, destination):
+    entries = files.index(chat["env"])
+    for key in ("USER_PERMISSIONS_CHAT_FILE_UPLOAD", "USER_PERMISSIONS_CHAT_WEB_UPLOAD", "ENABLE_CODE_EXECUTION",
+                "ENABLE_CODE_INTERPRETER", "USER_PERMISSIONS_FEATURES_CODE_INTERPRETER", "ENABLE_AUTOMATIONS",
+                "ENABLE_IMAGE_GENERATION", "ENABLE_VIDEO_GENERATION"):
+        require(entries.get(key) == dict(name=key, value="false"))
+    source = FULL_SEARCH_ENV if full else FULL_SEARCH_BASE_ENV
+    target = FULL_SEARCH_ENV if destination else FULL_SEARCH_BASE_ENV
+    reviewed_env(chat, source, target, FULL_SEARCH_ENV)
+
+
 class Transition:
-    def __init__(self, stage, sub, target, raw, mcp_pins="", dispatch_pin="", native_base="", mcp_desired=""):
+    def __init__(self, stage, sub, target, raw, mcp_pins="", dispatch_pin="", native_base="", mcp_desired="",
+                 runtime_target="", runtime_base=""):
         def unique(pairs):
             require(len(dict(pairs)) == len(pairs))
             return dict(pairs)
@@ -108,11 +155,17 @@ class Transition:
         require(bool(dispatch_pin) == (stage in mcp.DISPATCH and stage not in mcp.NATIVE_UI))
         require(bool(native_base) == (stage in mcp.NATIVE_UI))
         require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
+        require(bool(runtime_target) == (stage in mcp.FULL_WEB_SEARCH))
+        require(not runtime_base or stage in mcp.CONFIG_STAGES)
+        for pin in (runtime_target, runtime_base):
+            if pin:
+                require(re.fullmatch("[0-9a-f]{64}", pin) and pin != ui.BASELINE["chat"])
         dispatch_pin = native_base or dispatch_pin
         self.stage, self.target, self.dispatch_pin = stage, target, dispatch_pin
         self.account_base = dispatch_pin
         self.source, self.destination = STATES[stage]
         self.api = target
+        self.chat_before = self.chat_after = runtime_base or ui.BASELINE["chat"]
         self.usage = cfg["usageDigest"]
         self.before = target if self.source == "bound" else self.usage
         self.after = target if self.destination == "bound" else self.usage
@@ -153,6 +206,13 @@ class Transition:
                     require(target not in (base, PERSONAL_BASE, NATIVE_ACCOUNT_BASE) and native_base != base)
                     self.account_base = base
                     self.before, self.after = ((target, base) if stage.endswith("-rollback") else (base, target))
+                if stage in mcp.FULL_WEB_SEARCH:
+                    require(target != BRANDING_ACCOUNT_BASE and native_base != BRANDING_ACCOUNT_BASE)
+                    self.account_base = BRANDING_ACCOUNT_BASE
+                    self.before, self.after = ((target, BRANDING_ACCOUNT_BASE) if stage.endswith("-rollback")
+                                               else (BRANDING_ACCOUNT_BASE, target))
+                    self.chat_before, self.chat_after = ((runtime_target, ui.BASELINE["chat"]) if stage.endswith("-rollback")
+                                                         else (ui.BASELINE["chat"], runtime_target))
                 if stage in mcp.CONFIG_STAGES:
                     self.before = self.after = target
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
@@ -172,6 +232,9 @@ class Transition:
         self.secret = dict(name=ENV["secretRef"], identity=files.identity(sub, "caller-webui"),
                            keyVaultUrl=files.VAULT + "hhc-webui-worker-token/" + cfg["version"])
 
+    def chat_digest(self, after):
+        return self.chat_after if after else self.chat_before
+
     def project(self, app, after):
         """Strip only the expected delta before the full P1 checks."""
         state = self.destination if after else self.source
@@ -189,10 +252,15 @@ class Transition:
                 native_env(chat, True, False, memory_default=after != self.stage.endswith("-rollback"))
             if self.stage in mcp.BRANDING:
                 native_env(chat, True, False, memory_default=True)
+            if self.stage in mcp.FULL_WEB_SEARCH:
+                full_search_env(chat, after != self.stage.endswith("-rollback"), False)
+                native_env(chat, True, False, memory_default=True)
             if self.stage in mcp.CONFIG_STAGES:
                 # Config-only changes must preserve the exact active interface default.
+                full = self.chat_digest(after) != ui.BASELINE["chat"]
+                full_search_env(chat, full, False)
                 memory = files.index(chat["env"]).get(INTERFACE, {}).get("value")
-                require(memory in (MEMORY_OFF, MEMORY_ON))
+                require(memory == MEMORY_ON if full else memory in (MEMORY_OFF, MEMORY_ON))
                 native_env(chat, True, False, memory_default=memory == MEMORY_ON)
         if self.mcp:
             self.mcp.project(projected, after)
@@ -238,6 +306,11 @@ class Transition:
             if self.stage in mcp.MEMORY_DEFAULT:
                 chat = files.index(template["containers"])["chat"]
                 files.index(chat["env"])[INTERFACE]["value"] = MEMORY_OFF if self.stage.endswith("-rollback") else MEMORY_ON
+            if self.stage in mcp.FULL_WEB_SEARCH:
+                chat = files.index(template["containers"])["chat"]
+                chat["image"] = ui.image("chat", self.chat_after)
+                rollback = self.stage.endswith("-rollback")
+                full_search_env(chat, rollback, not rollback)
             return {"properties": {"template": template}}
         if self.mcp:
             return self.mcp.patch(app)

@@ -1,5 +1,5 @@
-# Open WebUI v0.14.2-slim, linux/amd64. Keep upstream branding and startup.
-FROM ghcr.io/open-webui/open-webui@sha256:65cef902285a0f1354f591c322d6f8c987327981b0b5372ef14e8cf03dce5932
+# Open WebUI v0.14.2 (full), linux/amd64. Keep upstream branding and startup.
+FROM ghcr.io/open-webui/open-webui@sha256:28430c93ed958e0b4a7e9cd5e55591a125e0936277cfa010db204ee77427d9d3
 USER 0:0
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --only-upgrade -y \
         libc6 libc-bin libssl3t64 login.defs openssl openssl-provider-legacy passwd \

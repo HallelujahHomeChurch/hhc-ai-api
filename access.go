@@ -461,7 +461,7 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "policy unavailable", 503)
 			return
 		}
-		enabled := nativeFeatures{tools: true, memory: historyEnabled && g.nativeMemoryEnabled(r.Context(), v)}
+		enabled := nativeFeatures{tools: true, memory: historyEnabled && g.nativeMemoryEnabled(r.Context(), v), webSearch: true}
 		if !filterChat(r, policy, owns, func(id, text string) string { return g.personalize(r, v, id, text, false) }, enabled) {
 			denyUI(w)
 			return

@@ -70,7 +70,7 @@ def additions(sub, x):
     return secret, env
 
 
-def verify(app, sub, digest, b, x, state):
+def verify(app, sub, digest, b, x, state, chat_digest=None):
     # Prove that removing just the approved delta yields the exact N2 contract.
     projected = deepcopy(app)
     p = projected["properties"]
@@ -100,7 +100,7 @@ def verify(app, sub, digest, b, x, state):
             for item in env:
                 account["env"].remove(item)
             account["env"].append(dict(name="NAS_FILES_ROOT", value=b["root"]))
-    n.verify(projected, sub, digest, b, True, True)
+    n.verify(projected, sub, digest, b, True, True, chat_digest=chat_digest)
 
 
 def digests(stage, target, b):

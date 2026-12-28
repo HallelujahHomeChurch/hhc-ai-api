@@ -41,7 +41,7 @@ def change_routes(container, stage):
     require(stage in CHAT_STAGES and routes == expected)
 
 
-def check(p, current, inference=False):
+def check(p, current, inference=False, chat_digest=None):
     config = p["configuration"]
     ingress = config["ingress"]
     require(
@@ -69,7 +69,7 @@ def check(p, current, inference=False):
     require(len(containers) == 3)
     require(
         {c["name"]: c["image"] for c in containers}
-        == {k: image(k, v) for k, v in dict(BASELINE, account=current).items()}
+        == {k: image(k, v) for k, v in dict(BASELINE, account=current, chat=chat_digest or BASELINE["chat"]).items()}
     )
     (account,) = [c for c in containers if c["name"] == "account"]
     require(account["args"] == ["webui-auth"])
@@ -128,7 +128,7 @@ def preview(app, rid, stage, commit, published):
     return digest, body, rev, old, new
 
 
-def serving(revision, digest, inference=False, rollback_source=False):
+def serving(revision, digest, inference=False, rollback_source=False, chat_digest=None):
     p = revision["properties"]
     require(
         (
@@ -150,7 +150,7 @@ def serving(revision, digest, inference=False, rollback_source=False):
     require(
         len(cs) == 3
         and {c["name"]: c["image"] for c in cs}
-        == {k: image(k, v) for k, v in dict(BASELINE, account=digest).items()}
+        == {k: image(k, v) for k, v in dict(BASELINE, account=digest, chat=chat_digest or BASELINE["chat"]).items()}
     )
 
 
