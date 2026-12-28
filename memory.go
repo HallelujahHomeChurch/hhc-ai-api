@@ -19,7 +19,7 @@ const memoryKey = "hhcMemoryV1"
 
 type personalMemory struct {
 	Version, Text, Last string
-	Enabled             bool
+	Enabled, Migrated   bool
 	Habits              habits
 }
 
@@ -123,12 +123,12 @@ func (g *accessGate) memoryPanel(w http.ResponseWriter, r *http.Request, v acces
 		return
 	}
 	if cmd.Action != "load" {
-		if cmd.Version != p.Version {
+		if cmd.Version != p.Version || p.Migrated && cmd.Action == "save" {
 			http.Error(w, "reload", 409)
 			return
 		}
 		if cmd.Action == "clear" {
-			p = personalMemory{}
+			p = personalMemory{Migrated: p.Migrated}
 		} else {
 			p.Enabled, p.Text = *cmd.Enabled, *cmd.Text
 		}
@@ -138,15 +138,19 @@ func (g *accessGate) memoryPanel(w http.ResponseWriter, r *http.Request, v acces
 			return
 		}
 		// Editing, disabling or clearing also withdraws unsent preferences.
-		g.memory.tickets.Range(func(k, value any) bool {
-			if value.(*memoryTicket).user == v.user {
-				g.memory.tickets.Delete(k)
-			}
-			return true
-		})
+		g.revokeMemoryTickets(v.user)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(p.view())
+}
+
+func (g *accessGate) revokeMemoryTickets(user string) {
+	g.memory.tickets.Range(func(k, value any) bool {
+		if value.(*memoryTicket).user == user {
+			g.memory.tickets.Delete(k)
+		}
+		return true
+	})
 }
 
 const ticketPrefix = "HHC-PREFERENCE-"
@@ -164,7 +168,7 @@ func (g *accessGate) personalize(r *http.Request, v accessSession, id, text stri
 	}
 	defer g.lockMemory(v)()
 	p, ok := g.memorySettings(r.Context(), v, nil)
-	if !ok || !p.Enabled || g.session(r, false) != v {
+	if !ok || !p.Enabled || p.Migrated || g.session(r, false) != v {
 		return ""
 	}
 	if p.Last != id {
