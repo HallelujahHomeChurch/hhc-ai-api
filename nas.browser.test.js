@@ -112,8 +112,8 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
     if(role!=="personal")assert.equal(await page.textContent("#answer"),"");
     assert.equal(await page.textContent("#content"),"");
     assert.equal(await page.textContent("#results"),"");
-    // Exercise the actual embedded workspace.js in a minimal synthetic composer.
-    // Keep both roots closed. Record handles locally only for fixture assertions.
+    // Exercise the native sidebar and composer with the actual workspace.js.
+    // Keep the root closed. Record the handle locally only for fixture assertions.
     await page.addInitScript(()=>{
       const attach=Element.prototype.attachShadow;
       window.testRoots=[];
@@ -126,7 +126,7 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
     const admin = role!=="user";
     await page.route(base+"/hhc/workspace.js",r=>r.continue());
     await page.route(base+"/",r=>r.fulfill({contentType:"text/html",body:
-      `<textarea id="chat-input" onkeydown="window.sent=true"></textarea>
+      `<aside><div id="pinned-menu-items-list"></div></aside><textarea id="chat-input" onkeydown="event.preventDefault();window.sent=true"></textarea>
        <button id="send-message-button" onclick="window.sent=true">送出</button>
        <script src="/hhc/workspace.js" data-session="${"a".repeat(64)}" data-nas="true" data-admin="${admin}"></script>`}));
     let version="initial";
@@ -171,32 +171,21 @@ assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
       await page.evaluate(()=>p("policyClose").click());
       assert.equal(version,"rev1");
     }
-    assert.equal(await page.evaluate(()=>testRoots[0].getElementById("nasChat").hidden),role==="personal");
-    if (role!=="personal"){
-      await page.fill("#chat-input",role==="user"?"/nas Item":"幫我找一下 NAS Item");
-      if(role==="user")await page.press("#chat-input","Enter");
-      else await page.click("#send-message-button");
-      assert.equal(await page.inputValue("#chat-input"),"");
-      assert.equal(await page.evaluate(()=>window.sent),undefined);
-      assert.equal(await page.evaluate(()=>testRoots.every(r=>r.mode==="closed")),true);
-      assert.equal(await page.evaluate(()=>testRoots[1].getElementById("query").value),"Item");
-      await page.evaluate(()=>{
-        window.control=id=>testRoots[1].getElementById(id);
-        control("root").value="/docs";
-        control("enter").click();
-      });
-      await page.waitForFunction(()=>!control("library").hidden);
-      await page.evaluate(()=>control("find").click());
-      await page.waitForFunction(()=>control("results").querySelector("button"));
-      await page.evaluate(()=>control("results").querySelector("button").click());
-      await page.waitForFunction(()=>!control("ask").hidden);
-      assert.equal(await page.evaluate(()=>control("consent").checked),false);
-      const done=page.waitForResponse(r=>r.url().endsWith("/logout"));
-      await page.keyboard.press("Escape");
-      await done;
-      assert.equal(await page.evaluate(()=>control("content").textContent+control("query").value),"");
-      assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
-    }
+    assert.equal(await page.locator("#pinned-menu-items-list + #hhc-sidebar-settings").count(),1);
+    assert.equal(await page.evaluate(()=>testRoots[0].getElementById("nasChat")),null);
+    const message=role==="user"?"/nas Item":"幫我找一下 NAS Item";
+    await page.fill("#chat-input",message);
+    if(role==="user")await page.press("#chat-input","Enter");
+    else await page.click("#send-message-button");
+    assert.equal(await page.inputValue("#chat-input"),message);
+    assert.equal(await page.evaluate(()=>window.sent),true);
+    assert.equal(await page.evaluate(()=>testRoots.every(r=>r.mode==="closed")),true);
+    await page.evaluate(()=>{
+      window.open=(path)=>window.opened=path;
+      testRoots[0].getElementById("nas").click();
+    });
+    assert.equal(await page.evaluate(()=>window.opened),"/hhc/nas");
+    assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

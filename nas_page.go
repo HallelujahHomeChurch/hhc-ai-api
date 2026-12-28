@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/json"
 	"html"
@@ -76,22 +75,4 @@ func nasMarkup(ro *nasRO) string {
 		return ""
 	}
 	return before + after
-}
-
-// Embed only server-rendered controls and the same reader code in a closed
-// shadow root. No user-entered queries, NAS credentials or files enter the shell.
-func withNASChat(source []byte, n *nasWorkspace) []byte {
-	if n == nil || n.ro == nil {
-		return source
-	}
-	page := nasMarkup(n.ro)
-	_, rest, ok := strings.Cut(page, `<style nonce="@@NONCE@@">`)
-	style, _, end := strings.Cut(rest, "</style>")
-	_, rest, main := strings.Cut(page, "<main ")
-	reader, _, last := strings.Cut(rest, "</main>")
-	if !ok || !end || !main || !last {
-		return source
-	}
-	markup, _ := json.Marshal("<style>" + style + "</style><main " + reader + "</main>")
-	return bytes.Replace(source, []byte("/*nas-reader*/null"), []byte("["+string(markup)+","+nasJS+"]"), 1)
 }

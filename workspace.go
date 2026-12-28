@@ -78,7 +78,7 @@ func attachWorkspace(res *http.Response) error {
 	if typ != "text/html" || res.StatusCode != 200 || res.Request.Method != "GET" {
 		return nil
 	}
-	if path != "/" && path != "/auth" && path != "/auth/" && !skillPage(path) && !strings.HasPrefix(path, "/c/") {
+	if path != "/" && path != "/auth" && path != "/auth/" && path != "/settings/personalization" && !skillPage(path) && !strings.HasPrefix(path, "/c/") {
 		return nil
 	}
 	defer res.Body.Close()
@@ -120,7 +120,10 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		case r.URL.Path == "/hhc/session.js":
 			w.Write(sessionJS)
 		case r.URL.Path == "/hhc/workspace.js":
-			script := withNASChat(workspaceJS, g.nas)
+			script := workspaceJS
+			if g.nas != nil && g.nas.ro != nil {
+				script = bytes.Replace(script, []byte("/*NAS_RULES_ENABLED*/false"), []byte("true"), 1)
+			}
 			if g.mcp != nil && g.desk != nil {
 				script = bytes.Replace(script, []byte("/*MCP_ENABLED*/false"), []byte("true"), 1)
 			}

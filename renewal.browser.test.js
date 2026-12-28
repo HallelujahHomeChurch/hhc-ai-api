@@ -38,7 +38,7 @@ const { once } = require("node:events");
       if (url.origin !== ai || req.headers.cookie !== "__Host-hhc-chat=fixture") errors.push("chat cookie");
       switch(url.pathname) {
         case "/": res.setHeader("Content-Type","text/html; charset=utf-8");
-          return res.end('<body><textarea id="chat-input"></textarea><script src="/workspace.js" data-session="tab"></script></body>');
+          return res.end('<body><aside><div id="pinned-menu-items-list"></div></aside><textarea id="chat-input"></textarea><script src="/workspace.js" data-session="tab"></script></body>');
         case "/workspace.js": res.setHeader("Content-Type","application/javascript; charset=utf-8");
           return res.end(fs.readFileSync("workspace.js","utf8").replace("https://account.alive.org.tw",account));
         case "/hhc/check":

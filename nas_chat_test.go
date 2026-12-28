@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -168,16 +169,27 @@ func TestNASChatFailsClosed(t *testing.T) {
 	}
 }
 
-func TestNASChatEmbeddedScope(t *testing.T) {
-	for _, n := range []*nasWorkspace{nil, setupNAS(t, "admin").g.nas} {
-		if !bytes.Equal(withNASChat(workspaceJS, n), workspaceJS) {
-			t.Fatal("embedded in legacy or disabled mode")
+func TestNASRulesWorkspaceScope(t *testing.T) {
+	for _, tc := range []struct {
+		g       *accessGate
+		enabled bool
+	}{
+		{g: &accessGate{}},
+		{g: setupNAS(t, "admin").g},
+		{g: serviceFixture(t, "user").g, enabled: true},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/hhc/workspace.js", nil)
+		response := httptest.NewRecorder()
+		tc.g.workspace(response, request, accessSession{role: "admin"})
+		script := response.Body.Bytes()
+		marker := []byte("/*NAS_RULES_ENABLED*/false")
+		if response.Code != 200 || bytes.Contains(script, marker) == tc.enabled ||
+			bytes.Contains(script, []byte("function initNASReader")) ||
+			bytes.Contains(script, []byte("/*nas-reader*/null")) ||
+			bytes.Contains(script, []byte("/docs")) ||
+			bytes.Contains(script, []byte("test&+")) ||
+			bytes.Contains(script, []byte("登入 Synology")) {
+			t.Fatal("bad NAS rules scope")
 		}
-	}
-	script := withNASChat(workspaceJS, serviceFixture(t, "user").g.nas)
-	if !bytes.Contains(script, []byte("function initNASReader")) || !bytes.Contains(script, []byte("/docs")) ||
-		bytes.Contains(script, []byte("/*nas-reader*/null")) || bytes.Contains(script, []byte("test&+")) ||
-		bytes.Contains(script, []byte("登入 Synology")) {
-		t.Fatal("bad reader binding")
 	}
 }

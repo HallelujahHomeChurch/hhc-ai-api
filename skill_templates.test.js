@@ -19,7 +19,11 @@ async function openLibrary(admin, saved = []) {
     add(option) { if (!this.options.length) this.value = option.value; this.options.push(option); },
   };
   const window = { addEventListener() {}, confirm: () => false };
+  const anchor = {
+    after(host) { this.nextElementSibling = host; },
+  };
   const document = {
+    getElementById: id => id === "pinned-menu-items-list" ? anchor : null,
     currentScript: { dataset: { session: "fixture", admin: String(admin) } },
     createElement: () => ({ attachShadow: () => root }),
     body: { append() {} }, addEventListener() {},
@@ -37,6 +41,7 @@ async function openLibrary(admin, saved = []) {
   };
   vm.runInNewContext(fs.readFileSync("workspace.js", "utf8"), {
     window, document, fetch, AbortController, TextEncoder, setInterval() {},
+    MutationObserver: class { observe() {} disconnect() {} },
     Option: class { constructor(text, value) { Object.assign(this, {text, value}); } },
   });
   form.library.onclick();

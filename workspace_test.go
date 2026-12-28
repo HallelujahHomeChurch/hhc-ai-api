@@ -43,7 +43,7 @@ func TestSeparateChallengeBudget(t *testing.T) {
 	}
 }
 func TestAuthenticatedShell(t *testing.T) {
-	for _, path := range []string{"/", "/auth", "/c/test", "/api/html", "/static/logo"} {
+	for _, path := range []string{"/", "/auth", "/c/test", "/settings/personalization", "/api/html", "/static/logo"} {
 		req := httptest.NewRequest("GET", path, nil)
 		req = req.WithContext(context.WithValue(req.Context(), workspaceKey{}, workspaceInfo{tab: strings.Repeat("a", 64), admin: true, files: true}))
 		resp := &http.Response{Request: req, StatusCode: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}, "Set-Cookie": {"token=local"}}, Body: io.NopCloser(strings.NewReader("<html><head></head><body>Open WebUI</body></html>"))}
@@ -52,7 +52,7 @@ func TestAuthenticatedShell(t *testing.T) {
 		}
 		raw, _ := io.ReadAll(resp.Body)
 		injected := strings.Contains(string(raw), `src="/hhc/workspace.js"`)
-		if (path == "/" || path == "/auth" || path == "/c/test") != injected || resp.Header.Get("Set-Cookie") != "" || resp.Header.Get("Cache-Control") != "private, no-store" || !strings.Contains(string(raw), "Open WebUI") {
+		if (path == "/" || path == "/auth" || path == "/c/test" || path == "/settings/personalization") != injected || resp.Header.Get("Set-Cookie") != "" || resp.Header.Get("Cache-Control") != "private, no-store" || !strings.Contains(string(raw), "Open WebUI") {
 			t.Fatal(path)
 		}
 	}
