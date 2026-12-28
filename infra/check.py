@@ -3,7 +3,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from worker_release import NATIVE_BASE_ENV, NATIVE_INTEGRATED_ENV
+from worker_release import NATIVE_BASE_ENV, NATIVE_INTEGRATED_ENV, FULL_SEARCH_BASE_ENV, FULL_SEARCH_ENV
 
 def read(filename):
     return json.loads(Path(filename).read_text())
@@ -86,5 +86,8 @@ assert env["chat"]["WEBUI_AUTH_TRUSTED_EMAIL_HEADER"]["value"]=="X-Staff-Email"
 # delta over the Phase 1 revision, never an implicit new deployment default.
 for key in NATIVE_INTEGRATED_ENV:
     assert env["chat"].get(key) == ({"value": NATIVE_BASE_ENV[key]} if key in NATIVE_BASE_ENV else None)
+assert env["chat"]["VECTOR_DB"]["value"] == "pgvector"
+for key in FULL_SEARCH_ENV.keys() - {"VECTOR_DB", "DEFAULT_MODEL_METADATA"}:
+    assert env["chat"].get(key) == ({"value": FULL_SEARCH_BASE_ENV[key]} if key in FULL_SEARCH_BASE_ENV else None)
 assert env["chat"]["DEFAULT_MODEL_PARAMS"]["value"] == '{"function_calling":"native"}'
 print("Private inference, migration, login and UI boundaries verified")

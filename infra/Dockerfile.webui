@@ -1,5 +1,5 @@
-# Open WebUI v0.14.2-slim, linux/amd64. Keep upstream branding and startup.
-FROM ghcr.io/open-webui/open-webui@sha256:65cef902285a0f1354f591c322d6f8c987327981b0b5372ef14e8cf03dce5932
+# Open WebUI v0.14.2 (full), linux/amd64. Keep upstream branding and startup.
+FROM ghcr.io/open-webui/open-webui@sha256:28430c93ed958e0b4a7e9cd5e55591a125e0936277cfa010db204ee77427d9d3
 USER 0:0
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --only-upgrade -y \
         libc6 libc-bin libssl3t64 login.defs openssl openssl-provider-legacy passwd \
@@ -8,5 +8,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --no-instal
        python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /dev/stdin \
     && python -c 'from cryptography.hazmat.primitives import hashes; assert hashes.SHA256().digest_size == 32' \
     && chown -R 10001:10001 /app/backend/data
+COPY webui-full-patches.txt /tmp/webui-full-patches.txt
+RUN python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /tmp/webui-full-patches.txt \
+    && python -m pip check \
+    && python -c 'import torch, torchvision, torchaudio, pyarrow, datasets; from sentence_transformers import SentenceTransformer, CrossEncoder; from transformers import AutoModel, AutoTokenizer, PreTrainedModel; from pypdf import PdfReader; assert torch.version.cuda is None and datasets.Dataset.from_dict({"value":[1]})[0]["value"] == 1; assert torchvision.ops.nms(torch.zeros((1,4)), torch.ones(1), 0.5).numel() == 1' \
+    && rm /tmp/webui-full-patches.txt
 ENV HOME=/app/backend/data PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001

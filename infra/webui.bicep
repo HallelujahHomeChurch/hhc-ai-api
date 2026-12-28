@@ -81,6 +81,7 @@ var baseContainers = [
       { name: 'ENABLE_CODE_EXECUTION', value: 'false' }
       { name: 'WEBUI_SECRET_KEY', secretRef: 'session' }
       { name: 'DATABASE_URL', secretRef: 'database' }
+      { name: 'VECTOR_DB', value: 'pgvector' }
       { name: 'OPENAI_API_KEYS', value: 'local-only' }
       { name: 'OPENAI_API_BASE_URLS', value: 'http://127.0.0.1:8082' }
       { name: 'WEBUI_AUTH', value: 'true' }

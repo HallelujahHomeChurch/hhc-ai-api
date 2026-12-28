@@ -61,8 +61,9 @@ func (g *accessGate) grantChat(ctx context.Context, owner, token string, tier ch
 const nativeToolID = "server:mcp:hhc"
 
 type nativeFeatures struct {
-	tools  bool
-	memory bool
+	tools     bool
+	memory    bool
+	webSearch bool
 }
 
 func nativeChat(r *http.Request) bool { return chatWithPolicy(r, defaultPolicy) }
@@ -128,8 +129,15 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 	if enabled.tools {
 		out["tool_ids"] = []string{nativeToolID}
 	}
+	features := map[string]bool{}
 	if saved && enabled.memory {
-		out["features"] = map[string]bool{"memory": true}
+		features["memory"] = true
+	}
+	if requested, ok := m["features"].(map[string]any); enabled.webSearch && ok && requested["web_search"] == true {
+		features["web_search"] = true
+	}
+	if len(features) != 0 {
+		out["features"] = features
 	}
 	if saved && chat == "" {
 		out["background_tasks"] = map[string]bool{"title_generation": false}
@@ -181,7 +189,10 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 	if len(messages) >= 64 || !validPolicySize(policy, 2*policyLimit+len(soulBoundary)) {
 		return false
 	}
-	if out["features"] != nil {
+	if features["web_search"] {
+		policy += "\n公開網路搜尋：使用公開搜尋詞，勿在外送的查詢或網址中包含教會內部文件、個人記憶或憑證。依實際取得的來源回答。"
+	}
+	if features["memory"] {
 		policy += "\n個人記憶：只自動學習常用語言、篇幅與排版；其他偏好僅在本人明確要求記住時儲存，不記住敏感資料或憑證。"
 		if memory != nil {
 			msg := out["user_message"].(map[string]any)

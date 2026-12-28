@@ -91,10 +91,10 @@ def normalized_config(cfg):
     return value
 
 
-def verify(app, sub, digest, b, attached, mounted):
+def verify(app, sub, digest, b, attached, mounted, chat_digest=None):
     require(app["id"].lower() == resource_id(sub, "webui").lower())
     p = app["properties"]
-    account = check(p, digest)
+    account = check(p, digest, chat_digest=chat_digest)
     require(not account.get("command"))
     require(index(account["env"]).get("WEBUI_ADMISSION") == dict(name="WEBUI_ADMISSION", value="bootstrap"))
     t = p["template"]
@@ -177,8 +177,8 @@ def preview(app, sub, stage, sha, target, b):
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(), body, expected
 
 
-def verify_active(revision, template, digest, rollback=False):
-    serving(revision, digest, rollback_source=rollback)
+def verify_active(revision, template, digest, rollback=False, chat_digest=None):
+    serving(revision, digest, rollback_source=rollback, chat_digest=chat_digest)
     # ARM injects probes and normalizes resource and scale defaults in
     # revision GETs. Compare the actual mounts, arguments and env exactly.
     live, desired = [normalize(t) for t in (revision["properties"]["template"], template)]
@@ -186,7 +186,7 @@ def verify_active(revision, template, digest, rollback=False):
     containers = index(live["containers"])
     for c in desired["containers"]:
         require(all(containers[c["name"]].get(k) == c.get(k)
-                    for k in ("args", "command", "env", "volumeMounts")))
+                    for k in ("image", "args", "command", "env", "volumeMounts")))
 
 
 def patch(url, body):

@@ -85,7 +85,8 @@ def verify_app(app, sub, kind, digest, forwarding, bindings, change=None, after=
         require(json.loads(env["AI_ROUTES_JSON"]["value"]) == json.loads(os.environ["ROUTES"]))
     else:
         projected = change.project(app, after) if change else app
-        nas.verify(projected, sub, digest, *bindings, "restricted")
+        nas.verify(projected, sub, digest, *bindings, "restricted",
+                   chat_digest=change.chat_digest(after) if change else None)
         chat = files.index(projected["properties"]["template"]["containers"])["chat"]
         env = files.index(chat["env"])
         require(not chat.get("command") and not chat.get("args"))
@@ -180,7 +181,9 @@ def main():
     execution = env.get("MIGRATION_EXECUTION", "")
     require(bool(execution) == (stage in ("usage-inference", "worker-inference")))
     require(az("account", "show")["id"] == sub and Path("receipt/revision").read_text().strip() == sha)
-    target = b.images(Path("receipt/images").read_text().splitlines())["api"]
+    publication = b.images(Path("receipt/images").read_text().splitlines())
+    target = publication["api"]
+    runtime_target = publication["webui"] if stage in mcp.FULL_WEB_SEARCH else ""
     raw = env.pop("WORKER_BINDING", "")
     require(bool(raw) == (stage in worker.STATES))
     mcp_pins = env.pop("MCP_VERSION_PINS", "")
@@ -188,10 +191,13 @@ def main():
     dispatch_pin = env.pop("DISPATCH_ACCOUNT_BASE", "")
     native_base = env.pop("NATIVE_BASE", "")
     mcp_desired = env.pop("MCP_CONFIG_DESIRED", "")
+    runtime_base = env.pop("WEBUI_RUNTIME_BASE", "")
     require(bool(dispatch_pin) == (stage in mcp.DISPATCH and stage not in mcp.NATIVE_UI))
     require(bool(native_base) == (stage in mcp.NATIVE_UI))
     require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
-    change = worker.Transition(stage, sub, target, raw, mcp_pins, dispatch_pin, native_base, mcp_desired) if raw else None
+    require(not runtime_base or stage in mcp.CONFIG_STAGES)
+    change = worker.Transition(stage, sub, target, raw, mcp_pins, dispatch_pin, native_base, mcp_desired,
+                               runtime_target, runtime_base) if raw else None
     dispatch_pin = native_base or dispatch_pin
     pins = json.loads(env["PINS"])
     b.parameters("migrate", pins, {}, {"api": target})
@@ -211,7 +217,8 @@ def main():
         revision = read(name, "/revisions/" + rev)
         template = app["properties"]["template"]
         if name == "webui":
-            files.verify_active(revision, template, digest, reverting)
+            files.verify_active(revision, template, digest, reverting,
+                                chat_digest=change.chat_digest(after) if change else None)
         else:
             ui.serving(revision, digest, True, reverting)
             live = revision["properties"]["template"]
@@ -252,6 +259,7 @@ def main():
             if stage in mcp.CONFIG_STAGES:
                 binding = change.mcp
                 print("Native MCP config only. API pinned", change.api, "account", target, flush=True)
+                print("WebUI runtime pinned", change.chat_digest(False), flush=True)
                 for label, pins_binding in (("Current baseline", binding.current), ("Desired", binding.desired)):
                     print(label, [(ref["name"], ref["keyVaultUrl"].rsplit("/", 1)[1]) for ref in pins_binding.refs
                                   if ref["name"] in {pins_binding.names.get("catalog"), pins_binding.names.get(mcp.CANVA)}], flush=True)
@@ -265,6 +273,9 @@ def main():
                       worker.INTERFACE, "memory=true" if not rollback else "memory=false", flush=True)
             elif stage in mcp.BRANDING:
                 print("WebUI browser branding: account image only. Inference pinned", change.api, flush=True)
+            elif stage in mcp.FULL_WEB_SEARCH:
+                print("Native full runtime and search profile. Inference pinned", change.api,
+                      "chat", change.chat_before, "->", change.chat_after, flush=True)
             elif stage in mcp.NATIVE:
                 print("Native function calling stage. API baseline", worker.PERSONAL_BASE,
                       "account baseline", change.account_base, flush=True)
@@ -360,7 +371,7 @@ def main():
         b.wait(ready)
     except Exception:
         ui.serving(read(kind, "/revisions/" + old_props["latestReadyRevisionName"]),
-                   old, kind == "inference")
+                   old, kind == "inference", chat_digest=change.chat_digest(False) if change and kind == "webui" else None)
         print("Previous revision healthy at 100%. Check rollout state before retrying.", flush=True)
         raise
     print("Verified", kind, new)
