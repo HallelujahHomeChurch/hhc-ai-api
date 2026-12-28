@@ -58,3 +58,58 @@ func vectorUsage(raw []byte, n int) (int64, bool) {
 	}
 	return result.Usage.Prompt, true
 }
+
+// Native WebUI embeddings consume the same fixed vector space, but are
+// attributed to the WebUI workload instead of LINE's two-phase client.
+func webuiVectorRequest(raw []byte) map[string]any {
+	var v struct {
+		Model      string          `json:"model"`
+		Input      json.RawMessage `json:"input"`
+		Encoding   string          `json:"encoding_format"`
+		Dimensions *int            `json:"dimensions"`
+	}
+	if !strictChatDecode(raw, &v) || v.Model != embeddingModel || v.Encoding != "" && v.Encoding != "float" || v.Dimensions != nil && *v.Dimensions != 1536 {
+		return nil
+	}
+	var single string
+	var inputs []string
+	if json.Unmarshal(v.Input, &single) == nil {
+		inputs = []string{single}
+	} else if json.Unmarshal(v.Input, &inputs) != nil {
+		return nil
+	}
+	if len(inputs) == 0 || len(inputs) > 32 {
+		return nil
+	}
+	list := make([]any, len(inputs))
+	for i, s := range inputs {
+		if len(s) == 0 || len(s) > 8192 || !utf8.ValidString(s) {
+			return nil
+		}
+		list[i] = s
+	}
+	return map[string]any{"model": embeddingModel, "input": list, "dimensions": 1536, "encoding_format": "float"}
+}
+
+// Open WebUI consumes the data array in wire order, so use the validated
+// indexes to align each returned vector with its input before delivery.
+func webuiVectorResponse(raw []byte, n int) ([]byte, bool) {
+	var result map[string]json.RawMessage
+	var data []json.RawMessage
+	if json.Unmarshal(raw, &result) != nil || json.Unmarshal(result["data"], &data) != nil || len(data) != n {
+		return nil, false
+	}
+	ordered := make([]json.RawMessage, n)
+	for _, item := range data {
+		var row struct {
+			Index *int `json:"index"`
+		}
+		if json.Unmarshal(item, &row) != nil || row.Index == nil || *row.Index < 0 || *row.Index >= n || ordered[*row.Index] != nil {
+			return nil, false
+		}
+		ordered[*row.Index] = item
+	}
+	result["data"], _ = json.Marshal(ordered)
+	b, e := json.Marshal(result)
+	return b, e == nil
+}

@@ -52,7 +52,7 @@ func TestNativeTemporaryContract(t *testing.T) {
 		}
 		if tc.ok {
 			b, _ := io.ReadAll(r.Body)
-			if strings.Contains(string(b), "web_search") || !strings.Contains(string(b), `"legacy"`) {
+			if strings.Contains(string(b), "web_search") || !strings.Contains(string(b), `"native"`) {
 				t.Fatal("unbounded chat")
 			}
 		}

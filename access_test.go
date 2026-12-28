@@ -330,6 +330,25 @@ func TestBridgeOnlyInjectsServerCredentialOnPrivateRoutes(t *testing.T) {
 	}
 }
 
+func TestBridgeNativeEmbedding(t *testing.T) {
+	token := opaque()
+	bridge := new(accessGate).chatBridge("https://hhc-ai-api.internal.test.region.azurecontainerapps.io", token, localIAM(func(r *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path != uiBase+"/embeddings" || r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Cookie") != "" || string(body) != `{"model":"text-embedding-3-small","input":["fixture"]}` {
+			t.Fatal("embedding bridge boundary")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	}))
+	r := httptest.NewRequest("POST", "/embeddings", strings.NewReader(`{"model":"text-embedding-3-small","input":["fixture"]}`))
+	r.Host = "127.0.0.1:8082"
+	r.Header.Set("Cookie", "fixture")
+	w := httptest.NewRecorder()
+	bridge.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatal("embedding bridge")
+	}
+}
+
 func TestLocalProvisioningAndProviderSettingsAreClosed(t *testing.T) {
 	for _, p := range []string{"/api/v1/files/", "/api/v1/files/test/data/content/update", "/api/v1/knowledge/create", "/api/v1/auths/add", "/api/v1/auths/signin", "/api/v1/auths/signup", "/api/v1/auths/admin/config", "/api/v1/users/x/update/role", "/api/v1/auths/update/password", "/api/v1/tether", "/openai/config/update", "/api/v1/configs/import"} {
 		if !blockedManagement("POST", p) {

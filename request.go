@@ -56,7 +56,7 @@ func inputAllowed(input any, work string) bool {
 		}
 		switch item["type"] {
 		case "function_call", "function_call_output":
-			if work != "line" {
+			if work != "line" && work != "webui" {
 				return false
 			}
 			if item["type"] == "function_call_output" {
@@ -122,20 +122,31 @@ func validate(raw []byte, work string, maxOutput int64) (map[string]any, int64) 
 		if allowed[k] {
 			continue
 		}
-		if work != "line" {
+		if work != "line" && work != "webui" {
 			return nil, 0
 		}
 		switch k {
 		case "include":
+			if work != "line" {
+				return nil, 0
+			}
 			if arr, ok := v.([]any); !ok || len(arr) != 0 {
 				return nil, 0
 			}
 		case "parallel_tool_calls":
-			if v != false {
+			if flag, ok := v.(bool); !ok || work == "line" && flag {
 				return nil, 0
 			}
 		case "tool_choice":
-			if v != "auto" && v != "none" && v != "required" {
+			if choice, ok := v.(map[string]any); ok {
+				if work != "webui" || len(choice) != 2 || choice["type"] != "function" {
+					return nil, 0
+				}
+				name, ok := choice["name"].(string)
+				if !ok || !chatFunctionName.MatchString(name) {
+					return nil, 0
+				}
+			} else if v != "auto" && v != "none" && v != "required" {
 				return nil, 0
 			}
 		case "tools":

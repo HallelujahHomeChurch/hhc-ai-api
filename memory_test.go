@@ -135,6 +135,17 @@ func TestPersonalMemory(t *testing.T) {
 	if _, ok := g.preferenceBody(payload, a.user); ok {
 		t.Fatal("replay")
 	}
+	var request struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if json.Unmarshal(payload, &request) != nil {
+		t.Fatal("native fixture")
+	}
+	request.Messages = append(request.Messages, json.RawMessage(`{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"search","arguments":"{}"}}]}`), json.RawMessage(`{"role":"tool","tool_call_id":"call_1","content":"fixture result"}`))
+	continuation, _ := json.Marshal(request)
+	if result, ok := g.preferenceBody(continuation, a.user); !ok || !strings.Contains(string(result), `"tool_calls"`) || !strings.Contains(string(result), "英文") || strings.Contains(string(result), ticketPrefix) {
+		t.Fatal("native continuation")
+	}
 	state := panel(a, load, 200)
 	if state["language"] != "英文" {
 		t.Fatal("not learned")
@@ -142,6 +153,9 @@ func TestPersonalMemory(t *testing.T) {
 	off := panel(a, fmt.Sprintf(`{"action":"save","enabled":false,"text":"私有","version":%q}`, state["version"]), 200)
 	if _, ok := g.preferenceBody(unused, a.user); ok {
 		t.Fatal("pending after disable")
+	}
+	if _, ok := g.preferenceBody(continuation, a.user); ok {
+		t.Fatal("continuation after disable")
 	}
 	if off["language"] != "英文" || memory(savedID, "請用日文回答") != "" {
 		t.Fatal("disabled")

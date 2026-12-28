@@ -116,7 +116,7 @@ var baseContainers = [
       { name: 'USER_PERMISSIONS_CHAT_PARAMS', value: 'false' }
       { name: 'USER_PERMISSIONS_CHAT_CONTINUE_RESPONSE', value: 'false' }
       { name: 'DEFAULT_MODEL_METADATA', value: '{"capabilities":{"builtin_tools":false,"vision":false,"file_upload":false}}' }
-      { name: 'DEFAULT_MODEL_PARAMS', value: '{"function_calling":"legacy"}' }
+      { name: 'DEFAULT_MODEL_PARAMS', value: '{"function_calling":"native"}' }
       { name: 'ENABLE_CHANNELS', value: 'false' }
       { name: 'USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS', value: 'true' }
       { name: 'USER_PERMISSIONS_CHAT_MULTIPLE_MODELS', value: 'false' }

@@ -120,7 +120,7 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 			}
 		}
 	}
-	out := map[string]any{"model": model, "messages": messages, "params": map[string]string{"function_calling": "legacy"}}
+	out := map[string]any{"model": model, "messages": messages, "params": map[string]string{"function_calling": "native"}}
 	if saved && chat == "" {
 		out["background_tasks"] = map[string]bool{"title_generation": false}
 	}
@@ -195,7 +195,14 @@ func assistantText(items any) string {
 	var b strings.Builder
 	for _, entry := range list {
 		m, _ := entry.(map[string]any)
-		if m["type"] != "message" || m["role"] != "assistant" {
+		switch m["type"] {
+		case "reasoning", "function_call", "function_call_output":
+			continue
+		case "message":
+		default:
+			return ""
+		}
+		if m["role"] != "assistant" {
 			return ""
 		}
 		parts, _ := m["content"].([]any)

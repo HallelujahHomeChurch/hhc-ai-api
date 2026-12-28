@@ -16,7 +16,7 @@ func (g *accessGate) chatBridge(origin, token string, transport http.RoundTrippe
 	client := &http.Client{Transport: transport, Timeout: 50 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.EscapedPath()
-		if r.Host != "127.0.0.1:8082" || r.URL.IsAbs() || r.URL.RawQuery != "" || r.URL.ForceQuery || !(r.Method == "GET" && path == "/models" || r.Method == "POST" && path == "/chat/completions") {
+		if r.Host != "127.0.0.1:8082" || r.URL.IsAbs() || r.URL.RawQuery != "" || r.URL.ForceQuery || !(r.Method == "GET" && path == "/models" || r.Method == "POST" && (path == "/chat/completions" || path == "/embeddings")) {
 			denyUI(w)
 			return
 		}
@@ -31,10 +31,13 @@ func (g *accessGate) chatBridge(origin, token string, transport http.RoundTrippe
 			if users := r.Header.Values("X-OpenWebUI-User-Email"); len(users) == 1 {
 				user = users[0]
 			}
-			raw, ok := g.preferenceBody(raw, user)
-			if !ok {
-				denyUI(w)
-				return
+			if path == "/chat/completions" {
+				var ok bool
+				raw, ok = g.preferenceBody(raw, user)
+				if !ok {
+					denyUI(w)
+					return
+				}
 			}
 			body = bytes.NewReader(raw)
 		}

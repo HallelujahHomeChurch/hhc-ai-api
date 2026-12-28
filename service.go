@@ -90,16 +90,17 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	models := r.Method == "GET" && r.URL.EscapedPath() == uiBase+"/models"
 	dispatch := r.Method == "POST" && r.URL.EscapedPath() == dispatchAPI
 	chat := dispatch || r.Method == "POST" && r.URL.EscapedPath() == uiBase+"/chat/completions"
+	webuiVector := r.Method == "POST" && r.URL.EscapedPath() == uiBase+"/embeddings"
 	usage := r.Method == "GET" && r.URL.EscapedPath() == uiBase+"/usage"
 	worker := r.Method == "POST" && r.URL.EscapedPath() == workerAPI
-	if models || chat || usage || worker {
+	if models || chat || webuiVector || usage || worker {
 		work = "webui"
 	} else if strings.HasPrefix(work, "webui") {
 		reject(w, 404)
 		return
 	}
 	rt, ok := s.routes[work]
-	if !ok || (!models && !chat && !usage && !worker && (r.Method != "POST" || r.URL.EscapedPath() != "/priv/v1/"+work+suffix)) || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	if !ok || (!models && !chat && !webuiVector && !usage && !worker && (r.Method != "POST" || r.URL.EscapedPath() != "/priv/v1/"+work+suffix)) || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		reject(w, 404)
 		return
 	}
@@ -109,7 +110,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := ""
 	if values := r.Header.Values("X-HHC-AI-Actor"); len(values) != 0 {
-		if !chat || len(values) != 1 || !ownerPrefix.MatchString(values[0]) {
+		if (!chat && !webuiVector) || len(values) != 1 || !ownerPrefix.MatchString(values[0]) {
 			reject(w, 400)
 			return
 		}
@@ -127,8 +128,17 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(modelList())
 		return
 	}
-	if chat {
+	if chat || webuiVector {
 		r.Header.Set("X-Request-ID", uuid.NewString())
+	}
+	if webuiVector {
+		vector, ok := s.routes["embedding"]
+		if !ok {
+			reject(w, 503)
+			return
+		}
+		// Retain WebUI authorization, slots and ledger workload.
+		rt.policy, rt.send = vector.policy, vector.send
 	}
 	twoPhase := work == "line" || work == "embedding"
 	matches := func(k, v string) bool { return len(r.Header.Values(k)) == 1 && r.Header.Get(k) == v }
@@ -178,6 +188,9 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		max = 24 << 20
 		timeout = 90 * time.Second
 	}
+	if webuiVector {
+		max = 64 << 10
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, max))
@@ -188,7 +201,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stream := false
 	var tier chatTier
 	if chat {
-		raw, stream, tier = chatRequest(raw, rt.MaxOutput)
+		raw, stream, tier = chatPayload(raw, rt.MaxOutput, dispatch)
 		selected, exists := s.routes[tier.Key]
 		if !exists || selected.token != rt.token || selected.slots != rt.slots {
 			reject(w, 400)
@@ -196,7 +209,13 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		rt = selected
 	}
-	m, out := validate(raw, work, rt.MaxOutput)
+	var m map[string]any
+	var out int64
+	if webuiVector {
+		m = webuiVectorRequest(raw)
+	} else {
+		m, out = validate(raw, work, rt.MaxOutput)
+	}
 	if m == nil {
 		reject(w, 400)
 		return
@@ -263,7 +282,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			Model string
 		}
-		if work == "embedding" && callErr == nil && result.Status == 200 {
+		if (work == "embedding" || webuiVector) && callErr == nil && result.Status == 200 {
 			if tokens, ok := vectorUsage(result.Body, len(m["input"].([]any))); ok && tokens <= 100_000_000 {
 				in = tokens
 				cost = price.reserve(in, 0)
@@ -321,8 +340,16 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if chat {
-			writeChat(w, result.Body, id, tier.ID, stream, in, used)
+			writeChat(w, result.Body, id, tier.ID, stream, in, used, m)
 			return
+		}
+		if webuiVector {
+			var ok bool
+			result.Body, ok = webuiVectorResponse(result.Body, len(m["input"].([]any)))
+			if !ok {
+				reject(w, 502)
+				return
+			}
 		}
 		w.Header().Set("X-AI-Provider", provider)
 		w.Header().Set("X-AI-Model", price.Model)

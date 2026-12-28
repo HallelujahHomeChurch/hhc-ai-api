@@ -47,7 +47,7 @@
 
 目前未連結個人 ChatGPT 訂閱。授權同工登入後即可使用教會共用 OpenAI API，無須另填金鑰。「同工工具」會顯示聊天額度來源。
 
-一般聊天只呼叫 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions。模型選單預設為 GPT-6 Luna（便宜，沿用 hhc-chat），另有 GPT-6.1 Terra、GPT-6.2 Sol（中價）與 GPT-6.3 Astra（高價）。四款共享同一個 webui 並行限制和兩個供應商的月預算。只有上游明確表示額度用完時才切至 Azure 同款部署。文件工作區固定使用 Luna。支援文字訊息及文件模式的一張受限 PNG。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。拒絕指定其他模型、工具、檔案與自訂上游參數。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
+一般聊天使用 GET /priv/v1/webui/models 和 POST /priv/v1/webui/chat/completions，支援 Open WebUI Native Function Calling 的函式宣告、工具呼叫及工具結果。私人 POST /priv/v1/webui/embeddings 提供 Native Memory 等功能的固定 1536 維 embedding。模型選單預設為 GPT-6 Luna（便宜，沿用 hhc-chat），另有 GPT-6.1 Terra、GPT-6.2 Sol（中價）與 GPT-6.3 Astra（高價）。四款共享同一個 webui 並行限制和兩個供應商的月預算。只有上游明確表示額度用完時才切至 Azure 同款部署。文件工作區固定使用 Luna。支援文字訊息及文件模式的一張受限 PNG。帳本結算後才回傳完整內容或相容的 SSE 事件，不會逐字輸出。只接受標準 function tools 與四款已核准聊天模型；實際工具執行由 Open WebUI/MCP 服務處理，AI API 保持模型路由與用量結算。拒絕可任意執行或路由的提供者工具、自訂上游參數與未支援的內容。登入、權限、私網與開通條件見 [基礎設施](infra/README.md)。
 
 所有新請求先透過固定的 CONNECT Proxy 和官方 OpenAI Go SDK 呼叫 Responses 或 Embeddings。只接受明確的 429 餘額、配額或強制支出上限錯誤，最多轉 Azure 一次。不因一般限流、超時、5xx、驗證失敗、無法連線、未判明的錯誤或本地預算不足切換。新請求會再試 OpenAI，補值無須重啟。詳見 [支出限制](https://developers.openai.com/api/docs/guides/spend-limits) 與 [預付點數說明](https://help.openai.com/en/articles/8264644-how-can-i-set-up-prepaid-billing)。
 

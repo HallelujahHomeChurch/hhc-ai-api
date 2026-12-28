@@ -112,7 +112,7 @@ def source_images(stage, target, change):
         if change.dispatch_pin:
             require(change.dispatch_pin not in (INFERENCE_BASE, JOB, ACCOUNT))
             if mcp.DISPATCH[stage] == "inference":
-                return change.api, change.dispatch_pin
+                return change.api, change.account_base
         return change.api, change.before
     if stage.startswith("worker-"):
         require(target != USAGE)
@@ -244,7 +244,10 @@ def main():
         old, new = (target, baseline) if rollback else (baseline, target)
         if change:
             old, new = change.before, change.after
-            if stage in mcp.PERSONAL:
+            if stage in mcp.NATIVE:
+                print("Native function calling stage. API baseline", worker.PERSONAL_BASE,
+                      "account baseline", change.account_base, flush=True)
+            elif stage in mcp.PERSONAL:
                 print("Personal MCP account image only. Inference pinned", change.api, flush=True)
             elif dispatch_pin:
                 print("Image only. Pinned MCP account", dispatch_pin, "original API", worker.BOUND_IMAGE,
@@ -324,7 +327,7 @@ def main():
             require(now["latestReadyRevisionName"] == then["latestReadyRevisionName"]
                     and normalized_config(now["configuration"]) == normalized_config(then["configuration"])
                     and files.normalize(now["template"]) == files.normalize(then["template"]))
-            active(sibling, other, dispatch_pin if kind == "inference" else change.api, other == "webui", after=True)
+            active(sibling, other, change.account_base if kind == "inference" else change.api, other == "webui", after=True)
         elif change:
             active(read("inference"), "inference", change.api, False)
         return True
