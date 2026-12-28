@@ -61,6 +61,7 @@ func (g *accessGate) grantChat(ctx context.Context, owner, token string, tier ch
 const nativeToolID = "server:mcp:hhc"
 
 type nativeFeatures struct {
+	files     *nativeFiles
 	tools     bool
 	memory    bool
 	webSearch bool
@@ -112,7 +113,7 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 		}
 		messages[i] = map[string]any{"role": role, "content": content}
 	}
-	for _, k := range []string{"files", "tools", "filter_ids", "tool_servers", "machine_id", "terminal_id", "model_item", "agent_id"} {
+	for _, k := range []string{"tools", "filter_ids", "tool_servers", "machine_id", "terminal_id", "model_item", "agent_id"} {
 		if v := m[k]; v != nil {
 			if list, ok := v.([]any); !ok || len(list) != 0 {
 				return false
@@ -185,6 +186,9 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 			}
 		}
 		out["user_message"] = clean
+	}
+	if !enabled.files.attach(m, out, saved, chat) {
+		return false
 	}
 	if len(messages) >= 64 || !validPolicySize(policy, 2*policyLimit+len(soulBoundary)) {
 		return false
