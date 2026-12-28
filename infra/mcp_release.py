@@ -21,12 +21,13 @@ VISION_API = ("dispatch-native-vision-inference", "dispatch-native-vision-infere
 VISION_UI = ("dispatch-native-vision-webui", "dispatch-native-vision-webui-rollback")
 VISION = (*VISION_API, *VISION_UI)
 PYTHON_UI = ("dispatch-native-python-webui", "dispatch-native-python-webui-rollback")
+SUBAGENT_UI = ("dispatch-native-subagents-webui", "dispatch-native-subagents-webui-rollback")
 CONFIG, CONFIG_CLEANUP, CONFIG_ROLLBACK, CONFIG_ROLLBACK_CLEANUP = (
     "dispatch-native-mcp-config", "dispatch-native-mcp-config-cleanup",
     "dispatch-native-mcp-config-rollback", "dispatch-native-mcp-config-rollback-cleanup")
 CONFIG_STAGES = (CONFIG, CONFIG_CLEANUP, CONFIG_ROLLBACK, CONFIG_ROLLBACK_CLEANUP)
 CONFIG_CLEANUPS = (CONFIG_CLEANUP, CONFIG_ROLLBACK_CLEANUP)
-NATIVE_UI = (*INTEGRATED, *MEMORY_DEFAULT, *BRANDING, *FULL_WEB_SEARCH, *PERSONAL_FILES, *VISION, *PYTHON_UI, *CONFIG_STAGES)
+NATIVE_UI = (*INTEGRATED, *MEMORY_DEFAULT, *BRANDING, *FULL_WEB_SEARCH, *PERSONAL_FILES, *VISION, *PYTHON_UI, *SUBAGENT_UI, *CONFIG_STAGES)
 DISPATCH = {"dispatch-inference": "inference", "dispatch-inference-rollback": "inference",
             "dispatch-webui": "webui", "dispatch-webui-rollback": "webui",
             **{stage: ("inference" if stage in VISION_API else "webui") for stage in (*PERSONAL, *NATIVE_UI)},
