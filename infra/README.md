@@ -211,7 +211,14 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 驗收新修訂接手全部流量、三個容器的 immutable image、既有個人記憶及 MCP，並測試一般聊天網頁搜尋與私網網址拒絕。若需回復，使用同一收據與 `dispatch-native-full-web-search-rollback`，還原 #46 account、slim chat 與先前環境設定。兩階段均不新增 Azure 身分、秘密、資料庫或儲存服務。
 
-完整映像正式驗收後，將其 `webui` 完整 64 位摘要填入受保護 `ai-bootstrap` 環境變數 `AI_WEBUI_RUNTIME_BASE`。這個變數僅供後續 MCP config-only 階段使用，驗證該固定 runtime、完整搜尋設定及 `{"memory":true}`。回到舊 slim 時清空此變數，config-only 階段會驗證舊版 profile。其他發布階段從各自的固定基準及發布收據取得映像。
+完整映像正式驗收後，將其 `webui` 完整 64 位摘要填入受保護 `ai-bootstrap` 環境變數 `AI_WEBUI_RUNTIME_BASE`。這個變數供後續原生個人附件及 MCP config-only 階段使用，驗證該固定 runtime、完整搜尋設定及 `{"memory":true}`。回到舊 slim 時清空此變數，config-only 階段會驗證舊版 profile。其他發布階段從各自的固定基準及發布收據取得映像。
+
+### P2A 原生個人附件
+
+1. 確認 #47 正式驗收完成，核對 `FULL_ACCOUNT_BASE` 為該次正式收據的 api 摘要。`AI_WEBUI_RUNTIME_BASE` 固定為該次已上線完整 chat 映像，`AI_NATIVE_BASE` 保持 #42 推論版。沿用目前 MCP、NAS 和工作機設定。未核對 #47、查無完整 runtime 或摘要不符時停止。
+2. 上版前由具備讀權的操作者另行核對 azure-infra #277 已套用。確認 `hhcaidocuments` 只允許私網 HTTPS、拒絕共用金鑰，`webui-files` 為私有容器，`documents/` 的到期規則不涵蓋新容器。核對 `hhc-ai-api-caller-webui` 在此容器有 Storage Blob Data Contributor，查明繼承授權且無帳戶層級擴權。部署角色沒有儲存容器及 RBAC 清單讀權，發布流程會比對 Azure 受控身分、App 綁定及既有 account 設定。不得以流程成功代替上述驗收。
+3. 以 P2A 發布收據先預覽 `dispatch-native-personal-files`，核准摘要後才切換。只採用收據的 api 更新 account，chat 映像不動。chat 使用同一個 caller-webui 用戶端識別碼，透過 Azure 受控身分存取 `https://hhcaidocuments.blob.core.windows.net/webui-files`，不新增密鑰。啟用原生文字附件與完整上下文，每檔 7 MiB、每次 4 檔，限定 txt、md、csv、pdf、docx、pptx、xlsx。略過附件向量檢索，PDF 內容上限 8,388,608 位元組及 120,000 字元，不取圖片。停用儲存快取，另驗收暫存清理。維持視覺、網頁上傳及程式執行關閉。後續 MCP 設定更新、清理和回復皆須保留已上線的完整附件設定。
+4. 在唯一健康修訂承接所有流量後，以合成檔驗收本人上傳、讀取、跨修訂持久化、刪除、跨帳號拒絕及超限拒絕。共用受控身分不會代替應用層的個人驗權。使用同一收據預覽 `dispatch-native-personal-files-rollback`，另經核准後還原 #47 account 和原本 chat 設定。回復不刪除 Blob、資料表或角色，舊版可能無法再讀取已上傳的附件。
 
 ### 共用 MCP 設定更新及 Canva
 

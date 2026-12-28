@@ -66,7 +66,7 @@ jobs:
         env:
           PG_FIXTURE: ${{ job.services.postgres.id }}
         run: |
-          set -eu
+          set -euo pipefail
           webui_net=$(docker network create --internal webui-fixture)
           webui_container=hhc-webui-fixture
           trap 'docker stop "$webui_container" >/dev/null 2>&1 || true; docker network disconnect "$webui_net" "$PG_FIXTURE" >/dev/null 2>&1 || true; docker network rm "$webui_net" >/dev/null 2>&1 || true' EXIT
@@ -87,11 +87,16 @@ jobs:
             -e WEBUI_AUTH_TRUSTED_EMAIL_HEADER=X-Staff-Email -e WEBUI_AUTH_TRUSTED_ROLE_HEADER=X-Staff-Role \
             -e USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS=true -e ENABLE_WEB_SEARCH=true \
             -e USER_PERMISSIONS_FEATURES_WEB_SEARCH=true -e WEB_SEARCH_ENGINE=duckduckgo -e DDGS_BACKEND=duckduckgo \
-            -e ENABLE_LOCAL_WEB_FETCH=false -e WEB_SEARCH_TRUST_ENV=false hhc-ai-webui:check
+            -e ENABLE_LOCAL_WEB_FETCH=false -e WEB_SEARCH_TRUST_ENV=false \
+            -e USER_PERMISSIONS_CHAT_FILE_UPLOAD=true -e RETRIEVAL_FULL_CONTEXT=true \
+            -e BYPASS_EMBEDDING_AND_RETRIEVAL=true -e FILE_MAX_SIZE=7 -e FILE_MAX_COUNT=4 \
+            -e ALLOWED_FILE_EXTENSIONS=txt,md,csv,pdf,docx,pptx,xlsx -e PDF_EXTRACT_IMAGES=false hhc-ai-webui:check
           for _ in {1..90}; do
             if docker exec "$webui_container" python -c 'import os,urllib.request as u;assert os.getuid()!=0 and u.urlopen("http://127.0.0.1:8080/health",timeout=2).status==200' 2>/dev/null; then
               docker exec -i "$webui_container" python - < infra/test_policy_webui.py
               docker exec -i "$webui_container" python - < infra/test_native_web_search.py
+              docker cp infra/test_native_personal_files.py "$webui_container":/tmp/test_native_personal_files.py
+              docker run --rm --network none --entrypoint python hhc-ai-documents:check -c 'from convert import render; import json; print(json.dumps({kind:render(text,kind)["data"] for kind,text in [("docx","PublicFixture DOCX"),("pptx","PublicFixture PPTX"),("xlsx","Marker,Count\nPublicFixture XLSX,7")]}))' | docker exec -i "$webui_container" python /tmp/test_native_personal_files.py
               docker exec "$PG_FIXTURE" psql -v ON_ERROR_STOP=1 -U fixture -d webui_test -tAc "SELECT text || ':' || vector_dims(vector) FROM document_chunk WHERE id='existing-memory-fixture'" | grep -Fx 'synthetic existing preference:1536'
               docker stats --no-stream --format '{{.MemUsage}}' "$webui_container"
               exit 0
