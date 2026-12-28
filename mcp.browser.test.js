@@ -138,11 +138,11 @@ async function testMemory(page, calls) {
   let prompt;
   page.once("dialog",dialog => { prompt = dialog.message(); return dialog.dismiss(); });
   await page.click("#memoryClear");
-  assert.match(prompt,/不會刪除原對話/);
+  assert.match(prompt,/原對話仍會保留/);
   assert.equal(calls.length,6);
   page.once("dialog",dialog => dialog.accept());
   await page.click("#memoryClear");
-  await msg.filter({hasText:"已清除全部"}).waitFor();
+  await msg.filter({hasText:"已清除既有偏好"}).waitFor();
   assert.deepEqual(calls[6],{action:"clear",version:"v4"});
   assert.equal(await text.inputValue(),"");
   assert.ok(!await enabled.isChecked());

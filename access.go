@@ -259,7 +259,7 @@ func blockedManagement(method, path string) bool {
 	if strings.HasPrefix(path, "/api/v1/auths") {
 		return method != "GET" || path != "/api/v1/auths/"
 	}
-	for _, prefix := range []string{"/priv", "/admin", "/workspace", "/api/v1/skills", "/api/v1/automations", "/api/v1/tool_servers", "/api/v1/terminal", "/api/v1/code", "/api/v1/notes", "/api/v1/evaluations", "/api/v1/groups", "/api/v1/channels", "/api/v1/teams", "/openai", "/ollama", "/tether", "/api/v1/tether", "/api/v1/configs", "/api/v1/functions", "/api/v1/tools", "/api/v1/pipelines", "/api/v1/files", "/api/v1/knowledge", "/api/v1/retrieval"} {
+	for _, prefix := range []string{"/priv", "/admin", "/workspace", "/api/v1/skills", "/api/v1/automations", "/api/v1/tool_servers", "/api/v1/terminal", "/api/v1/code", "/api/v1/notes", "/api/v1/evaluations", "/api/v1/groups", "/api/v1/channels", "/api/v1/teams", "/openai", "/ollama", "/tether", "/api/v1/tether", "/api/v1/configs", "/api/v1/functions", "/api/v1/tools", "/api/v1/memories", "/api/v1/pipelines", "/api/v1/files", "/api/v1/knowledge", "/api/v1/retrieval"} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
@@ -273,11 +273,22 @@ func clearBrowserStorage(w http.ResponseWriter) {
 	w.Header().Set("Clear-Site-Data", `"storage"`)
 }
 
+func nativeToolRead(r *http.Request) bool {
+	if r.Method != http.MethodGet || r.URL.RawQuery != "" {
+		return false
+	}
+	switch r.URL.Path {
+	case "/api/v1/tools/", "/api/v1/tools/id/" + nativeToolID + "/specs":
+		return true
+	}
+	return false
+}
+
 func denyUI(w http.ResponseWriter) { http.Error(w, "Access denied", 403) }
 func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if "https://"+r.Host != g.origin || r.URL.IsAbs() || r.URL.RawPath != "" || strings.ContainsAny(r.URL.Path, "\\") || strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.Path, "//") || r.Header.Get("Upgrade") != "" {
+	if "https://"+r.Host != g.origin || r.URL.IsAbs() || (r.URL.RawPath != "" && !(nativeToolRead(r) && r.URL.RawPath == "/api/v1/tools/id/server%3Amcp%3Ahhc/specs")) || strings.ContainsAny(r.URL.Path, "\\") || strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.Path, "//") || r.Header.Get("Upgrade") != "" {
 		denyUI(w)
 		return
 	}
@@ -400,6 +411,16 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			denyUI(w)
 			return
 		}
+	} else if isNativeMemoryPath(r) {
+		if !bound || r.URL.Path != settingsPath+"/update" && !nativeMemoryRequest(r) {
+			denyUI(w)
+			return
+		}
+	} else if nativeToolRead(r) {
+		if !bound {
+			denyUI(w)
+			return
+		}
 	} else if !(r.Method == "GET" && skillPage(r.URL.Path)) && blockedManagement(r.Method, r.URL.Path) {
 		denyUI(w)
 		return
@@ -424,6 +445,10 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.URL.Path == settingsPath+"/update" {
+		g.nativeMemorySettingsUpdate(w, r, v)
+		return
+	}
 	if serveAvatar(w, r, display) {
 		return
 	}
@@ -433,7 +458,8 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "policy unavailable", 503)
 			return
 		}
-		if !filterChat(r, policy, owns, func(id, text string) string { return g.personalize(r, v, id, text) }) {
+		enabled := nativeFeatures{tools: true, memory: historyEnabled && g.nativeMemoryEnabled(r.Context(), v)}
+		if !filterChat(r, policy, owns, func(id, text string) string { return g.personalize(r, v, id, text) }, enabled) {
 			denyUI(w)
 			return
 		}

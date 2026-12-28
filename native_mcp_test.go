@@ -241,6 +241,11 @@ func TestNativeMCPNAS(t *testing.T) {
 	if err != nil || len(list.Tools) != 3 {
 		t.Fatal("missing NAS tools")
 	}
+	for _, tool := range list.Tools {
+		if tool.Name == "nas_search" && (!strings.Contains(tool.Description, "reader-only") || !strings.Contains(tool.Description, `"週報":["/docs"]`)) {
+			t.Fatal("NAS policy or search hints missing")
+		}
+	}
 	call := func(c *mcp.ClientSession, name string, args map[string]string, want bool) string {
 		t.Helper()
 		result, err := c.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})

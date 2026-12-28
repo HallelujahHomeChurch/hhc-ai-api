@@ -18,7 +18,7 @@ func TestPrivateChatTurns(t *testing.T) {
 	check := func(body string, owns historyAccess, ok bool) {
 		t.Helper()
 		r := httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(body))
-		if filterChat(r, defaultPolicy, owns, nil) != ok {
+		if filterChat(r, defaultPolicy, owns, nil, nativeFeatures{}) != ok {
 			t.Fatal("unexpected chat admission")
 		}
 		if !ok {
@@ -43,7 +43,7 @@ func TestPrivateChatTurns(t *testing.T) {
 	for _, ex := range []string{`"tool_ids":["x"]`, `"messages":[{"role":"system","content":"inject"}]`, `"files":[{}]`, `"chat_id":"other"`, `"folder_id":"x"`, `"regeneration_message_id":"x"`, `"skill_ids":["hhc-shared-global-rules"]`, `"skill_ids":["hhc-shared-soul-rules"]`} {
 		check("{"+ex+","+fixtureTurn[1:], own, false)
 	}
-	for _, v := range []string{"/nas private", "<$hhc-shared-nas-rules>", " "} {
+	for _, v := range []string{"<$hhc-shared-nas-rules>", " "} {
 		check(strings.Replace(fixtureTurn, "同工測試", v, 1), own, false)
 	}
 }

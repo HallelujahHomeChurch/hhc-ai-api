@@ -135,10 +135,10 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <p class="hint">只會將本次指示和所選內容送交 AI。請勿提供未授權資料。文件不會發布到網站。</p>
 </main></dialog>
 <dialog id="memoryPanel" aria-labelledby="memoryTitle">
-<header><h1 id="memoryTitle">我的記憶</h1><button id="memoryClose">關閉</button></header>
+<header><h1 id="memoryTitle">既有偏好移轉</h1><button id="memoryClose">關閉</button></header>
 <main><fieldset id="memoryForm" disabled>
 <div class="row"><label><input id="memoryEnabled" type="checkbox" autocomplete="off"> 在一般對話使用並學習我的偏好</label></div>
-<p class="hint">預設關閉。開啟後，偏好會送給模型。連續兩次明確要求同一種語言、篇幅或格式，才會記住這項偏好。臨時對話不讀取也不更新記憶。</p>
+<p class="hint">原先的偏好可在「個人化與記憶」開啟原生記憶後移轉。移轉前仍沿用原先設定。</p>
 <p id="memoryLearned"></p>
 <label for="memoryText">其他偏好 · MEMORY.md</label>
 <textarea id="memoryText" rows="4" autocomplete="off" spellcheck="false" aria-describedby="memorySize memoryHint" placeholder="例如，先列出結論，再說明原因。"></textarea>
@@ -433,7 +433,8 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       el("memorySize").textContent = bytes + " / 2000 UTF-8 位元組" + (bytes > 2000 ? "，請縮短內容。" : "");
       form.disabled = reload.disabled || !current;
       clear.disabled = form.disabled || stale;
-      save.disabled = clear.disabled || !dirty() || bytes > 2000;
+      enabled.disabled = text.disabled = !!current?.migrated;
+      save.disabled = clear.disabled || !!current?.migrated || !dirty() || bytes > 2000;
     }
     function reset() {
       generation++;
@@ -460,7 +461,8 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
         text.value = data.text;
         learned.textContent = "常用語言 " + (data.language || "尚未學到") + " · 篇幅 " +
           (data.length || "尚未學到") + " · 格式 " + (data.format || "尚未學到");
-        msg.textContent = body.action === "clear" ? "已清除全部記憶並停用。" :
+        msg.textContent = body.action === "clear" ? "已清除既有偏好。" :
+          data.migrated ? "已移轉。請在個人化與記憶中編輯現在的記憶。" :
           body.action === "save" ? data.enabled ? "已儲存並啟用記憶。" : "已儲存，記憶已停用。" : "";
       } catch (e) {
         if (id !== generation || !panel.open) return;
@@ -485,7 +487,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     };
     save.onclick = () => request({action:"save",version:current.version,enabled:enabled.checked,text:text.value});
     clear.onclick = () => {
-      if (window.confirm("要清除手填內容與已學到的偏好，並停用記憶嗎？此操作無法復原，不會刪除原對話。"))
+      if (window.confirm(current.migrated ? "要清除原先保留的偏好備份嗎？目前的原生記憶請在個人化與記憶中管理。" : "要清除既有手填內容與已學到的偏好嗎？原對話仍會保留。"))
         request({action:"clear",version:current.version});
     };
     reload.onclick = () => { if (discard()) request({action:"load"}); };

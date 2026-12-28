@@ -33,6 +33,9 @@ var refreshAck = regexp.MustCompile(`^42[0-9]{1,9}\["session:refresh","[a-f0-9]{
 // only. The local socket resolves the user and checks chat membership.
 var chatRoomPacket = regexp.MustCompile(`^42[0-9]{0,9}\["events:chat",\{"chat_id":"` + chatUUID + `","data":\{"type":(?:"(?:join|leave|last_read_at)"|"typing","data":\{"typing":(?:true|false)\})\}\}\]$`)
 
+// Browser interaction acknowledgements are accepted only on the owned socket.
+var elicitationAck = regexp.MustCompile(`^43[0-9]{1,9}\[(?:\{"action":"accept","content":\{"approve":(?:true|false)\}\}|\{"action":"(?:decline|cancel)"\}|\{"status":"cancelled","answers":\{\}\}|true|false)\]$`)
+
 const pollingPath = "/ws/socket.io/"
 
 func (p *pollingSessions) register(res *http.Response, tab string) error {
@@ -108,7 +111,7 @@ func (g *accessGate) polling(r *http.Request, v accessSession) bool {
 		if chatRoomPacket.MatchString(m) {
 			continue
 		}
-		if m == "1" || m == "3" || m == "41" || refreshAck.MatchString(m) {
+		if m == "1" || m == "3" || m == "41" || refreshAck.MatchString(m) || elicitationAck.MatchString(m) {
 			continue
 		}
 		var token string

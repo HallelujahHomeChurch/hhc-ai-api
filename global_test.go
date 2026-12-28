@@ -21,7 +21,7 @@ func TestChatPolicyBoundary(t *testing.T) {
 		if !chatWithPolicy(r, "published") || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Messages) != 3 || body.Messages[0] != (turn{"system", "published"}) || body.Messages[1].Role != "user" {
 			t.Fatal(tier.ID)
 		}
-		for _, bad := range []*http.Request{req("personal", "system"), req("<$"+nasPolicyID+">", "user"), req("<$"+policyID+">", "user"), req("<$"+soulPolicyID+">", "user"), req("/NAS private", "user"), req("幫我找一下 NAS 文件", "user")} {
+		for _, bad := range []*http.Request{req("personal", "system"), req("<$"+nasPolicyID+">", "user"), req("<$"+policyID+">", "user"), req("<$"+soulPolicyID+">", "user")} {
 			if nativeChat(bad) {
 				t.Fatal("untrusted command")
 			}

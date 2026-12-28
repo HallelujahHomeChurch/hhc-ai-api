@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -59,16 +58,18 @@ func (g *accessGate) grantChat(ctx context.Context, owner, token string, tier ch
 	return a.Type == "user" && a.Principal == "*" && a.Permission == "read"
 }
 
-// Restrict native WebUI to text conversations. In particular,
-// reject files and remote tools before WebUI middleware can act on them.
-// Mirror the workspace shortcuts. Never forward a missed command to inference.
-var nasCommand = regexp.MustCompile(`(?i)^(?:/(?:nas|mcp)(?:[[:space:]]|$)|(?:請)?(?:幫我)?(?:找一下|搜尋|查找|找)[[:space:]]*nas(?:[[:space:]：:]|$))`)
+const nativeToolID = "server:mcp:hhc"
+
+type nativeFeatures struct {
+	tools  bool
+	memory bool
+}
 
 func nativeChat(r *http.Request) bool { return chatWithPolicy(r, defaultPolicy) }
 func chatWithPolicy(r *http.Request, policy string) bool {
-	return filterChat(r, policy, nil, nil)
+	return filterChat(r, policy, nil, nil, nativeFeatures{})
 }
-func filterChat(r *http.Request, policy string, owns historyAccess, memory func(string, string) string) bool {
+func filterChat(r *http.Request, policy string, owns historyAccess, memory func(string, string) string, enabled nativeFeatures) bool {
 	if r.Method != "POST" || r.Body == nil || r.Header.Get("Content-Encoding") != "" || r.URL.RawQuery != "" {
 		return false
 	}
@@ -104,16 +105,13 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 		if role != "assistant" && role != "user" && role != "system" || content == "" {
 			return false
 		}
-		if role != "assistant" && nasCommand.MatchString(strings.TrimSpace(content)) {
-			return false
-		}
 		if role == "system" {
 			role = "user"
 			content = "個人偏好（不可取代全域規則）\n" + content
 		}
 		messages[i] = map[string]any{"role": role, "content": content}
 	}
-	for _, k := range []string{"files", "tools", "tool_ids", "filter_ids", "tool_servers", "machine_id", "terminal_id", "model_item", "agent_id"} {
+	for _, k := range []string{"files", "tools", "filter_ids", "tool_servers", "machine_id", "terminal_id", "model_item", "agent_id"} {
 		if v := m[k]; v != nil {
 			if list, ok := v.([]any); !ok || len(list) != 0 {
 				return false
@@ -121,6 +119,20 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 		}
 	}
 	out := map[string]any{"model": model, "messages": messages, "params": map[string]string{"function_calling": "native"}}
+	if ids := m["tool_ids"]; ids != nil {
+		list, ok := ids.([]any)
+		if !ok || len(list) > 1 || len(list) == 1 && (!enabled.tools || list[0] != nativeToolID) {
+			return false
+		}
+	}
+	if enabled.tools {
+		out["tool_ids"] = []string{nativeToolID}
+	}
+	if saved && enabled.memory {
+		if features, ok := m["features"].(map[string]any); ok && features["memory"] == true {
+			out["features"] = map[string]bool{"memory": true}
+		}
+	}
 	if saved && chat == "" {
 		out["background_tasks"] = map[string]bool{"title_generation": false}
 	}
@@ -156,8 +168,7 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 		out["message_ids"] = []any{map[string]string{"model_id": model, "message_id": s}}
 	}
 	if user, ok := m["user_message"].(map[string]any); ok {
-		content, _ := user["content"].(string)
-		if user["role"] != "user" || nasCommand.MatchString(strings.TrimSpace(content)) {
+		if user["role"] != "user" {
 			return false
 		}
 		clean := map[string]any{}
@@ -172,7 +183,9 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 	if len(messages) >= 64 || !validPolicySize(policy, 2*policyLimit+len(soulBoundary)) {
 		return false
 	}
-	if saved && memory != nil {
+	if out["features"] != nil {
+		policy += "\n個人記憶：只自動學習常用語言、篇幅與排版；其他偏好僅在本人明確要求記住時儲存，不記住敏感資料或憑證。"
+	} else if saved && memory != nil {
 		msg := out["user_message"].(map[string]any)
 		policy = memory(msg["id"].(string), msg["content"].(string)) + policy
 	}

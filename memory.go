@@ -24,7 +24,7 @@ type personalMemory struct {
 }
 
 func (p personalMemory) view() map[string]any {
-	return map[string]any{"version": p.Version, "enabled": p.Enabled, "text": p.Text,
+	return map[string]any{"version": p.Version, "enabled": p.Enabled, "migrated": p.Migrated, "text": p.Text,
 		"language": p.Habits.Language.Value, "length": p.Habits.Length.Value, "format": p.Habits.Format.Value}
 }
 
