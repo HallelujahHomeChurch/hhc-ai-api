@@ -82,7 +82,17 @@ func TestDriveMetadataOnly(t *testing.T) {
 func TestPersonalMCPIsolation(t *testing.T) {
 	const id = "22222222-2222-4222-8222-222222222222"
 	b := mcpBinding{ID: "drive", Label: "雲端檔名", Skill: "hhc-shared-test12345678901234567890", Role: "user", Tool: "search_files", OAuth: &personalOAuth{Provider: "drive", ClientID: "personal-app.apps.googleusercontent.com", ClientSecret: strings.Repeat("x", 35)}}
-	reg := &mcpRegistry{links: fixtureStore(t), read: func(string) ([]byte, error) { return json.Marshal([]mcpBinding{b}) }}
+	reg := &mcpRegistry{links: fixtureStore(t), read: func(path string) ([]byte, error) {
+		switch path {
+		case mcpFile:
+			return json.Marshal([]mcpBinding{b})
+		case mcpDir + "google-client-secret":
+			return []byte(b.OAuth.ClientSecret), nil
+		default:
+			t.Fatal("unexpected secret")
+			return nil, ErrUnavailable
+		}
+	}}
 	if reg.catalog() == nil {
 		t.Fatal("catalog")
 	}
@@ -91,16 +101,18 @@ func TestPersonalMCPIsolation(t *testing.T) {
 		t.Fatal("arbitrary destination")
 	}
 	b.Endpoint = ""
+	activateFixture(t, reg)
 	reply := func(data string) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data)), Header: http.Header{"Content-Type": {"application/json"}}}, nil
 	}
 	var revoked bool
+	caller := id
 	client := &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.String() {
 		case accountBase + "/me":
-			return reply(fmt.Sprintf(`{"id":%q,"is_active":%t,"permissions":["ai:webui:use"]}`, id, !revoked))
+			return reply(fmt.Sprintf(`{"id":%q,"is_active":%t,"permissions":["ai:webui:use"]}`, caller, !revoked))
 		case webuiLocal + "/api/v1/auths/":
-			return reply(fmt.Sprintf(`{"email":"%s@staff.invalid","role":"user","id":"local"}`, id))
+			return reply(fmt.Sprintf(`{"email":"%s@staff.invalid","role":"user","id":"local"}`, caller))
 		case webuiLocal + skillsPath + "/id/" + b.Skill:
 			return reply(fmt.Sprintf(`{"id":%q,"name":"共用 · 測試","content":"fixture","version_id":"1","is_active":true}`, b.Skill))
 		}
@@ -168,8 +180,34 @@ func TestPersonalMCPIsolation(t *testing.T) {
 	}
 	confirm := fmt.Sprintf(`{"id":"drive","question":"週報","ticket":%q}`, msg.Ticket)
 	call("again", "/hhc/mcp", confirm, 409)
+	if _, err := reg.links.db.Exec("UPDATE ai_mcp_registry SET revision=revision+1, enabled='{}'"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(call("a", "/hhc/mcp", "{}", 200), "forgetOnly") {
+		t.Fatal("owner cannot disconnect disabled tool")
+	}
+	caller = strings.TrimSuffix(other.user, "@staff.invalid")
+	if strings.TrimSpace(call("b", "/hhc/mcp", "{}", 200)) != "[]" {
+		t.Fatal("cross-account grant visible")
+	}
+	call("b", "/hhc/mcp", `{"id":"drive","connection":"forget"}`, 409)
+	caller = id
+	call("a", "/hhc/mcp", query, 409)
+	call("a", "/hhc/mcp", `{"id":"drive","connection":"connect"}`, 409)
 	call("a", "/hhc/mcp", `{"id":"drive","connection":"forget"}`, 200)
+	if strings.TrimSpace(call("a", "/hhc/mcp", "{}", 200)) != "[]" {
+		t.Fatal("inactive grant visible")
+	}
+	activateFixture(t, reg)
 	call("again", "/hhc/mcp", query, 409)
+	var pending struct{ Authorize string }
+	json.Unmarshal([]byte(call("a", "/hhc/mcp", `{"id":"drive","connection":"connect"}`, 200)), &pending)
+	urlPending, _ := url.Parse(pending.Authorize)
+	activateFixture(t, reg)
+	call("a", "/hhc/connections/callback?code=fixture&state="+urlPending.Query().Get("state"), "", 403)
+	if exchanges != 1 {
+		t.Fatal("stale callback accepted")
+	}
 	connect()
 	call("a", "/hhc/mcp", confirm, 409)
 	revoked = true

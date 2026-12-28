@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -37,9 +36,18 @@ func (g *accessGate) linkCallback(w http.ResponseWriter, r *http.Request, v acce
 	l := v.links
 	var binding mcpBinding
 	var grant *personalGrant
-	entries := g.mcp.catalog()
+	s := g.mcp.selection(r.Context())
+	if s == nil {
+		w.WriteHeader(503)
+		return
+	}
 	l.mu.Lock()
-	for _, b := range entries {
+	for _, b := range s.profiles {
+		role, enabled := s.roles[fingerprint(b)]
+		if !enabled {
+			continue
+		}
+		b.Role, b.Revision = role, s.revision
 		p := l.byID[b.ID]
 		if b.OAuth != nil && r.URL.Path == b.OAuth.provider().callback && (v.role == "admin" || v.role == b.Role) && p != nil && p.state == q.Get("state") && p.digest == agentHash(b) && time.Now().Before(p.until) {
 			binding, grant = b, p
@@ -56,14 +64,12 @@ func (g *accessGate) linkCallback(w http.ResponseWriter, r *http.Request, v acce
 		if g.session(r, false) != v || !time.Now().Before(grant.until) {
 			return false
 		}
-		for _, b := range g.mcp.catalog() {
-			if b.ID == binding.ID && agentHash(b) == grant.digest {
-				l.mu.Lock()
-				defer l.mu.Unlock()
-				return l.byID[b.ID] == grant
-			}
+		if !g.mcp.current(r.Context(), binding) {
+			return false
 		}
-		return false
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.byID[binding.ID] == grant
 	}
 	provider := binding.OAuth.provider()
 	cfg := provider.config(binding.OAuth.ClientID, binding.OAuth.ClientSecret)
@@ -74,7 +80,7 @@ func (g *accessGate) linkCallback(w http.ResponseWriter, r *http.Request, v acce
 		return
 	}
 	store := g.mcp.links
-	if store == nil || !store.link(r.Context(), store.owner(v.user, binding, provider), grant.generation, token) {
+	if store == nil || !store.link(r.Context(), store.owner(v.user, binding, provider), grant.generation, token, s.version) {
 		denyUI(w)
 		return
 	}
@@ -90,7 +96,7 @@ func (g *accessGate) linkCallback(w http.ResponseWriter, r *http.Request, v acce
 func (g *accessGate) personalPanel(ctx context.Context, w http.ResponseWriter, v accessSession, b mcpBinding, d map[string]json.RawMessage, owner [32]byte, skill policyRecord, active func() bool) {
 	store := g.mcp.links
 	if store == nil || !active() || v.links == nil {
-		denyUI(w)
+		w.WriteHeader(409)
 		return
 	}
 	provider := b.OAuth.provider()
@@ -98,15 +104,6 @@ func (g *accessGate) personalPanel(ctx context.Context, w http.ResponseWriter, v
 	l := v.links
 	if op := workerString(d, "connection"); op != "" && len(d) == 2 {
 		switch op {
-		case "forget":
-			if _, err := store.reset(ctx, key, false); err != nil {
-				w.WriteHeader(503)
-				return
-			}
-			l.mu.Lock()
-			delete(l.byID, b.ID)
-			l.mu.Unlock()
-			io.WriteString(w, "{}")
 		case "connect":
 			gen, err := store.reset(ctx, key, true)
 			if err != nil {

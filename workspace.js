@@ -49,7 +49,13 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 #libraryPanel input,#libraryPanel textarea,#libraryPanel select{font:inherit;width:100%;padding:.55rem;border:1px solid #becfc9;border-radius:.6rem;background:white;color:inherit}
 #libraryPanel .tools{display:flex;flex-wrap:wrap;margin:1rem 0}
 #libraryPanel [hidden]{display:none}
-#retireSkill,#memoryClear{color:#97372a}
+#retireSkill,#memoryClear,#mcpDisable{color:#97372a}
+#mcpPanel select,#mcpAdminPanel select{display:block;width:100%;margin:.25rem 0 .7rem}
+#mcpPanel,#mcpAdminPanel{overflow-wrap:anywhere}
+#mcpAdminState{background:#edf5f2;border-radius:10px;padding:.6rem}
+#mcpAdminStatus:not(:empty),#mcpLink{margin:.65rem 0}
+#linkOAuth{display:inline-block;padding:.6rem}
+#mcpPanel [hidden],#mcpAdminPanel [hidden]{display:none}
 #memoryPanel textarea{margin:.35rem 0;border:1px solid #becfc9;border-radius:10px}
 #memoryPanel .tools,#memoryMsg:not(:empty){margin-top:.8rem}
 #memoryLearned{overflow-wrap:anywhere}
@@ -70,6 +76,8 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <nav id="actions" hidden aria-label="同工工具">
 <small>聊天使用教會共用 OpenAI API，供應商額度用完時改用 Azure 同款模型。</small>
 <button id="mcp" hidden>唯讀工具 · /mcp</button>
+<button id="connections" hidden>我的連結</button>
+<button id="mcpAdmin" hidden>MCP 管理</button>
 <button id="library">共用 Skills</button>
 <button id="skills">我的 Skills</button>
 <button id="memory">我的記憶</button>
@@ -143,14 +151,28 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
 <dialog id="mcpPanel" aria-labelledby="mcpTitle">
 <header><h1 id="mcpTitle">唯讀工具</h1><button id="closeMcp">關閉</button></header>
 <main><p id="mcpIntro">預覽會使用一次共用模型額度，只送出這次問題、共用技能與選項。查詢結果不加入聊天。</p>
-<fieldset id="mcpFields"><label for="mcpMenu">選擇工具</label><select id="mcpMenu"></select>
+<fieldset id="mcpFields"><label id="mcpMenuLabel" for="mcpMenu">選擇工具</label><select id="mcpMenu"></select>
 <div hidden id="mcpLink"><p id="linkNote"></p><button id="linkAction">連結</button>
 <a id="linkOAuth" target="_blank" rel="noopener noreferrer" hidden>前往授權</a>
 <button id="linkCheck">更新連結狀態</button></div>
-<label id="mcpPrompt" for="mcpQuestion">想查什麼？</label><textarea id="mcpQuestion" rows="3" maxlength="160"></textarea>
-<button id="mcpPreview" disabled>預覽查詢</button>
+<div id="mcpSearch"><label id="mcpPrompt" for="mcpQuestion">想查什麼？</label><textarea id="mcpQuestion" rows="3" maxlength="160"></textarea>
+<button id="mcpPreview" disabled>預覽查詢</button></div>
 <pre id="mcpStatus" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
 <button id="mcpConfirm" class="primary" hidden>確認查詢</button></fieldset></main></dialog>
+<dialog id="mcpAdminPanel" aria-labelledby="mcpAdminTitle">
+<header><h1 id="mcpAdminTitle">MCP 管理</h1><button id="mcpAdminClose">關閉</button></header>
+<main><p class="hint">僅列出已核准的伺服器、認證設定檔與唯讀工具。新增網址或金鑰需透過受保護的部署設定。</p>
+<fieldset id="mcpAdminForm" disabled hidden>
+<label>伺服器 URL<select id="mcpEndpoint"></select></label>
+<label>認證設定檔<select id="mcpAuth"></select></label>
+<label>唯讀工具<select id="mcpTool"></select></label>
+<p id="mcpAdminState"></p>
+<label>開放對象<select id="mcpRole"></select></label>
+<p class="hint">啟用或修改前請先測試。遠端測試只查工具清單，個人 OAuth 只檢查設定檔，不執行工具。</p>
+<div class="tools"><button id="mcpTest">測試探索</button><button id="mcpDisable">停用</button><button id="mcpEnable" class="primary">啟用</button></div>
+</fieldset>
+<p role="status" id="mcpAdminStatus"></p>
+<button id="mcpAdminReload">重新載入</button></main></dialog>
 <dialog id="libraryPanel" aria-labelledby="libraryTitle">
 <header><h1 id="libraryTitle">共用 Skills</h1><button id="closeLibrary">關閉</button></header>
 <main><p>在聊天框輸入 $，選擇「共用」開頭的技能。複製後可到「我的 Skills」自行修改。</p>
@@ -181,7 +203,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
   async function post(path, value = {}, kind = "") {
     if (
       expired ||
-      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|mcp|memory|policy|check|logout)$/.test(path)
+      !/^\/hhc\/(?:files\/[a-z]+|agent\/[a-z-]+|skills\/publish|usage|split|mcp(?:\/admin)?|memory|policy|check|logout)$/.test(path)
     )
       throw Error("不支援的操作");
     const result = await fetch(path, {
@@ -424,10 +446,11 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     el("memory").remove();
     el("memoryPanel").remove();
   }
-  if (/*MCP_ENABLED*/false) {
+  const mcpEnabled = /*MCP_ENABLED*/false;
+  if (mcpEnabled) {
     const panel = el("mcpPanel"), menu = el("mcpMenu"), question = el("mcpQuestion");
     const note = el("mcpStatus"), preview = el("mcpPreview"), confirm = el("mcpConfirm");
-    let generation = 0, proposal;
+    let generation = 0, proposal, linksOnly = false;
     const providers = {
       drive: ["Google Drive", "讀取中繼資料，只回傳檔名。", /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth$/],
       onedrive: ["OneDrive", "授予個人檔案讀取權。此工具只取名稱，不下載內容。", /^https:\/\/login\.microsoftonline\.com\/[a-f0-9-]{36}\/oauth2\/v2\.0\/authorize$/],
@@ -441,10 +464,12 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       proposal = undefined;
       confirm.hidden = true;
       note.textContent = "";
-      preview.disabled = !menu.value || !question.value.trim() || (cloud() && !linked());
+      preview.disabled = linksOnly || !menu.value || !question.value.trim() || (cloud() && !linked());
     };
     const runMCP = async (body, ready) => {
       reset();
+      oauth.hidden = true;
+      oauth.removeAttribute("href");
       const current = generation;
       el("mcpFields").disabled = true;
       note.textContent = "處理中…";
@@ -463,7 +488,7 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       reset();
       oauth.hidden = true;
       oauth.removeAttribute("href");
-      el("mcpIntro").hidden = !!cloud();
+      el("mcpIntro").hidden = linksOnly || !!cloud();
       el("mcpLink").hidden = !cloud();
       el("mcpPrompt").textContent = cloud() ? "要搜尋的關鍵字" : "想查什麼？";
       if (!cloud()) return;
@@ -471,24 +496,30 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
       el("linkNote").textContent = (linked()
         ? "已連結 " + name + "。下次登入 AI 可繼續使用。"
         : "以個人帳號連結 " + name + "，使用時自動續期。") + description + "結果不傳給模型。";
+      if (menu.selectedOptions[0]?.dataset.forgetOnly === "true")
+        el("linkNote").textContent = name + " 查詢已停用，仍可解除本人連結。";
       el("linkAction").textContent = linked() ? "解除連結" : "連結 " + name;
       oauth.textContent = "前往 " + name + " 授權";
     };
     const loadMenu = () => {
       const selected = menu.value;
+      menu.replaceChildren();
+      changeTool();
       runMCP({}, items => {
-        menu.replaceChildren();
         for (const item of items) {
-          const option = new Option(item.label, item.id);
+          if (item.provider ? !Object.hasOwn(providers, item.provider) : linksOnly) continue;
+          if (!linksOnly && item.forgetOnly === "true") continue;
+          const option = new Option(linksOnly ? providers[item.provider][0] + " · " + item.label : item.label, item.id);
           option.dataset.provider = item.provider || "";
           option.dataset.linked = item.linked || "";
+          option.dataset.forgetOnly = item.forgetOnly || "";
           menu.add(option);
         }
-        if (items.some(item => item.id === selected)) menu.value = selected;
+        if ([...menu.options].some(option => option.value === selected)) menu.value = selected;
         changeTool();
         el("mcpFields").disabled = false;
-        if (!items.length) note.textContent = "目前沒有可用的唯讀工具。";
-        question.focus();
+        if (!menu.length) note.textContent = linksOnly ? "目前沒有可連結的個人服務。" : "目前沒有可用的唯讀工具。";
+        (linksOnly ? menu : question).focus();
       });
     };
     el("linkCheck").onclick = loadMenu;
@@ -506,8 +537,12 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
         note.textContent = "請前往 " + name + " 授權，完成後回來更新連結狀態。";
       });
     };
-    const openMCP = value => {
+    const openMCP = (value, connections = false) => {
       toggle(false);
+      linksOnly = connections;
+      el("mcpTitle").textContent = linksOnly ? "我的連結" : "唯讀工具";
+      el("mcpMenuLabel").textContent = linksOnly ? "選擇個人服務" : "選擇工具";
+      el("mcpSearch").hidden = linksOnly;
       menu.replaceChildren();
       question.value = value;
       panel.showModal();
@@ -515,8 +550,17 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     };
     el("mcp").hidden = false;
     el("mcp").onclick = () => openMCP("");
+    el("connections").hidden = false;
+    el("connections").onclick = () => openMCP("", true);
     el("closeMcp").onclick = () => panel.close();
-    panel.onclose = () => { if (panel.open) return; reset(); oauth.removeAttribute("href"); oauth.hidden = true; question.value = ""; menu.replaceChildren(); };
+    const clearPanel = () => {
+      question.value = el("linkNote").textContent = el("linkAction").textContent = oauth.textContent = "";
+      menu.replaceChildren();
+      changeTool();
+    };
+    panel.onclose = () => { if (!panel.open) clearPanel(); };
+    session.signal.addEventListener("abort", clearPanel);
+    window.addEventListener("pagehide", clearPanel);
     menu.onchange = changeTool;
     question.oninput = reset;
     preview.onclick = () => runMCP({id:menu.value,question:question.value.trim()}, data => {
@@ -548,6 +592,148 @@ header{padding:.65rem 1rem}h1{margin:0;font-size:1.2rem}
     };
     window.addEventListener("keydown",shortcut,true);
     window.addEventListener("click",shortcut,true);
+  }
+  if (mcpEnabled && admin === "true") {
+    const panel = el("mcpAdminPanel"), form = el("mcpAdminForm"), reload = el("mcpAdminReload");
+    const endpoint = el("mcpEndpoint"), auth = el("mcpAuth"), tool = el("mcpTool"), role = el("mcpRole");
+    const enable = el("mcpEnable"), disable = el("mcpDisable"), status = el("mcpAdminStatus");
+    const state = el("mcpAdminState"), audience = {user:"同工及全域管理員",admin:"僅全域管理員"};
+    let revision, items = [], tested, generation = 0;
+    const selected = () => items.find(item => item.id === tool.value);
+    function reset() {
+      generation++;
+      items = [];
+      revision = tested = undefined;
+      reload.disabled = false;
+      form.disabled = form.hidden = true;
+      for (const select of [endpoint,auth,tool,role]) select.replaceChildren();
+      status.textContent = state.textContent = "";
+    }
+    function updateActions() {
+      const item = selected();
+      enable.disabled = !item || item !== tested || (item.enabled && role.value === item.role) ||
+        (item.minRole === "admin" && role.value !== "admin");
+      disable.disabled = !item?.enabled;
+    }
+    function selectTool() {
+      const item = selected();
+      tested = undefined;
+      status.textContent = "";
+      role.replaceChildren();
+      if (item.minRole === "user") role.add(new Option(audience.user,"user"));
+      role.add(new Option(audience.admin,"admin"));
+      role.value = item.role;
+      state.textContent = (item.enabled ? "已啟用 · " + audience[item.role] : "未啟用") + " · 共用 Skill " + item.skill;
+      enable.textContent = item.enabled ? "更新權限" : "啟用";
+      updateActions();
+    }
+    function selectAuth(preferred) {
+      tool.replaceChildren();
+      for (const item of items) {
+        if (item.endpoint === endpoint.value && item.auth === auth.value)
+          tool.add(new Option(item.label + " · " + item.tool, item.id));
+      }
+      if (preferred) tool.value = preferred.id;
+      selectTool();
+    }
+    function selectEndpoint(preferred) {
+      auth.replaceChildren();
+      for (const name of new Set(items.filter(i => i.endpoint === endpoint.value).map(i => i.auth)))
+        auth.add(new Option(name, name));
+      if (preferred) auth.value = preferred.auth;
+      selectAuth(preferred);
+    }
+    function catalog(data, id) {
+      if (!data.revision || !Array.isArray(data.items) ||
+          new Set(data.items.map(i => i.id)).size !== data.items.length ||
+          data.items.some(i => !Object.hasOwn(audience,i.minRole) || !Object.hasOwn(audience,i.role) ||
+            (i.minRole === "admin" && i.role !== "admin") || typeof i.enabled !== "boolean"))
+        throw Error();
+      items = data.items;
+      revision = data.revision;
+      endpoint.replaceChildren();
+      if (!items.length) {
+        form.hidden = true;
+        status.textContent = "目前沒有已核准的工具。";
+        return;
+      }
+      for (const address of new Set(items.map(i => i.endpoint)))
+        endpoint.add(new Option(address || "個人 OAuth（使用固定服務）",address));
+      const preferred = items.find(i => i.id === id);
+      if (preferred) endpoint.value = preferred.endpoint;
+      selectEndpoint(preferred);
+      form.hidden = false;
+    }
+    async function request(action) {
+      if (expired || reload.disabled || !panel.open) return;
+      const item = selected(), body = {};
+      if (action) {
+        if (!item || form.disabled) return;
+        Object.assign(body,{revision,id:item.id,action});
+        if (action === "enable") {
+          if (enable.disabled) return;
+          body.role = role.value;
+        }
+        if (action !== "test") {
+          const change = action === "disable" ? "停用" : enable.textContent + "，開放對象為" + audience[body.role];
+          if (!window.confirm("「" + item.label + "」" + item.tool + "\n" +
+              (item.endpoint || "個人 OAuth") + " · " + item.auth + "\n確認" + change + "？")) return;
+        }
+      }
+      const id = ++generation;
+      tested = undefined;
+      form.disabled = reload.disabled = true;
+      status.textContent = "處理中…";
+      try {
+        const data = await post("/hhc/mcp/admin",body);
+        if (id !== generation || !panel.open) return;
+        if (action === "test") {
+          if (data.tool !== item.tool || data.source !== (item.endpoint ? "remote" : "profile")) throw Error();
+          tested = item;
+          status.textContent = data.source === "remote" ? "已在遠端清單找到核准的唯讀工具，未執行查詢。" :
+            "OAuth 設定檔檢查通過。尚未驗證個人授權或連線。";
+        } else {
+          catalog(data,item?.id);
+          if (action) {
+            const saved = selected();
+            if (saved?.id !== item.id || saved.enabled !== (action === "enable") ||
+                (saved.enabled && saved.role !== body.role)) throw Error();
+            status.textContent = action === "disable" ? "已停用工具。" : "已更新工具權限。";
+          }
+        }
+      } catch (error) {
+        if (id !== generation || !panel.open) return;
+        if (action === "test" && error.status !== 409)
+          status.textContent = "測試未通過，請核對設定或重新載入。";
+        else {
+          reset();
+          status.textContent = error.status === 409 ? "請重新載入，核對目錄與共用 Skill 是否仍可用。" : "無法確認結果，請重新載入。";
+        }
+      } finally {
+        if (id === generation) {
+          reload.disabled = false;
+          form.disabled = form.hidden;
+          updateActions();
+        }
+      }
+    }
+    endpoint.onchange = () => selectEndpoint();
+    auth.onchange = () => selectAuth();
+    tool.onchange = selectTool;
+    role.onchange = updateActions;
+    el("mcpTest").onclick = () => request("test");
+    enable.onclick = () => request("enable");
+    disable.onclick = () => request("disable");
+    reload.onclick = () => request();
+    el("mcpAdmin").hidden = false;
+    el("mcpAdmin").onclick = () => { reset(); panel.showModal(); request(); };
+    el("mcpAdminClose").onclick = () => panel.close();
+    panel.onclose = () => { if (!panel.open) reset(); };
+    session.signal.addEventListener("abort", reset);
+    window.addEventListener("pagehide", reset);
+  } else {
+    el("mcpAdmin").remove();
+    el("mcpAdminPanel").remove();
   }
   const lib = el("libraryPanel"), list = el("sharedList"), manager = admin === "true";
   // Template names are not native skill IDs. Only the publisher allocates an ID.

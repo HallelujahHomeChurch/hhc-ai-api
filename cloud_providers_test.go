@@ -69,7 +69,7 @@ func TestCloudOffline(t *testing.T) {
 		tok.Expiry = time.Now().Add(-time.Minute)
 		key := s.owner("alice", b, p)
 		gen, err := s.reset(ctx, key, true)
-		if err != nil || !s.link(ctx, key, gen, tok) {
+		if err != nil || !s.link(ctx, key, gen, tok, 0) {
 			t.Fatal("link")
 		}
 		next, ok := s.use(ctx, key, gen, p, cfg, tr, active)

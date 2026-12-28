@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"os"
@@ -49,10 +50,13 @@ func TestDurableMCPGrant(t *testing.T) {
 		t.Fatal(e)
 	}
 	token := &oauth2.Token{AccessToken: "short-lived-fixture", RefreshToken: "refresh-fixture", TokenType: "Bearer", Expiry: time.Now().Add(-time.Minute)}
-	if !s.link(ctx, k, first, token) || s.link(ctx, k, first, token) {
+	if s.link(ctx, k, first, token, 1) {
+		t.Fatal("stale registry callback committed")
+	}
+	if !s.link(ctx, k, first, token, 0) || s.link(ctx, k, first, token, 0) {
 		t.Fatal("one callback")
 	}
-	if s.link(ctx, other, first, token) {
+	if s.link(ctx, other, first, token, 0) {
 		t.Fatal("unrelated owner")
 	}
 	var blob []byte
@@ -148,7 +152,42 @@ func TestDurableMCPGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.reset(ctx, k, false); err != nil || s.link(ctx, k, pending, token) {
+	if _, err = s.reset(ctx, k, false); err != nil || s.link(ctx, k, pending, token, 0) {
 		t.Fatal("late callback after disconnect")
+	}
+}
+
+func TestMCPDisableWhileCallbackBlocked(t *testing.T) {
+	s := fixtureStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	key := bytes.Repeat([]byte{4}, 32)
+	gen, err := s.reset(ctx, key, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	if _, err := lock.ExecContext(ctx, "SELECT FROM ai_mcp_connection WHERE owner_key=$1 FOR UPDATE", key); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan bool, 1)
+	go func() {
+		done <- s.link(ctx, key, gen, &oauth2.Token{AccessToken: "fixture", RefreshToken: "fixture", Expiry: time.Now().Add(time.Hour)}, 0)
+	}()
+	for s.db.Stats().InUse < 2 && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := s.db.ExecContext(ctx, "UPDATE ai_mcp_registry SET revision=revision+1"); err != nil {
+		t.Fatal(err)
+	}
+	if lock.Commit() != nil || <-done {
+		t.Fatal("stale consent")
+	}
+	if _, linked, err := s.status(ctx, key); err != nil || linked {
+		t.Fatal("grant stored after disable")
 	}
 }

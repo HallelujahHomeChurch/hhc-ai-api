@@ -8,6 +8,7 @@ import re
 
 import bootstrap as b
 from bootstrap import az, require
+import mcp_release as mcp
 import nas_files_release as files
 import nas_service_release as nas
 import webui_account as ui
@@ -136,7 +137,7 @@ def preview(apps, sub, stage, sha, target, bindings, proof, change=None):
         body = proof["body"]
     elif change:
         app = deepcopy(apps[kind])
-        body = {"properties": change.delta(app)}
+        body = change.patch(app)
         verify_app(app, sub, kind, change.after, True, bindings, change, after=True)
     else:
         app = deepcopy(apps[kind])
@@ -156,6 +157,8 @@ def preview(apps, sub, stage, sha, target, bindings, proof, change=None):
         verify_app(app, sub, kind, new, not forwarding, bindings)
         body = {"properties": {"template": t}}
     evidence = [sha, stage, target, proof, body]
+    if change and change.mcp:
+        evidence.append(change.mcp.ids)
     for app in (apps["inference"], apps["webui"]):
         p = app["properties"]
         evidence.extend([app["id"], p["latestReadyRevisionName"], app["identity"],
@@ -174,7 +177,9 @@ def main():
     target = b.images(Path("receipt/images").read_text().splitlines())["api"]
     raw = env.pop("WORKER_BINDING", "")
     require(bool(raw) == (stage in worker.STATES))
-    change = worker.Transition(stage, sub, target, raw) if raw else None
+    mcp_pins = env.pop("MCP_VERSION_PINS", "")
+    require(bool(mcp_pins) == (stage in mcp.STATES))
+    change = worker.Transition(stage, sub, target, raw, mcp_pins) if raw else None
     pins = json.loads(env["PINS"])
     b.parameters("migrate", pins, {}, {"api": target})
     base = files.binding(env.pop("NAS_BINDING"))
@@ -206,9 +211,14 @@ def main():
         role = az("identity", "show", "--name", "hhc-ai-api-nas-files", "--resource-group", b.GROUP)
         require(role["id"].lower() == files.identity(sub, "nas-files").lower()
                 and all(role[k] == base[k] for k in ("clientId", "principalId")))
+        if change and change.mcp:
+            change.mcp.verify_role(az("identity", "show", "--name", "hhc-ai-api-" + mcp.ROLE,
+                                      "--resource-group", b.GROUP))
         api, account = source_images(stage, target, change)
         active(apps["inference"], "inference", api, False, rollback and kind == "inference")
         active(apps["webui"], "webui", account, forwarding, rollback and kind == "webui")
+        if stage == mcp.CLEANUP:
+            mcp.only_current(read("webui", "/revisions"), apps["webui"]["properties"]["latestReadyRevisionName"])
         proof = None
         if kind == "migrate" or execution:
             job, runs = read("migrate"), read("migrate", "/executions")
@@ -226,7 +236,11 @@ def main():
         old, new = (target, baseline) if rollback else (baseline, target)
         if change:
             old, new = change.before, change.after
-            if stage in worker.IMAGE_ONLY:
+            if change.mcp:
+                print("MCP account only, dedicated identity lifecycle None, 5 pinned references,",
+                      "worker unchanged, inference pinned", change.api,
+                      change.mcp.source, "->", change.mcp.destination, flush=True)
+            elif stage in worker.IMAGE_ONLY:
                 print("account image only, binding unchanged, inference pinned", change.api, flush=True)
             elif change.source == change.destination:
                 print("account image and temporary chat enforcement only, binding unchanged, inference pinned", change.api, flush=True)
@@ -262,7 +276,16 @@ def main():
     delta = body["properties"]
     expected_config = {**old_props["configuration"], **delta.get("configuration", {})}
     expected_template = delta.get("template", old_props["template"])
-    cleanup = stage == worker.CLEANUP
+    cleanup = stage in (worker.CLEANUP, mcp.CLEANUP)
+    expected_identity = previous["identity"]
+    if change and change.mcp:
+        expected_identity = change.mcp.expected_identity(expected_identity)
+
+    def normalized_config(config):
+        result = files.normalized_config(config)
+        if change and change.mcp:
+            result["identitySettings"].sort(key=lambda setting: setting["identity"])
+        return result
 
     def ready():
         current = read(kind)
@@ -271,11 +294,12 @@ def main():
                 or p["latestRevisionName"] != p["latestReadyRevisionName"]
                 or p["provisioningState"] != "Succeeded" or p["runningStatus"] != "Running"):
             return False
-        require(files.normalized_identity(current["identity"]) == files.normalized_identity(previous["identity"]))
-        actual_config = files.normalized_config(p["configuration"])
-        if cleanup and actual_config == files.normalized_config(old_props["configuration"]):
+        actual_config = normalized_config(p["configuration"])
+        if cleanup and actual_config == normalized_config(old_props["configuration"]):
+            require(files.normalized_identity(current["identity"]) == files.normalized_identity(previous["identity"]))
             return False
-        require(actual_config == files.normalized_config(expected_config))
+        require(files.normalized_identity(current["identity"]) == files.normalized_identity(expected_identity))
+        require(actual_config == normalized_config(expected_config))
         require(files.normalize(p["template"]) == files.normalize(expected_template))
         active(current, kind, new, bool(change) or not rollback, after=True)
         if change:

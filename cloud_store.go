@@ -18,12 +18,13 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// The sidecar has a dedicated single-table login and a separate envelope
+// The sidecar has a dedicated MCP login and a separate envelope
 // key. Keep the database independent from chat history and model requests.
 type linkStore struct {
-	db    *sql.DB
-	box   cipher.AEAD
-	index []byte
+	db      *sql.DB
+	box     cipher.AEAD
+	index   []byte
+	writers chan struct{}
 }
 
 func newLinks(db *sql.DB, key []byte) (*linkStore, error) {
@@ -43,7 +44,7 @@ func newLinks(db *sql.DB, key []byte) (*linkStore, error) {
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	return &linkStore{db, box, derive("index")}, nil
+	return &linkStore{db, box, derive("index"), make(chan struct{}, 2)}, nil
 }
 
 func openLinks() (*linkStore, error) {
@@ -65,7 +66,10 @@ func openLinks() (*linkStore, error) {
 	var ok bool
 	err = db.QueryRowContext(ctx, `SELECT current_user='hhc_mcp_links' AND current_database()='hhc_ai'
  AND has_table_privilege('ai_mcp_connection','SELECT') AND has_table_privilege('ai_mcp_connection','INSERT')
- AND has_table_privilege('ai_mcp_connection','UPDATE') AND NOT has_table_privilege('ai_mcp_connection','DELETE,TRUNCATE')`).Scan(&ok)
+ AND has_table_privilege('ai_mcp_connection','UPDATE') AND NOT has_table_privilege('ai_mcp_connection','DELETE,TRUNCATE')
+ AND has_table_privilege('ai_mcp_registry','SELECT') AND has_table_privilege('ai_mcp_registry','UPDATE')
+ AND NOT has_table_privilege('ai_mcp_registry','INSERT,DELETE,TRUNCATE')
+ AND EXISTS (SELECT FROM ai_mcp_registry WHERE singleton)`).Scan(&ok)
 	if err != nil || !ok {
 		db.Close()
 		return nil, ErrUnavailable
@@ -91,9 +95,25 @@ func (s *linkStore) status(ctx context.Context, key []byte) (string, bool, error
 	return gen, linked, err
 }
 
+// Keep one connection free for live authorization reads. All three
+// operations that can wait on a grant row must share the same limit.
+func (s *linkStore) acquire(ctx context.Context) bool {
+	select {
+	case s.writers <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+func (s *linkStore) release() { <-s.writers }
+
 // Starting authorization or disconnecting advances the generation. Even a
 // pending callback from another device can no longer restore an old link.
 func (s *linkStore) reset(ctx context.Context, key []byte, connect bool) (string, error) {
+	if !s.acquire(ctx) {
+		return "", ErrUnavailable
+	}
+	defer s.release()
 	gen := opaque()
 	q := `INSERT INTO ai_mcp_connection(owner_key,generation) VALUES ($1,$2)
  ON CONFLICT(owner_key) DO UPDATE SET generation=$2,sealed=NULL`
@@ -122,17 +142,32 @@ func (s *linkStore) seal(key []byte, gen string, t *oauth2.Token) ([]byte, error
 	return s.box.Seal(nil, nil, raw, append([]byte(gen), key...)), nil
 }
 
-func (s *linkStore) link(ctx context.Context, key []byte, gen string, t *oauth2.Token) bool {
+func (s *linkStore) link(ctx context.Context, key []byte, gen string, t *oauth2.Token, revision int64) bool {
 	sealed, e := s.seal(key, gen, t)
 	if e != nil {
 		return false
 	}
-	r, err := s.db.ExecContext(ctx, `UPDATE ai_mcp_connection SET sealed=$3 WHERE owner_key=$1 AND generation=$2 AND sealed IS NULL`, key, gen, sealed)
+	if !s.acquire(ctx) {
+		return false
+	}
+	defer s.release()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	r, err := tx.ExecContext(ctx, `UPDATE ai_mcp_connection SET sealed=$3 WHERE owner_key=$1 AND generation=$2 AND sealed IS NULL`, key, gen, sealed)
 	if err != nil {
 		return false
 	}
 	n, e := r.RowsAffected()
-	return e == nil && n == 1
+	if e != nil || n != 1 {
+		return false
+	}
+	// Check after waiting for the owner lock. A concurrent policy change
+	// must either precede this callback (rollback) or follow its commit.
+	var live int64
+	return tx.QueryRowContext(ctx, "SELECT revision FROM ai_mcp_registry WHERE singleton FOR SHARE").Scan(&live) == nil && live == revision && tx.Commit() == nil
 }
 
 // Take a row lock only for this owner. Persist a replacement refresh token
@@ -143,6 +178,10 @@ func (s *linkStore) use(ctx context.Context, key []byte, gen string, p cloudProv
 	}
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Second)
 	defer cancel()
+	if !s.acquire(ctx) {
+		return nil, false
+	}
+	defer s.release()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, false

@@ -9,7 +9,10 @@ import (
 	"golang.org/x/oauth2"
 )
 
-type personalOAuth struct{ Provider, ClientID, ClientSecret, Tenant string }
+type personalOAuth struct {
+	Provider, ClientID, Tenant string
+	ClientSecret               string `json:"-"`
+}
 
 var (
 	googleClient = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,192}\.apps\.googleusercontent\.com$`)
