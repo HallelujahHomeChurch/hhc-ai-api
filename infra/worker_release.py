@@ -22,6 +22,7 @@ BOUND_IMAGE = "2f382886161db4f3a3f90e3e70030b71f3bd13e4948c425accc28e4e2c146cb3"
 PERSONAL_BASE = "556c009507d5772140b1af51980743ab5a94cc2d76636eb6202caa500e408813"
 NATIVE_ACCOUNT_BASE = "78ee4dab997236594eadd00a8ea22596dc1ed3a345899469c942fefd80f78a7d"
 INTEGRATED_ACCOUNT_BASE = "98e459ceff0240ac82b5dd41a262b06d7827e63b74ea0d3c50b105c93c06cef8"
+MEMORY_ACCOUNT_BASE = "9215876e67c6b8796064f4093265c17d1b666ab5bac9c33b1a70a8b0c7a10406"
 MODE = "DEFAULT_MODEL_PARAMS"
 INTERFACE = "DEFAULT_INTERFACE_SETTINGS"
 MEMORY_OFF, MEMORY_ON = '{"memory":false}', '{"memory":true}'
@@ -147,12 +148,11 @@ class Transition:
                 if stage in mcp.NATIVE_UI:
                     require(native_base not in (PERSONAL_BASE, NATIVE_ACCOUNT_BASE))
                     self.api = native_base
-                if stage in mcp.MEMORY_DEFAULT:
-                    require(target not in (INTEGRATED_ACCOUNT_BASE, PERSONAL_BASE, NATIVE_ACCOUNT_BASE)
-                            and native_base != INTEGRATED_ACCOUNT_BASE)
-                    self.account_base = INTEGRATED_ACCOUNT_BASE
-                    self.before, self.after = ((target, INTEGRATED_ACCOUNT_BASE) if stage.endswith("-rollback")
-                                               else (INTEGRATED_ACCOUNT_BASE, target))
+                if stage in (*mcp.MEMORY_DEFAULT, *mcp.BRANDING):
+                    base = INTEGRATED_ACCOUNT_BASE if stage in mcp.MEMORY_DEFAULT else MEMORY_ACCOUNT_BASE
+                    require(target not in (base, PERSONAL_BASE, NATIVE_ACCOUNT_BASE) and native_base != base)
+                    self.account_base = base
+                    self.before, self.after = ((target, base) if stage.endswith("-rollback") else (base, target))
                 if stage in mcp.CONFIG_STAGES:
                     self.before = self.after = target
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
@@ -187,6 +187,8 @@ class Transition:
                 native_env(chat, after != self.stage.endswith("-rollback"), False)
             if self.stage in mcp.MEMORY_DEFAULT:
                 native_env(chat, True, False, memory_default=after != self.stage.endswith("-rollback"))
+            if self.stage in mcp.BRANDING:
+                native_env(chat, True, False, memory_default=True)
             if self.stage in mcp.CONFIG_STAGES:
                 # Config-only changes must preserve the exact active interface default.
                 memory = files.index(chat["env"]).get(INTERFACE, {}).get("value")

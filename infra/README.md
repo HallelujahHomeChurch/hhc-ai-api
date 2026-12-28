@@ -197,6 +197,10 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 驗收新修訂健康、本人的記憶開關與已保存偏好、臨時對話及人員隔離。如需回復，使用同一份發布收據預覽 `dispatch-native-memory-default-rollback`，還原 #43 account 映像及 `{"memory":false}`。兩個階段保留記憶與聊天資料及其他設定。
 
+### 瀏覽器標題與網站圖示
+
+#44 已驗收後，先確認目前使用人數符合所用 Open WebUI 授權條款。沿用 `AI_NATIVE_BASE`（#42 推論版）、`AI_MCP_VERSION_PINS` 及新 main 發布收據，先預覽 `dispatch-native-branding`。來源 account 固定為 #44 的 `9215876e…7a10406`，Native mode 及預設記憶必須仍為 `{"memory":true}`。核准該次摘要後只替換 account 映像，提供瀏覽器標題「助理｜哈利路亞家教會」及官網 favicon。驗收入口、透過 SPA 切換對話後的瀏覽器標題與圖示、既有聊天和工具。若需回復，以同一收據預覽 `dispatch-native-branding-rollback`，還原 #44 account 映像。兩個階段皆保留全部 chat 容器設定、現有身分、秘密參照及 API 映像。
+
 ### 共用 MCP 設定更新及 Canva
 
 原生工具整合版正式驗收後，可沿用目前 account 映像的成功發布收據更新共用 MCP 設定，毋須變更程式或重新發布映像。`AI_NATIVE_BASE` 保持前置推論服務版本。設定更新支援 #43 的記憶預設關閉與新版預設開啟，沿用當前值。先確認已存在核准的新版 catalog 密鑰版本；若加入 Canva，另需於 `alive-vault` 保管 `hhc-webui-mcp-canva-client-secret` 並給既有 MCP 專用身分單項讀權。準備這些憑證和授權需另依正式流程處理。
