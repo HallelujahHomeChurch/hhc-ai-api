@@ -27,7 +27,7 @@ func TestSiteBranding(t *testing.T) {
 		switch w.Header().Get("Content-Type") {
 		case "image/x-icon":
 			sum := sha256.Sum256(w.Body.Bytes())
-			if hex.EncodeToString(sum[:]) != "6c5ed2f56a8e612ce5de8293720408b477b78d36446eec6642a29c6f3513ba93" {
+			if hex.EncodeToString(sum[:]) != "924bceda6df081b012e0a7497cf66ceb4d3593ce8fe3043ee2b9f0c2908d09a0" {
 				t.Fatal("favicon differs from the church website")
 			}
 		case "image/png":

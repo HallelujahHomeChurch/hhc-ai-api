@@ -12,7 +12,7 @@
 
 聊天室只在目前分頁已驗證的個人工作階段回應顯示 HHC Account 暱稱與已驗證信箱。無暱稱時使用已驗證信箱，兩者皆無時顯示「HHC 同工」。內部身分、檔案及權限仍綁定固定帳號 ID。正式信箱不寫入 Open WebUI 帳號資料表，不自動帶入提示詞。
 
-瀏覽器網站名稱為「助理｜哈利路亞家教會」，favicon 沿用 `hhc-web/public/assets/brand/favicon.ico`，包含其原始圖示及對應的瀏覽器格式。
+瀏覽器網站名稱為「助理｜哈利路亞家教會」，favicon 沿用 `api-gateway/www/favicon.ico`，包含其原始圖示及對應的瀏覽器格式。
 
 ## 個人記憶
 

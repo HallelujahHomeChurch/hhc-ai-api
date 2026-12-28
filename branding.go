@@ -11,7 +11,7 @@ import (
 )
 
 const siteTitle = "助理｜哈利路亞家教會"
-const iconVersion = "6c5ed2f5"
+const iconVersion = "924bceda"
 
 //go:embed brand-icon.ico
 var brandICO []byte
