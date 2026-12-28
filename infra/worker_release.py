@@ -4,6 +4,7 @@ import json
 import re
 
 from bootstrap import require
+import mcp_release as mcp
 import nas_files_release as files
 import webui_account as ui
 
@@ -20,12 +21,12 @@ TEMPORARY = "USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED"
 BOUND_IMAGE = "2f382886161db4f3a3f90e3e70030b71f3bd13e4948c425accc28e4e2c146cb3"
 STATES = {DEPLOY: ("off", "bound"), ROLLBACK: ("bound", "detached"), CLEANUP: ("detached", "off"),
           REFRESH: ("bound", "bound"), REVERT: ("bound", "bound"),
-          **{stage: ("bound", "bound") for stage in IMAGE_ONLY}}
+          **{stage: ("bound", "bound") for stage in (*IMAGE_ONLY, *mcp.STATES)}}
 ENV = {"name": "HHC_WORKER_TOKEN", "secretRef": "worker-token"}
 
 
 class Transition:
-    def __init__(self, stage, sub, target, raw):
+    def __init__(self, stage, sub, target, raw, mcp_pins=""):
         def unique(pairs):
             require(len(dict(pairs)) == len(pairs))
             return dict(pairs)
@@ -40,7 +41,13 @@ class Transition:
         self.usage = cfg["usageDigest"]
         self.before = target if self.source == "bound" else self.usage
         self.after = target if self.destination == "bound" else self.usage
-        if stage in (REFRESH, REVERT, *IMAGE_ONLY):
+        require(bool(mcp_pins) == (stage in mcp.STATES))
+        self.mcp = mcp.Binding(stage, sub, target, mcp_pins) if mcp_pins else None
+        if self.mcp:
+            require(target not in (BOUND_IMAGE, HISTORY_IMAGE, SESSION_IMAGE, VIEW_IMAGE))
+            self.api = BOUND_IMAGE
+            self.before, self.after = self.mcp.before, self.mcp.after
+        elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
             base = BOUND_IMAGE
             if stage in (SESSION, UNDO_SESSION):
                 base = HISTORY_IMAGE
@@ -62,10 +69,12 @@ class Transition:
         state = self.destination if after else self.source
         projected = deepcopy(app)
         p = projected["properties"]
-        if self.stage in (REFRESH, REVERT, *IMAGE_ONLY):
+        if self.mcp:
+            self.mcp.project(projected, after)
+        if self.mcp or self.stage in (REFRESH, REVERT, *IMAGE_ONLY):
             chat = files.index(p["template"]["containers"])["chat"]
             env = files.index(chat["env"])
-            enabled = self.stage in IMAGE_ONLY or after == (self.stage == REFRESH)
+            enabled = self.mcp is not None or self.stage in IMAGE_ONLY or after == (self.stage == REFRESH)
             for key in ("USER_PERMISSIONS_CHAT_SHARE", "ENABLE_ADMIN_CHAT_ACCESS",
                         "ENABLE_MEMORIES", "ENABLE_TOOLS", "ENABLE_TOOL_SERVERS", "ENABLE_PERSISTENT_CONFIG"):
                 require(env.get(key) == dict(name=key, value="false"))
@@ -85,6 +94,11 @@ class Transition:
             require(ENV["name"] not in files.index(c.get("env") or []))
         require(ENV["secretRef"] not in json.dumps(p["template"]))
         return projected
+
+    def patch(self, app):
+        if self.mcp:
+            return self.mcp.patch(app)
+        return {"properties": self.delta(app)}
 
     def delta(self, app):
         p = app["properties"]

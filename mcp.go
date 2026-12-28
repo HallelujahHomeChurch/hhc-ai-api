@@ -20,13 +20,17 @@ import (
 
 // The deployment owns the destination, scoped read credential, tool name,
 // role and complete allowed argument sets. Neither text nor a Skill grants access.
-const mcpFile = "/run/secrets/hhc-mcp/catalog.json"
+const mcpDir = "/run/secrets/hhc-mcp/"
+const mcpFile = mcpDir + "catalog.json"
 
 type mcpBinding struct {
+	OAuth                                         *personalOAuth
+	Auth, Revision                                string
 	ID, Label, Role, Skill, Endpoint, Token, Tool string
 	Choices                                       []map[string]string
 }
 type mcpRegistry struct {
+	links     *linkStore
 	read      func(string) ([]byte, error)
 	transport http.RoundTripper
 	approvals agentProposals
@@ -44,17 +48,23 @@ func loadMCP() (*mcpRegistry, error) {
 	tr.Proxy = nil
 	tr.DisableKeepAlives = true
 	reg := &mcpRegistry{read: os.ReadFile, transport: tr}
-	if reg.catalog() == nil {
+	entries := reg.catalog()
+	if entries == nil {
 		return nil, ErrUnavailable
 	}
+	store, err := openLinks()
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	reg.links = store
 	return reg, nil
 }
 func (reg *mcpRegistry) catalog() []mcpBinding {
 	raw, err := reg.read(mcpFile)
+	defer clear(raw)
 	if err != nil || len(raw) > 65536 || !utf8.Valid(raw) || !json.Valid(raw) || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) {
 		return nil
 	}
-	defer clear(raw)
 	var entries []mcpBinding
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -63,9 +73,23 @@ func (reg *mcpRegistry) catalog() []mcpBinding {
 	}
 	seen := map[string]bool{}
 	for _, b := range entries {
-		if seen[b.ID] || !skillSlug.MatchString(b.ID) || !mcpAlias.MatchString(b.Label) || !sharedID.MatchString(b.Skill) ||
-			!mcpURL.MatchString(b.Endpoint) || !validToken.MatchString(b.Token) || !mcpName.MatchString(b.Tool) ||
-			(b.Role != "admin" && b.Role != "user") || len(b.Choices) == 0 || len(b.Choices) > 64 {
+		if b.Revision != "" || seen[b.ID] || !skillSlug.MatchString(b.ID) || !mcpAlias.MatchString(b.Label) || !sharedID.MatchString(b.Skill) ||
+			!mcpName.MatchString(b.Tool) ||
+			(b.Role != "admin" && b.Role != "user") {
+			return nil
+		}
+		if b.OAuth != nil {
+			file := map[string]string{"drive": "google-client-secret", "onedrive": "onedrive-client-secret", "canva": "canva-client-secret"}[b.OAuth.Provider]
+			if file == "" || b.Auth != "" {
+				return nil
+			}
+			secret, err := reg.read(mcpDir + file)
+			b.OAuth.ClientSecret = string(secret)
+			clear(secret)
+			if err != nil || !b.personalValid() {
+				return nil
+			}
+		} else if (b.Auth != "" && b.Auth != "bearer" && b.Auth != "api-key") || !mcpURL.MatchString(b.Endpoint) || !validToken.MatchString(b.Token) || len(b.Choices) == 0 || len(b.Choices) > 64 {
 			return nil
 		}
 		for _, args := range b.Choices {
@@ -94,7 +118,11 @@ func (t mcpHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, ErrUnavailable
 	}
 	req := r.Clone(r.Context())
-	req.Header.Set("Authorization", "Bearer "+t.binding.Token)
+	if t.binding.Auth == "api-key" {
+		req.Header.Set("X-API-Key", t.binding.Token)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+t.binding.Token)
+	}
 	req.Header.Set("X-HHC-MCP-Actor", t.actor)
 	req.Header.Set("X-HHC-MCP-Role", t.role)
 	req.Header.Set("X-HHC-MCP-Request", t.requestID)
@@ -105,37 +133,62 @@ func (t mcpHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 	res.Body = http.MaxBytesReader(nil, res.Body, 256<<10)
 	return res, nil
 }
-func (t mcpHTTP) query(ctx context.Context, index int, active func() bool) (string, bool) {
+func readMCP(ctx context.Context, transport *http.Client, endpoint, name string, args any, pages int, active func() bool) (*mcp.CallToolResult, bool) {
+	return callReadTool(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint, DisableStandaloneSSE: true, MaxRetries: -1, MaxEventSize: 256 << 10, HTTPClient: transport}, name, args, pages, active)
+}
+func callReadTool(ctx context.Context, transport mcp.Transport, name string, args any, pages int, active func() bool) (*mcp.CallToolResult, bool) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "hhc-chat", Version: "1"}, &mcp.ClientOptions{Logger: slog.New(slog.DiscardHandler)})
-	tr := &mcp.StreamableClientTransport{Endpoint: t.binding.Endpoint, DisableStandaloneSSE: true, MaxRetries: -1, MaxEventSize: 256 << 10,
-		HTTPClient: &http.Client{Transport: t, Timeout: 75 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	session, err := client.Connect(ctx, tr, nil)
+	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	defer session.Close()
-	list, err := session.ListTools(ctx, nil)
-	if err != nil || list.NextCursor != "" || len(list.Tools) > 128 {
-		return "", false
-	}
 	found := false
-	for _, tool := range list.Tools {
-		if tool == nil {
-			return "", false
+	var params mcp.ListToolsParams
+	for page := 0; page < pages; page++ {
+		list, err := session.ListTools(ctx, &params)
+		if err != nil || len(list.Tools) > 128 {
+			return nil, false
 		}
-		if tool.Name == t.binding.Tool {
+		for _, tool := range list.Tools {
+			if tool == nil {
+				return nil, false
+			}
+			if tool.Name != name {
+				continue
+			}
 			a := tool.Annotations
 			if found || a == nil || !a.ReadOnlyHint || a.DestructiveHint != nil && *a.DestructiveHint {
-				return "", false
+				return nil, false
 			}
 			found = true
 		}
+		params.Cursor = list.NextCursor
+		if params.Cursor == "" {
+			break
+		}
 	}
-	if !found || !active() {
-		return "", false
+	if !found || params.Cursor != "" || !active() {
+		return nil, false
 	}
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: t.binding.Tool, Arguments: t.binding.Choices[index]})
-	if err != nil || result.IsError || len(result.Content) != 1 {
+	// nil is reserved for registration checks. Catalog choices cannot be nil.
+	if args == nil {
+		return nil, true
+	}
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil || result == nil || result.IsError || !active() {
+		return nil, false
+	}
+	return result, true
+}
+
+func (t mcpHTTP) read(ctx context.Context, args any, active func() bool) (*mcp.CallToolResult, bool) {
+	client := &http.Client{Transport: t, Timeout: 75 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return readMCP(ctx, client, t.binding.Endpoint, t.binding.Tool, args, 1, active)
+}
+func (t mcpHTTP) query(ctx context.Context, index int, active func() bool) (string, bool) {
+	result, ok := t.read(ctx, t.binding.Choices[index], active)
+	if !ok || len(result.Content) != 1 {
 		return "", false
 	}
 	plain, ok := result.Content[0].(*mcp.TextContent)
@@ -165,29 +218,76 @@ func (g *accessGate) mcpPanel(w http.ResponseWriter, r *http.Request, v accessSe
 		w.WriteHeader(400)
 		return
 	}
-	entries := g.mcp.catalog()
-	if entries == nil {
+	if r.URL.Path == "/hhc/mcp/admin" {
+		g.manageMCP(w, r, v, d)
+		return
+	}
+	s := g.mcp.selection(r.Context())
+	if s == nil {
 		w.WriteHeader(503)
 		return
 	}
 	id := workerString(d, "id")
+	forget := len(d) == 2 && workerString(d, "connection") == "forget"
 	var b mcpBinding
 	menu := []map[string]string{}
-	for _, item := range entries {
-		if item.Role != v.role && v.role != "admin" {
+	for _, item := range s.profiles {
+		if len(d) != 0 && item.ID != id {
 			continue
 		}
-		menu = append(menu, map[string]string{"id": item.ID, "label": item.Label})
-		if item.ID == id {
+		role, enabled := s.roles[fingerprint(item)]
+		allowed := enabled && (role == v.role || v.role == "admin")
+		row := map[string]string{"id": item.ID, "label": item.Label}
+		if item.OAuth != nil {
+			if v.links == nil {
+				continue
+			}
+			row["provider"] = item.OAuth.Provider
+			// Disabling a tool must not trap the owner's existing personal grant.
+			if len(d) == 0 || forget {
+				key := g.mcp.links.owner(v.user, item, item.OAuth.provider())
+				_, linked, err := g.mcp.links.status(r.Context(), key)
+				if err != nil {
+					w.WriteHeader(503)
+					return
+				}
+				if !linked && !allowed {
+					continue
+				}
+				if forget {
+					if _, err = g.mcp.links.reset(r.Context(), key, false); err != nil {
+						w.WriteHeader(503)
+						return
+					}
+					v.links.mu.Lock()
+					delete(v.links.byID, item.ID)
+					v.links.mu.Unlock()
+					workerJSON(w, struct{}{})
+					return
+				}
+				if linked {
+					row["linked"] = "true"
+				}
+				if !allowed {
+					row["forgetOnly"] = "true"
+				}
+			}
+		}
+		if !allowed && row["forgetOnly"] == "" {
+			continue
+		}
+		menu = append(menu, row)
+		if item.ID == id && allowed {
 			b = item
+			b.Role, b.Revision = role, s.revision
 		}
 	}
 	if len(d) == 0 {
 		workerJSON(w, menu)
 		return
 	}
-	if b.ID == "" {
-		denyUI(w)
+	if b.ID == "" || forget {
+		w.WriteHeader(409)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 85*time.Second)
@@ -212,15 +312,14 @@ func (g *accessGate) mcpPanel(w http.ResponseWriter, r *http.Request, v accessSe
 		if user != v.user || role != v.role {
 			return false
 		}
-		for _, live := range g.mcp.catalog() {
-			if live.ID == id && agentHash(live) == agentHash(b) {
-				current, ok := g.mcpSkill(ctx, v, b)
-				return ok && current.Version == skill.Version && current.Text == skill.Text && g.session(r, false) == v && ctx.Err() == nil
-			}
-		}
-		return false
+		current, ok := g.mcpSkill(ctx, v, b)
+		return ok && current.Version == skill.Version && current.Text == skill.Text && g.mcp.current(ctx, b) && g.session(r, false) == v && ctx.Err() == nil
 	}
 	owner := agentHash("mcp", v.user, tabID(r), v.role)
+	if b.OAuth != nil {
+		g.personalPanel(ctx, w, v, b, d, owner, skill, active)
+		return
+	}
 	ticket := workerString(d, "ticket")
 	if ticket == "" {
 		question := strings.TrimSpace(workerString(d, "question"))

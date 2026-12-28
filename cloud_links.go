@@ -1,0 +1,185 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/oauth2"
+)
+
+type personalGrant struct {
+	generation      string
+	digest          [32]byte
+	state, verifier string
+	until           time.Time
+}
+
+// Only PKCE challenges live in the session. The encrypted authorization
+// belongs to the verified HHC account, not a browser or an administrator.
+type personalLinks struct {
+	mu   sync.Mutex
+	byID map[string]*personalGrant
+}
+
+func (g *accessGate) linkCallback(w http.ResponseWriter, r *http.Request, v accessSession) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["state"]) != 1 || len(q["code"]) != 1 || q.Get("state") == "" || q.Get("code") == "" || q.Has("error") || len(r.URL.RawQuery) > 8192 {
+		denyUI(w)
+		return
+	}
+	l := v.links
+	var binding mcpBinding
+	var grant *personalGrant
+	s := g.mcp.selection(r.Context())
+	if s == nil {
+		w.WriteHeader(503)
+		return
+	}
+	l.mu.Lock()
+	for _, b := range s.profiles {
+		role, enabled := s.roles[fingerprint(b)]
+		if !enabled {
+			continue
+		}
+		b.Role, b.Revision = role, s.revision
+		p := l.byID[b.ID]
+		if b.OAuth != nil && r.URL.Path == b.OAuth.provider().callback && (v.role == "admin" || v.role == b.Role) && p != nil && p.state == q.Get("state") && p.digest == agentHash(b) && time.Now().Before(p.until) {
+			binding, grant = b, p
+			p.state = ""
+			break
+		}
+	}
+	l.mu.Unlock()
+	if grant == nil {
+		denyUI(w)
+		return
+	}
+	active := func() bool {
+		if g.session(r, false) != v || !time.Now().Before(grant.until) {
+			return false
+		}
+		if !g.mcp.current(r.Context(), binding) {
+			return false
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.byID[binding.ID] == grant
+	}
+	provider := binding.OAuth.provider()
+	cfg := provider.config(binding.OAuth.ClientID, binding.OAuth.ClientSecret)
+	token, ok := provider.authorize(r.Context(), g.mcp.transport, cfg, q.Get("code"), grant.verifier, active)
+	user, role := g.profile(r.Context(), v.access)
+	if !ok || user != v.user || role != v.role || !active() {
+		denyUI(w)
+		return
+	}
+	store := g.mcp.links
+	if store == nil || !store.link(r.Context(), store.owner(v.user, binding, provider), grant.generation, token, s.version) {
+		denyUI(w)
+		return
+	}
+	l.mu.Lock()
+	if l.byID[binding.ID] == grant {
+		delete(l.byID, binding.ID)
+	}
+	l.mu.Unlock()
+	// Drop the authorization code from the address bar before rendering.
+	http.Redirect(w, r, "/hhc/connections/done", http.StatusSeeOther)
+}
+
+func (g *accessGate) personalPanel(ctx context.Context, w http.ResponseWriter, v accessSession, b mcpBinding, d map[string]json.RawMessage, owner [32]byte, skill policyRecord, active func() bool) {
+	store := g.mcp.links
+	if store == nil || !active() || v.links == nil {
+		w.WriteHeader(409)
+		return
+	}
+	provider := b.OAuth.provider()
+	key := store.owner(v.user, b, provider)
+	l := v.links
+	if op := workerString(d, "connection"); op != "" && len(d) == 2 {
+		switch op {
+		case "connect":
+			gen, err := store.reset(ctx, key, true)
+			if err != nil {
+				w.WriteHeader(409)
+				return
+			}
+			grant := &personalGrant{generation: gen, digest: agentHash(b), state: opaque(), verifier: oauth2.GenerateVerifier(), until: time.Now().Add(5 * time.Minute)}
+			cfg := provider.config(b.OAuth.ClientID, b.OAuth.ClientSecret)
+			address := provider.authURL(cfg, grant)
+			l.mu.Lock()
+			if l.byID == nil {
+				l.byID = make(map[string]*personalGrant)
+			}
+			l.byID[b.ID] = grant
+			l.mu.Unlock()
+			workerJSON(w, map[string]string{"authorize": address})
+		default:
+			w.WriteHeader(400)
+		}
+		return
+	}
+	gen, linked, err := store.status(ctx, key)
+	if err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	if !linked {
+		w.WriteHeader(409)
+		return
+	}
+	question := strings.TrimSpace(workerString(d, "question"))
+	args, ok := provider.arguments(question)
+	if !ok {
+		w.WriteHeader(422)
+		return
+	}
+	digest := agentHash(b, skill.Version, skill.Text, args, gen)
+	ticket := workerString(d, "ticket")
+	if len(d) == 2 && ticket == "" {
+		ticket = opaque()
+		if _, ok := g.mcp.approvals.exchange(owner, "", agentProposal{digest: digest, ticket: sha256.Sum256([]byte(ticket)), expires: time.Now().Add(2 * time.Minute)}); !ok {
+			w.WriteHeader(429)
+			return
+		}
+		workerJSON(w, map[string]any{"label": b.Label, "tool": b.Tool, "ticket": ticket, "args": args})
+		return
+	}
+	if len(d) != 3 || ticket == "" {
+		w.WriteHeader(400)
+		return
+	}
+	prior, ok := g.mcp.approvals.exchange(owner, ticket, agentProposal{})
+	valid := func() bool { return time.Now().Before(prior.expires) && active() }
+	current := func() bool {
+		live, linked, err := store.status(ctx, key)
+		return err == nil && linked && live == gen && valid()
+	}
+	if !ok || digest != prior.digest || !current() {
+		w.WriteHeader(409)
+		return
+	}
+	cfg := provider.config(b.OAuth.ClientID, b.OAuth.ClientSecret)
+	token, ok := store.use(ctx, key, gen, provider, cfg, g.mcp.transport, valid)
+	if !ok {
+		w.WriteHeader(409)
+		return
+	}
+	result, ok := provider.read(ctx, g.mcp.transport, token, args, current)
+	if !ok {
+		w.WriteHeader(502)
+		return
+	}
+	text, ok := provider.titles(result, token)
+	if !ok || !current() {
+		w.WriteHeader(409)
+		return
+	}
+	workerJSON(w, map[string]any{"result": text, "received": time.Now().UTC()})
+}

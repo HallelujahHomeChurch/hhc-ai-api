@@ -96,6 +96,10 @@ func attachWorkspace(res *http.Response) error {
 	return nil
 }
 func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessSession) {
+	if (r.URL.Path == "/hhc/connections/callback" || r.URL.Path == "/hhc/connections/onedrive/callback" || r.URL.Path == "/hhc/connections/canva/callback") && r.Method == "GET" && g.mcp != nil && v.links != nil {
+		g.linkCallback(w, r, v)
+		return
+	}
 	if r.URL.RawQuery != "" || r.URL.ForceQuery {
 		denyUI(w)
 		return
@@ -106,6 +110,9 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		switch {
 		case r.URL.Path == "/hhc/nas" && g.nas.admits(v):
 			serveNASPage(w, r, g.nas.ro)
+		case r.URL.Path == "/hhc/connections/done" && g.mcp != nil && v.links != nil:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			io.WriteString(w, `<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授權流程結束</title><p>請關閉此分頁，回到原本的對話檢查連結狀態。</p></html>`)
 		case r.URL.Path == "/hhc/session.js":
 			w.Write(sessionJS)
 		case r.URL.Path == "/hhc/workspace.js":
@@ -126,7 +133,7 @@ func (g *accessGate) workspace(w http.ResponseWriter, r *http.Request, v accessS
 		return
 	}
 	switch {
-	case r.URL.Path == "/hhc/mcp":
+	case r.URL.Path == "/hhc/mcp", r.URL.Path == "/hhc/mcp/admin" && v.role == "admin":
 		g.mcpPanel(w, r, v)
 	case r.URL.Path == "/hhc/memory" && g.desk != nil:
 		g.memoryPanel(w, r, v)

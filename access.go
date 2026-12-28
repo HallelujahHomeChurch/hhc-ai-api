@@ -30,6 +30,7 @@ const trustedRole = "X-Staff-Role"
 const uiOrigin = "https://ai.alive.org.tw"
 
 type accessSession struct {
+	links                                           *personalLinks
 	expiry                                          time.Time
 	state, verifier, access, user, role, localToken string
 }
@@ -75,6 +76,9 @@ func (g *accessGate) store(w http.ResponseWriter, s accessSession) bool {
 		return false
 	}
 	key := opaque()
+	if s.access != "" && g.mcp != nil {
+		s.links = &personalLinks{}
+	}
 	g.sessions[key] = s
 	// The live handle is a browser-session cookie. Only the server clock
 	// and a fresh Account authorization can keep the session alive.
@@ -195,7 +199,7 @@ func (g *accessGate) exchange(r *http.Request, v accessSession, q url.Values) (a
 	if localToken == "" {
 		return accessSession{}, false
 	}
-	return accessSession{access: grant.Access, localToken: localToken, user: user, role: role, expiry: start.Add(time.Duration(min(900, grant.TTL)) * time.Second)}, true
+	return accessSession{links: v.links, access: grant.Access, localToken: localToken, user: user, role: role, expiry: start.Add(time.Duration(min(900, grant.TTL)) * time.Second)}, true
 }
 func (g *accessGate) syncRole(ctx context.Context, user, role string) string {
 	req, _ := http.NewRequestWithContext(ctx, "POST", webuiLocal+"/api/v1/auths/signin", strings.NewReader(`{"email":"","password":""}`))

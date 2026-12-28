@@ -11,6 +11,21 @@ import usage_release as u
 
 SUB, SHA, TARGET, RUN = "fixture", "a"*40, "b"*64, "hhc-ai-api-migrate-test"
 PIN = "a"*32
+MCP_IDS = dict(clientId="33333333-3333-4333-8333-333333333333",
+               principalId="44444444-4444-4444-8444-444444444444")
+MCP_ROLE = u.files.identity(SUB, "webui-mcp")
+
+
+def apply_identity(app, body):
+    # Simulate ARM populating read-only clientId/principalId on assignment.
+    identity = deepcopy(app["identity"])
+    ids = identity["userAssignedIdentities"]
+    for key, entry in body["identity"]["userAssignedIdentities"].items():
+        if entry is None:
+            del ids[key]
+        elif key == MCP_ROLE:
+            ids[key] = MCP_IDS.copy()
+    app["identity"] = identity
 
 
 class Usage(unittest.TestCase):
@@ -223,6 +238,149 @@ class Usage(unittest.TestCase):
             with patch.dict(container, image=u.ui.image(container["name"], "f"*64)), self.assertRaises(ValueError):
                 self.worker_plan(u.worker.REFRESH, new="f"*64)
 
+    def test_mcp_only_current_revision_can_cleanup(self):
+        live = dict(name="current", properties=dict(active=True))
+        prior = dict(name="previous", properties=dict(active=False))
+        u.mcp.only_current(dict(value=[live, prior]), "current")
+        for bad in (dict(value=[live], nextLink="next"), dict(value=[]), dict(value=[prior]),
+                    dict(value=[live, dict(prior, properties={})]),
+                    dict(value=[live, dict(prior, properties=dict(active=True))])):
+            with self.assertRaises(ValueError):
+                u.mcp.only_current(bad, "current")
+
+    @patch.object(u.worker, "BOUND_IMAGE", "e"*64)
+    def test_mcp_pins_and_projection(self):
+        for stage in ("usage-inference", "usage-webui"):
+            _, body = self.preview(stage)
+            self.apps[u.STAGES[stage][0]]["properties"].update(body["properties"])
+        self.upgrade_worker_api()
+        _, body = self.worker_plan(u.worker.DEPLOY)
+        web = self.apps["webui"]["properties"]
+        web["configuration"].update(body["properties"]["configuration"])
+        web["template"] = body["properties"]["template"]
+        account, chat, _ = web["template"]["containers"]
+        flags = u.files.index(chat["env"])
+        flags[u.worker.TEMPORARY]["value"] = "false"
+        worker = json.dumps(dict(usageDigest=TARGET, version=PIN))
+        pins = {k: str(i)*32 for i, k in enumerate(u.mcp.NAMES, 1)}
+        pins.update(MCP_IDS)
+        raw = json.dumps(pins)
+        target = "6"*64
+
+        def plan(stage=u.mcp.DEPLOY, values=raw):
+            change = u.worker.Transition(stage, SUB, target, worker, values)
+            return u.preview(self.apps, SUB, stage, SHA, target, self.bindings, None, change)
+
+        with self.assertRaises(ValueError):
+            plan()  # old account
+        account["image"] = u.ui.image("account", u.mcp.BASE)
+        with patch.dict(account, command=["override"]), self.assertRaises(ValueError):
+            plan()
+        for invalid in ("", "{}", "[]", raw[:-1]+',"catalog":"'+PIN+'"}',
+                        json.dumps(dict(pins, canva=PIN)), json.dumps(dict(pins, catalog="latest")),
+                        json.dumps(dict(pins, principalId=None)),
+                        json.dumps(dict(pins, clientId=MCP_IDS["principalId"])),
+                        json.dumps(dict(pins, clientId=self.bindings[0]["clientId"])),
+                        json.dumps(dict(pins, catalog=None)), json.dumps(dict(pins, catalog="A"*32))):
+            with self.assertRaises(ValueError):
+                plan(values=invalid)
+        with self.assertRaises(ValueError):
+            plan(u.worker.SOUL)
+        for digest in (u.mcp.BASE, u.worker.BOUND_IMAGE, u.worker.VIEW_IMAGE):
+            with self.assertRaises(ValueError):
+                u.worker.Transition(u.mcp.DEPLOY, SUB, digest, worker, raw)
+        for key in ("ENABLE_TOOLS", "ENABLE_ADMIN_CHAT_ACCESS", "ENABLE_MEMORIES", u.worker.TEMPORARY):
+            with patch.dict(flags[key], value="true"), self.assertRaises(ValueError):
+                plan()
+        before = deepcopy(self.apps)
+        review, body = plan()
+        self.assertNotEqual(review, plan(values=json.dumps(dict(pins, catalog=PIN)))[0])
+        changed = dict(pins, clientId="55555555-5555-4555-8555-555555555555")
+        self.assertNotEqual(review, plan(values=json.dumps(changed))[0])
+        self.assertEqual(before, self.apps)
+        applied = body["properties"]
+        self.assertEqual(set(applied), {"configuration", "template"})
+        self.assertEqual(set(applied["configuration"]), {"secrets", "identitySettings"})
+        existing = {k: {} for k in before["webui"]["identity"]["userAssignedIdentities"]}
+        self.assertEqual(body["identity"], dict(type="UserAssigned", userAssignedIdentities={**existing, MCP_ROLE:{}}))
+        apply_identity(self.apps["webui"], body)
+        web["configuration"].update(applied["configuration"])
+        web["template"] = applied["template"]
+        refs = web["configuration"]["secrets"]
+        expected = deepcopy(before["webui"]["properties"])
+        expected["configuration"]["identitySettings"].append(dict(identity=MCP_ROLE, lifecycle="None"))
+        for key, name in u.mcp.NAMES.items():
+            expected["configuration"]["secrets"].append(dict(name=name,
+                identity=MCP_ROLE,
+                keyVaultUrl=u.files.VAULT+"hhc-webui-mcp-"+key+"/"+pins[key]))
+        expected["template"]["volumes"].append(dict(name="hhc-mcp", storageType="Secret",
+            secrets=[dict(secretRef="mcp-catalog", path="catalog.json"),
+                     dict(secretRef="mcp-google", path="google-client-secret"),
+                     dict(secretRef="mcp-onedrive", path="onedrive-client-secret")]))
+        a = expected["template"]["containers"][0]
+        a["image"] = u.ui.image("account", target)
+        a["volumeMounts"].append(dict(volumeName="hhc-mcp", mountPath="/run/secrets/hhc-mcp"))
+        a["env"].extend([dict(name="HHC_MCP_DATABASE_URL", secretRef="mcp-database-url"),
+                         dict(name="HHC_MCP_DATA_KEY", secretRef="mcp-data-key")])
+        self.assertEqual(web, expected)
+        for stage in (u.mcp.DEPLOY, u.mcp.CLEANUP):
+            with self.assertRaises(ValueError):
+                plan(stage)
+        with self.assertRaises(ValueError):
+            plan(u.mcp.ROLLBACK, json.dumps(dict(pins, catalog=PIN)))
+        settings = web["configuration"]["identitySettings"]
+        setting = settings[-1]
+        with patch.dict(web["configuration"], identitySettings=settings[:-1]), self.assertRaises(ValueError):
+            plan(u.mcp.ROLLBACK)
+        with patch.dict(web["configuration"], identitySettings=settings+[setting]), self.assertRaises(ValueError):
+            plan(u.mcp.ROLLBACK)
+        with patch.dict(settings[0], lifecycle="Main"), self.assertRaises(ValueError):
+            plan(u.mcp.ROLLBACK)
+        worker_ref = u.files.index(refs)["worker-token"]
+        with patch.dict(worker_ref, identity=MCP_ROLE), self.assertRaises(ValueError):
+            plan(u.mcp.ROLLBACK)
+        settings.reverse()
+        for wrong in (dict(lifecycle="All"), dict(lifecycle="Main"), dict(identity=u.files.identity(SUB, "nas-files"))):
+            with patch.dict(setting, wrong), self.assertRaises(ValueError):
+                plan(u.mcp.ROLLBACK)
+        mcp_role = self.apps["webui"]["identity"]["userAssignedIdentities"][MCP_ROLE]
+        for key in MCP_IDS:
+            with patch.dict(mcp_role, {key:self.bindings[0][key]}), self.assertRaises(ValueError):
+                plan(u.mcp.ROLLBACK)
+        for bad in (dict(identity=u.files.identity(SUB, "caller-webui")),
+                    dict(identity=u.files.identity(SUB, "nas-files")), dict(keyVaultUrl="foreign"), dict(value="inline")):
+            with patch.dict(refs[-1], bad), self.assertRaises(ValueError):
+                plan(u.mcp.ROLLBACK)
+        template = web["template"]
+        for container in template["containers"]:
+            for entry in (dict(name="ALIAS", secretRef="mcp-google"), dict(name="HHC_MCP_DATA_KEY", value="x")):
+                with patch.dict(container, env=container.get("env", [])+[entry]), self.assertRaises(ValueError):
+                    plan(u.mcp.ROLLBACK)
+        with patch.dict(template["containers"][1], volumeMounts=[u.mcp.MOUNT]), self.assertRaises(ValueError):
+            plan(u.mcp.ROLLBACK)
+        with patch.dict(template["scale"], secretRef="mcp-data-key"), self.assertRaises(ValueError):
+            plan(u.mcp.ROLLBACK)
+        mounted = template["volumes"][-1]["secrets"]
+        with patch.dict(mounted[1], path="other"), self.assertRaises(ValueError):
+            plan(u.mcp.ROLLBACK)
+        mounted.reverse()
+        _, rollback = plan(u.mcp.ROLLBACK)
+        self.assertEqual(set(rollback), {"properties"})
+        self.assertEqual(set(rollback["properties"]), {"template"})
+        web.update(rollback["properties"])
+        self.assertEqual(web["template"], before["webui"]["properties"]["template"])
+        with self.assertRaises(ValueError):
+            self.worker_plan(u.worker.UNDO_SOUL, new=u.mcp.BASE)
+        with patch.dict(setting, lifecycle="All"), self.assertRaises(ValueError):
+            plan(u.mcp.CLEANUP)
+        _, cleanup = plan(u.mcp.CLEANUP)
+        self.assertEqual(cleanup["identity"], dict(type="UserAssigned", userAssignedIdentities={**existing, MCP_ROLE:None}))
+        apply_identity(self.apps["webui"], cleanup)
+        self.assertEqual(set(cleanup["properties"]), {"configuration"})
+        web["configuration"].update(cleanup["properties"]["configuration"])
+        self.assertEqual(before, self.apps)
+
+    @patch.object(u.mcp, "BASE", "7"*64)
     @patch.object(u.worker, "BOUND_IMAGE", "e"*64)
     @patch.object(u.worker, "HISTORY_IMAGE", "f"*64)
     @patch.object(u.worker, "SESSION_IMAGE", "9"*64)
@@ -233,10 +391,13 @@ class Usage(unittest.TestCase):
                    NAS_BINDING=json.dumps(base), NAS_RO_BINDING=json.dumps({k:v for k,v in ro.items() if k!="guide"}),
                    NAS_GUIDE=ro["guide"], STAGE="usage-migrate", MIGRATION_EXECUTION="", REVIEWED="")
         posts = []
+        live_role = dict(id=MCP_ROLE, **MCP_IDS)
         def call(*args):
             if args[0]=="account":
                 return dict(id=SUB)
             if args[0]=="identity":
+                if "hhc-ai-api-webui-mcp" in args:
+                    return live_role
                 return dict(id=u.files.identity(SUB,"nas-files"), **base)
             url=args[args.index("--url")+1]
             if "post" in args:
@@ -249,6 +410,8 @@ class Usage(unittest.TestCase):
             if "/jobs/" in url:
                 return deepcopy(self.job)
             app=self.apps["webui" if "hhc-webui" in url else "inference"]
+            if "/revisions?" in url:
+                return dict(value=[dict(name=app["properties"]["latestReadyRevisionName"], properties=dict(active=True))])
             if "/revisions/" in url:
                 return dict(properties=dict(template=app["properties"]["template"],healthState="Healthy",active=True,trafficWeight=100))
             return deepcopy(app)
@@ -289,6 +452,8 @@ class Usage(unittest.TestCase):
             def update_web(url, body):
                 self.assertIn("hhc-webui", url)
                 delta = body["properties"]
+                if "identity" in body:
+                    apply_identity(self.apps["webui"], body)
                 web["configuration"].update(delta.get("configuration", {}))
                 if "template" in delta:
                     rev = "hhc-webui--next" + str(change.call_count)
@@ -322,6 +487,9 @@ class Usage(unittest.TestCase):
                 (u.worker.SESSION, "9", "9"),
                 (u.worker.VIEW, "8", "8"),
                 (u.worker.SOUL, "7", "7"),
+                (u.mcp.DEPLOY, "6", None),
+                (u.mcp.ROLLBACK, "6", None),
+                (u.mcp.CLEANUP, "6", None),
                 (u.worker.UNDO_SOUL, "7", "8"),
                 (u.worker.UNDO_VIEW, "8", "9"),
                 (u.worker.UNDO_SESSION, "9", "f"),
@@ -339,6 +507,13 @@ class Usage(unittest.TestCase):
                         u.files.index(chat["env"])[u.worker.TEMPORARY]["value"] = "true" if stage == u.worker.REVERT else "false"
                     config = deepcopy(web["configuration"])
                 env.update(REVIEWED="", STAGE=stage, MIGRATION_EXECUTION="", WORKER_BINDING=json.dumps(dict(usageDigest=TARGET, version=PIN)))
+                env["MCP_VERSION_PINS"] = json.dumps({**dict.fromkeys(u.mcp.NAMES, PIN), **MCP_IDS}) if stage in u.mcp.STATES else ""
+                if stage in u.mcp.STATES:
+                    with patch.dict(env, MCP_VERSION_PINS=""), self.assertRaises(ValueError):
+                        invoke()
+                    for field in ("id", "clientId", "principalId"):
+                        with patch.dict(live_role, {field:"wrong"}), self.assertRaises(ValueError):
+                            invoke()
                 if stage in (u.worker.VIEW, u.worker.UNDO_VIEW, u.worker.SOUL, u.worker.UNDO_SOUL):
                     current = u.files.index(web["template"]["containers"])
                     flags = u.files.index(current["chat"]["env"])
@@ -360,7 +535,7 @@ class Usage(unittest.TestCase):
                     with patch.dict(env, REVIEWED=""), self.assertRaises(ValueError):
                         invoke()
                 if stage != u.worker.CLEANUP:
-                    with patch.dict(env, STAGE="worker-inference-rollback", WORKER_BINDING="", REVIEWED=""), self.assertRaises(ValueError):
+                    with patch.dict(env, STAGE="worker-inference-rollback", WORKER_BINDING="", MCP_VERSION_PINS="", REVIEWED=""), self.assertRaises(ValueError):
                         invoke()
             env.update(REVIEWED="", STAGE="worker-inference-rollback", WORKER_BINDING="")
             env["REVIEWED"] = invoke()

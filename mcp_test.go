@@ -17,6 +17,18 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func activateFixture(t *testing.T, reg *mcpRegistry) {
+	t.Helper()
+	roles := map[string]string{}
+	for _, b := range reg.catalog() {
+		roles[fingerprint(b)] = b.Role
+	}
+	data, _ := json.Marshal(roles)
+	if _, err := reg.links.db.Exec("UPDATE ai_mcp_registry SET revision=revision+1, enabled=$1", data); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMCPRegistryAndQueries(t *testing.T) {
 	const user = "22222222-2222-4222-8222-222222222222"
 	const skill = "hhc-shared-test12345678901234567890"
@@ -40,6 +52,7 @@ func TestMCPRegistryAndQueries(t *testing.T) {
 	}
 	entries[0].Endpoint = urlName
 	var calls, connections atomic.Int32
+	var disableAfter atomic.Int32
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
 	for _, name := range []string{"first", "second", "unsafe"} {
 		server.AddTool(&mcp.Tool{Name: name, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: name != "unsafe"}, InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -71,6 +84,11 @@ func TestMCPRegistryAndQueries(t *testing.T) {
 	client := &http.Client{Transport: localIAM(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.String() {
 		case webuiLocal + skillsPath + "/id/" + skill:
+			if threshold := disableAfter.Load(); threshold > 0 && connections.Load() > threshold && disableAfter.CompareAndSwap(threshold, 0) {
+				if _, err := reg.links.db.Exec("UPDATE ai_mcp_registry SET revision=revision+1, enabled='{}'"); err != nil {
+					t.Error(err)
+				}
+			}
 			return reply(fmt.Sprintf(`{"id":%q,"name":"共用 · 合成","content":"fixture skill","is_active":true,"version_id":%q}`, skill, version))
 		case webuiLocal + "/api/v1/auths/":
 			return reply(`{"email":"` + user + `@staff.invalid","role":"user","id":"local"}`)
@@ -114,6 +132,12 @@ func TestMCPRegistryAndQueries(t *testing.T) {
 		}
 		return fmt.Sprintf(`{"id":%q,"ticket":%q,"choice":%q}`, id, p.Ticket, p.Choice)
 	}
+	reg.links = fixtureStore(t)
+	reg.links.db.SetMaxOpenConns(3)
+	if raw := post("a", "{}", 200); strings.TrimSpace(raw) != "[]" {
+		t.Fatal("default enabled")
+	}
+	activateFixture(t, reg)
 	req := preview("one")
 	post("b", req, 409)
 	post("a", strings.Replace(req, `"choice":"1"`, `"choice":"0"`, 1), 409)
@@ -162,10 +186,11 @@ func TestMCPRegistryAndQueries(t *testing.T) {
 		return base.RoundTrip(req)
 	})
 	entries = append(entries, next)
+	activateFixture(t, reg)
 	if strings.Contains(post("a", "{}", 200), "two") {
 		t.Fatal("exposed admin tool")
 	}
-	post("a", `{"id":"two","question":"test"}`, 403)
+	post("a", `{"id":"two","question":"test"}`, 409)
 	role = "admin"
 	v.role = role
 	g.sessions["a"] = v
@@ -173,8 +198,99 @@ func TestMCPRegistryAndQueries(t *testing.T) {
 		t.Fatal("configuration change")
 	}
 	entries[1].Tool = "unsafe"
+	post("a", `{"id":"two","question":"test"}`, 409)
+	activateFixture(t, reg)
 	post("a", preview("two"), 502)
 	if calls.Load() != 2 {
 		t.Fatal("unsafe operation")
+	}
+	admin := func(body string, want int) string {
+		r := httptest.NewRequest("POST", "/hhc/mcp/admin", strings.NewReader(body))
+		r.AddCookie(&http.Cookie{Name: sid, Value: "a"})
+		r.Header.Set("Origin", uiOrigin)
+		r.Header.Set("X-Document-Session", tabID(r))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		g.workspace(w, r, v)
+		raw := w.Body.String()
+		if (want == 0 && w.Code != 200 && w.Code != 409) || (want != 0 && w.Code != want) || strings.Contains(raw, token) || strings.Contains(raw, "target") {
+			t.Errorf("admin got %d want %d or data leaked", w.Code, want)
+		}
+		return raw
+	}
+	revision := func() string {
+		var data struct{ Revision string }
+		if json.Unmarshal([]byte(admin("{}", 200)), &data) != nil || data.Revision == "" {
+			t.Fatal("missing version")
+		}
+		return data.Revision
+	}
+	op := func(rev, fields string) string { return fmt.Sprintf(`{"revision":%q,%s}`, rev, fields) }
+	rev := revision()
+	admin(op(rev, `"id":"two","action":"enable","role":"user"`), 400)
+	admin(op(rev, `"id":"two","action":"test","url":"https://bad.invalid/mcp"`), 400)
+	admin(op(rev, `"id":"two","action":"test"`), 502)
+	reg.transport = base
+	if !strings.Contains(admin(op(rev, `"id":"one","action":"test"`), 200), "remote") {
+		t.Fatal("no discovery")
+	}
+	pending := preview("one")
+	disable := op(rev, `"id":"one","action":"disable"`)
+	var saved atomic.Int32
+	for range 4 {
+		group.Go(func() {
+			if strings.Contains(admin(disable, 0), "revision") {
+				saved.Add(1)
+			}
+		})
+	}
+	group.Wait()
+	if saved.Load() != 1 {
+		t.Fatal("stale admin write")
+	}
+	admin(disable, 409)
+	post("a", `{"id":"one","question":"test"}`, 409)
+	admin(op(revision(), `"id":"one","action":"enable","role":"user"`), 200)
+	post("a", pending, 409)
+	admin(op(revision(), `"id":"one","action":"enable","role":"admin"`), 200)
+	if calls.Load() != 2 {
+		t.Fatal("registration executed tool")
+	}
+	pending = preview("one")
+	disableAfter.Store(connections.Load())
+	post("a", pending, 502)
+	if disableAfter.Load() != 0 || calls.Load() != 2 {
+		t.Fatal("called tool despite revoke during skill validation")
+	}
+	admin(op(revision(), `"id":"one","action":"enable","role":"admin"`), 200)
+	stale := revision()
+	role = "user"
+	admin("{}", 403)
+	admin(op(stale, `"id":"one","action":"disable"`), 403)
+	v.role = role
+	g.sessions["a"] = v
+	admin("{}", 403)
+	post("a", `{"id":"one","question":"test"}`, 409)
+	if _, err := reg.links.db.Exec("DELETE FROM ai_mcp_registry"); err != nil {
+		t.Fatal(err)
+	}
+	post("a", "{}", 503)
+}
+
+func TestMCPKeyProfile(t *testing.T) {
+	b := mcpBinding{Endpoint: "https://example.invalid/mcp", Auth: "api-key", Token: strings.Repeat("x", 33)}
+	transport := mcpHTTP{binding: b, base: localIAM(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("X-API-Key") != b.Token || r.Header.Get("Authorization") != "" {
+			t.Fatal("authentication mixed")
+		}
+		return &http.Response{Body: http.NoBody}, nil
+	})}
+	req, _ := http.NewRequest("POST", b.Endpoint, nil)
+	if _, err := transport.RoundTrip(req); err != nil {
+		t.Fatal(err)
+	}
+	req.URL.Host = "other.invalid"
+	if _, err := transport.RoundTrip(req); err == nil {
+		t.Fatal("key sent to other server")
 	}
 }

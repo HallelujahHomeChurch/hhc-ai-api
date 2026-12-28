@@ -137,3 +137,26 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 ## 共用人格
 
 `worker-webui-soul` 只從 #38 的 cbc4bdff 更新 account 映像，需先確認版面修正已上線。沿用同一份發布收據預覽、核准與 `worker-webui-soul-rollback` 回復。回復時還原 cbc4bdff，保留已存的人格版本，舊版不載入。聊天、NAS、工具與推論設定不變。日後管理員可直接在「AI 全域設定」調整 SOUL.md。
+
+## Google Drive 與 OneDrive 首次掛載
+
+1. 先驗收 #39 的 account 映像 `c7c16c0a…ace1d523`、既有工作機與十二目錄 NAS。另行審查資料庫及密鑰。以遷移身分在 `hhc_ai` 執行 [mcp_links.sql](../mcp_links.sql)，核對 `ai_mcp_registry` 僅有一筆空白設定。專用 `hhc_mcp_links` 對 `ai_mcp_connection` 只需 SELECT、INSERT、UPDATE，對 `ai_mcp_registry` 只需 SELECT、UPDATE。WebUI 發布不會建表、授權或寫入 Key Vault。
+2. 按 [MCP 契約](../MCP.md) 核對已發布的共用 Skill、OAuth 用戶端和回呼。目錄只登錄本次核准的 Google Drive、OneDrive，OAuth 用戶端密鑰分檔，不填入目錄。本批未掛 Canva。資料庫連線使用 `postgresql` 及 `sslmode=verify-full`。資料金鑰為獨立的 32 位元組隨機值，採標準 Base64。已有連結時不可直接替換該金鑰。
+3. 另行建立專用使用者指派受控身分 `hhc-ai-api-webui-mcp`。只給此身分下列五筆逐項的 Key Vault Secrets User 讀權，既有 `caller-webui` 與 NAS 身分不增加權限。部署身分需要讀取與指派此專用身分的權限。App 的 `identitySettings` 將 MCP 身分限定為 `lifecycle=None`，供平台解析密鑰參照，容器不直接使用此身分取得權杖。
+4. 沿用 `AI_WORKER_BINDING`。在受保護的 `ai-bootstrap` 環境設定變數 `AI_MCP_VERSION_PINS`，JSON 物件只允許七個鍵。`clientId` 與 `principalId` 填入 MCP 專用身分對應的小寫 GUID，其餘五個鍵依下表第一欄填入 32 位小寫十六進位版本號。不可填入秘密值或網址。預覽與執行都會核對身分資源路徑和兩項識別碼。
+
+| 版本鍵 | alive-vault 密鑰 | account 使用位置 |
+|---|---|---|
+| catalog | hhc-webui-mcp-catalog | /run/secrets/hhc-mcp/catalog.json |
+| google-client-secret | hhc-webui-mcp-google-client-secret | /run/secrets/hhc-mcp/google-client-secret |
+| onedrive-client-secret | hhc-webui-mcp-onedrive-client-secret | /run/secrets/hhc-mcp/onedrive-client-secret |
+| database-url | hhc-webui-mcp-database-url | HHC_MCP_DATABASE_URL |
+| data-key | hhc-webui-mcp-data-key | HHC_MCP_DATA_KEY |
+
+在 Bootstrap private AI 使用同一份 main 發布收據。每步先留空 `reviewed`，核對預覽並取得核准，再填入該步摘要。收據、版本或來源狀態有變需重新預覽。
+
+- `worker-webui-mcp` 在 App 綁定 MCP 專用身分，新增五個固定版本的 Key Vault 參照。僅更新 account 映像、增加兩個環境變數及一個含三檔的 Secret 掛載，保留 NAS 與工作機的身分及原有參照、聊天、文件容器與推論設定。換版後可能需要重新登入。驗證新修訂健康承接全部流量，確認匿名拒絕、一般同工不能管理工具。先維持停用，再按核准範圍逐一驗收帳號隔離、續期、撤權與解除連結。
+- `worker-webui-mcp-rollback` 還原 #39 映像，移除兩個環境變數及該掛載，暫留 App 層五筆參照、MCP 專用身分及其生命週期限制。
+- `worker-webui-mcp-cleanup` 只在回復版健康且確認為唯一作用中修訂後移除五筆參照並解除 App 對 MCP 專用身分的綁定，同時移除該身分的生命週期設定。保留身分資源、資料表、連結資料及 Key Vault 密鑰。撤銷讀權及供應商授權另行處理。若候選版未接手或狀態不明，先核對現場，避免跳階或重送。
+
+離線驗收執行 `python3 -B infra/test_usage_release.py`。測試使用合成版本與模擬回應。

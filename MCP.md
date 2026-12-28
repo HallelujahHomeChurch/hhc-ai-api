@@ -2,9 +2,9 @@
 
 ## 分工
 
-使用者從聊天欄輸入 `/mcp 想查的項目` 或點「同工工具 → 唯讀工具」，選擇已登錄的查詢。確認預覽前，系統僅向共用模型送出這次問題、核准選項、全域規則和對應的共用 Skill。每次預覽會使用一次 Luna 額度。模型只能回傳一個選項序號。使用者看到實際工具、別名參數後按確認，伺服器才連線。回傳結果用純文字顯示收到時間，不回送模型、不寫聊天歷史，也不代表下次查詢的即時值。
+使用者從聊天欄輸入 `/mcp 想查的項目` 或點「同工工具 → 唯讀工具」，選擇已登錄的查詢。確認預覽前，系統僅向共用模型送出這次問題、核准選項、全域規則和對應的共用 Skill。遠端別名查詢的預覽會使用一次 Luna 額度。個人雲端工具直接預覽關鍵字，不使用模型。模型只能回傳一個選項序號。使用者看到實際工具、別名參數後按確認，伺服器才連線。回傳結果用純文字顯示收到時間，不回送模型、不寫聊天歷史，也不代表下次查詢的即時值。
 
-- AI API 處理模型選擇、供應商認證、額度、計費、用量及既有資料責任。沒有新增業務端點、專屬表或 MCP 認證。LINE 和 CMS 繼續用自己的服務身分。
+- AI API 處理模型選擇、供應商認證、額度、計費、用量及既有資料責任。推論身分不持有 MCP 認證，也不存取登入代理的兩張 MCP 表。LINE 和 CMS 繼續用自己的服務身分。
 - WebUI 保留私人聊天及 Skills。account 代理作為 MCP client，負責驗權、套用 Skill、預覽、確認和結果隔離。禁止從聊天傳入伺服器、廣域權杖、任意工具名或自由格式指令。Open WebUI 的原生管理介面、任意工具及直接連線維持停用。
 - 服務擁有者提供遠端 [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 和 [tools/list 及 tools/call](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)。認證、私有清冊、執行、重播防護和業務稽核由服務負責。
 
@@ -18,11 +18,25 @@
 | ID、Label | 不重複的工具代碼與可辨識的短名稱 |
 | Skill | 已發布的共用 Skill ID |
 | Role | user 允許已獲 AI 授權的同工和全域管理員，admin 只允許全域管理員 |
-| Endpoint、Token | 核准的 HTTPS 位址，路徑以 /mcp 結尾，使用專用唯讀 Bearer。不得使用既有 AI API、WebUI、NAS 或工作機憑證 |
+| Endpoint、Token、Auth | 核准的 HTTPS 位址，路徑以 /mcp 結尾。Auth 預設 bearer，也可使用 api-key（X-API-Key）。限專用唯讀憑證。不得使用既有 AI API、WebUI、NAS 或工作機憑證 |
 | Tool | 指定遠端工具名稱，須在第一頁清單內，要求 readOnlyHint 且拒絕 destructiveHint 為真。提示不能代替伺服器權限，須另驗證唯讀認證確實沒有寫權 |
 | Choices | 1 至 64 組完整參數物件，每組最多八個字串別名。無參數用 [{}]。不允許自由輸入網址、IP、檔案內容或指令 |
 
 3. 首次掛載需要受保護的部署預覽和權限驗收。以後已相容的工具更新登錄資料和 Skill 即可，無須修改 AI API 或為每個工具新增路由。程式每次重讀已掛載版本。雲端固定版本換版仍需受控發布，沒有自動輪替。新認證協定、寫入、二進位檔和非同步作業需擴充平台契約。此版沒有 OneDrive 寫權，也沒有安裝正式 MCP Server。
+
+4. 全域管理員在「同工工具 → MCP 管理」選取已核准的網址、認證設定檔及工具。測試探索只檢查共用 Skill 和遠端工具清單。個人 OAuth 只檢查設定檔，不會替同工授權。指定開放對象並確認後才生效。管理員可將 user 收緊為 admin，不能放寬原本只限 admin 的工具。
+5. 所有工具預設停用。啟用時再次檢查，停用不依賴遠端可用。切換時以資料庫版本拒絕舊頁覆蓋，每次變更會作廢所有待確認的查詢及尚未完成的 OAuth 回呼。已發出的請求無法收回，回傳時再次驗權。停用保留個人連結，原持有人在設定檔仍存在時可從「我的連結」解除。移除設定檔前應先處理既有連結。
+6. 管理介面只接受目錄的 ID 和角色，不能貼入任意網址、密鑰或指令。新增目的地、輸入選項或認證需換受保護的目錄版本。只有共用 Skill 的發布、既有項目的啟停及收緊或恢復角色可完全在網頁完成。私人 Skill 只能整理提示內容。
+
+## 既有教會工具的轉接順序
+
+目前三項保留原入口，尚未註冊為 MCP。先擴充客戶端支援各自的資料類型，再由 account 代理重用既有處理函式。沿用個人雲端工具的程序內 MCP 模式，不新增三個公開服務或把內部憑證交給模型。
+
+| 順序 | 既有功能與建議工具 | 首版邊界與驗收 |
+|---|---|---|
+| 1 | NAS 的 search、read、ask → nas_search、nas_preview | user 與 admin 僅查核准的 12 個根目錄。只接受目錄代碼、關鍵字及本人本次搜尋的短效選檔代碼。禁止傳入路徑或 URL。摘要沿用本人選檔與送出確認，不自動送文件給模型。驗證跨帳號、過期、換目錄及檔案已變更。 |
+| 2 | 教會後台的 tools、choices、preview、confirm → 先提供管理員查詢和預覽 | 限全域 admin，服務重驗本人身分。不得從模型直通 confirm。寫入須另做本人短效確認與版本衝突測試。沿用既有操作白名單，禁止通用 HTTP 代理。 |
+| 3 | Windows 的 split preview、confirm、list → 分檔預覽、送件、狀態 | 先完成非同步契約再接分檔。只限全域 admin，工作機原生向外領件，限定來源代碼，不接收命令或任意路徑。驗證重播、跨工作區、過期、斷線與結果未知。 |
 
 ## 身分與協定
 
@@ -48,4 +62,30 @@
 
 ## 離線驗收
 
-執行 `go test -race -run TestMCP .`。測試以本機 TLS 和官方 Go SDK 伺服器驗證不同端點、角色、版本、重送和無效選項。設定 MCP_TEST_PLAYWRIGHT 為本機 Playwright 套件絕對路徑後執行 `node mcp.browser.test.js`，只用瀏覽器合成回應。
+以 AI_TEST_DATABASE_URL 指向可拋棄的 PostgreSQL，執行 `go test -race -run TestMCP .`。測試以本機 TLS 和官方 Go SDK 伺服器驗證不同端點、角色、版本、重送和無效選項。設定 MCP_TEST_PLAYWRIGHT 為本機 Playwright 套件絕對路徑後執行 `node mcp.browser.test.js`，只用瀏覽器合成回應。
+
+## 個人 OAuth 唯讀查詢（隔離驗收）
+
+Google Drive 是第一個個人 OAuth 來源。沿用相同目錄、共用 Skill、角色與本人二次確認機制。身分憑證保留在登入代理，不將 HHC 身分標頭傳送給外部供應商。首批只顯示檔案名稱或設計標題，每次最多十筆。尚未掛載正式設定。
+
+- 建立多人使用的 Google Web OAuth 用戶端並啟用 Drive API。以 AI 入口加上 `/hhc/connections/callback` 作為唯一回呼。不要沿用 Account 的登入用戶端。
+- 目錄保留 ID、Label、Role、Skill。Tool 固定為 `search_files`，OAuth 物件包含 Provider（drive）及 ClientID。禁止內嵌 ClientSecret，必須從同目錄的 google-client-secret 或 onedrive-client-secret 單獨掛載。Canva 的 canva-client-secret 尚未納入首批掛載。OAuth 不得設定 Endpoint、Token、Auth 或 Choices。整份目錄由受保護的服務端掛載，禁止提交到 Git。未配置時保持關閉。
+- 同工在「我的連結」選擇該項目，點「連結 Google Drive」，前往 Google 授權，再回原分頁更新狀態。每次連結以五分鐘一次性 state 與 PKCE 綁定當前 AI 工作階段及工具設定。僅接受 `drive.metadata.readonly`。未取得 refresh token 則拒絕建立連結。
+- 個人授權綁定 HHC 帳號、供應商、租戶、OAuth 用戶端與 scope。登出終止 AI 工作階段，同一人重新登入且仍有權限時可沿用連結。管理員也不能代用。使用前自動續期，同一人並行請求在資料列上序列化。供應商回覆 invalid_grant 時清除連結，暫時故障保留原授權且不重送操作。「解除連結」即清除此帳號在所有裝置上的本地授權，未完成的回呼和舊確認同步失效。Google 端撤銷另由本人管理。
+- 正式啟用前須獨立預覽並核准資料庫、密鑰和掛載。由遷移身分在 hhc_ai 執行 mcp_links.sql，僅授予 hhc_mcp_links 對 ai_mcp_connection 的 SELECT、INSERT、UPDATE 及 ai_mcp_registry 的 SELECT、UPDATE。後者只記錄啟用項目的指紋、角色、版本、最後異動時間及操作者代碼。登入代理單獨掛入 HHC_MCP_DATABASE_URL（postgresql、sslmode=verify-full）和 HHC_MCP_DATA_KEY（Key Vault 的獨立隨機 32 bytes，標準 Base64）。授權資料以 AES-256-GCM 加密並綁定所有者及連結版本。部署不自動建表。更換資料金鑰前須另行規劃重加密和索引搬移，直接更換會使舊連結失效。停用時移除目錄與專用掛載。
+- [Google 遠端 MCP 公告範圍](https://drivemcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1self) 缺少 drive.metadata.readonly，故使用與 OneDrive 相同的程序內 MCP，只呼叫 [Drive files.list](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list)。指定 files(name)、排除垃圾桶、最多十筆，僅顯示檔名。不讓模型組查詢式，不將檔名或結果傳給模型。更換連結、切換工作階段、改參數、撤權或重送均不得沿用舊確認。
+- 隔離驗收須將 AI_TEST_DATABASE_URL 指向可拋棄的 PostgreSQL，再以 `go test -race -run 'TestCloudOffline|TestOneDriveMCP|TestCanvaMCP|TestDurableMCPGrant|TestDriveMetadataOnly|TestPersonalMCPIsolation|TestMCP' .` 和 `node mcp.browser.test.js` 執行。真實驗收需另核對 Google 專案與同意畫面、組織政策、實際工具清單與回傳格式，先限測試帳號與無敏感性的檔名。沒有登入代理專用的正式掛載、發布預覽與回復證據前不得開通。
+
+### OneDrive 與 Canva
+
+所有來源共用上述查詢入口、持久授權和一次性確認。每個服務各自註冊一個 Web OAuth 用戶端，分別使用 AI 入口下的固定回呼。跨供應商回呼一律拒絕。服務端限定工具、目的地和權限，不接受聊天或模型提供的網址、路徑、租戶或權杖。共用 Skill 和角色仍從既有目錄設定。
+
+| OAuth.Provider | Tool | 回呼 | 授權範圍 |
+|---|---|---|---|
+| drive | search_files | /hhc/connections/callback | drive.metadata.readonly 和離線存取 |
+| onedrive | onedrive_search_names | /hhc/connections/onedrive/callback | 單一教會租戶的 Files.Read 委派權限與 offline_access |
+| canva | search-designs | /hhc/connections/canva/callback | design:meta:read |
+
+- OneDrive 須額外設定 OAuth.Tenant，使用 Entra 租戶與用戶端的 GUID。其他供應商不填此欄。採用同一程序內的 MCP 工具與記憶體傳輸，每次只有當事人的短效憑證。工具只向 [Microsoft Graph 個人雲端硬碟搜尋](https://learn.microsoft.com/en-us/graph/api/driveitem-search) 送出 GET，指定只選 name。Graph 可能以檔案內容比對關鍵字。委派 Files.Read 本身可讀文件，應用僅取名稱。未開放下載、上傳、全租戶權限或 Work IQ 通用問答。
+- Canva 需建立 [Canva MCP 用戶端](https://www.canva.dev/docs/apps/mcp/access/)，使用其 [MCP OAuth 中繼資料](https://www.canva.com/.well-known/oauth-authorization-server)。只調用 [search-designs](https://www.canva.dev/docs/apps/mcp/tools/search-designs/)，不轉送連結、預覽、文字或續頁代碼。僅權杖端點接受用戶端驗證。
+- 上線前逐個核對實際回傳 scope、refresh token、撤銷及再次登入。遠端工具如沒有唯讀標記或要求更廣權限，就停止驗收。不得以共用帳號或舊服務憑證代替。未實測前保持未登錄。
