@@ -70,12 +70,12 @@ func TestPollAccountIsolation(t *testing.T) {
 	if g.polls.register(res, tabID(req("one", ""))) != nil {
 		t.Fatal("handshake")
 	}
-	for _, m := range []string{`40{"token":"current"}`, "3", `42["user-join",{"auth":{"token":"current"}}]`, `42["heartbeat",{}]`, `420["session:refresh","22222222-2222-4222-8222-222222222222"]`} {
+	for _, m := range []string{`40{"token":"current"}`, "3", `42["user-join",{"auth":{"token":"current"}}]`, `42["heartbeat",{}]`, `420["session:refresh","22222222-2222-4222-8222-222222222222"]`, `4307[{"action":"accept","content":{"approve":true}}]`, `4308[{"action":"decline"}]`} {
 		if !g.polling(req("one", m), v) || g.polling(req("two", m), v) {
 			t.Fatal(m)
 		}
 	}
-	for _, m := range []string{`40{"token":"stale"}`, `42["user-join",{"auth":{"token":"stale"}}]`, `42["other",{}]`, `420["session:refresh","bad"]`, `420["other","22222222-2222-4222-8222-222222222222"]`, "3\x1e40{", `40/nsp,{}`} {
+	for _, m := range []string{`40{"token":"stale"}`, `42["user-join",{"auth":{"token":"stale"}}]`, `42["other",{}]`, `420["session:refresh","bad"]`, `420["other","22222222-2222-4222-8222-222222222222"]`, `4307[{"action":"accept","content":{"approve":true,"extra":"command"}}]`, "3\x1e40{", `40/nsp,{}`} {
 		if g.polling(req("one", m), v) {
 			t.Fatalf("untrusted frame %s", m)
 		}
@@ -161,6 +161,36 @@ func TestTiersOnlyRelabelGrantedModels(t *testing.T) {
 			req := httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":%q,"chat_id":"temporary:abc","message_ids":[{"model_id":%q,"message_id":"1"}],"messages":[{"role":"user","content":"test"}]}`, tier.ID, id)))
 			if nativeChat(req) != (id == tier.ID) {
 				t.Fatal(tier.ID, id)
+			}
+		}
+	}
+}
+
+func TestNativeIntegratedChatAdmission(t *testing.T) {
+	const temporary = `{"chat_id":"temporary:abc","model":"hhc-chat","messages":[{"role":"user","content":"幫我找一下 NAS 週報"}]`
+	saved := strings.TrimSuffix(fixtureTurn, "}")
+	for _, tc := range []struct {
+		body             string
+		enabled          nativeFeatures
+		ok, tool, memory bool
+	}{
+		{temporary + `,"tool_ids":["server:mcp:hhc"],"features":{"memory":true}}`, nativeFeatures{true, true}, true, true, false},
+		{saved + `,"features":{"memory":true,"web_search":true}}`, nativeFeatures{true, true}, true, true, true},
+		{saved + `,"features":{"memory":true}}`, nativeFeatures{true, false}, true, true, false},
+		{temporary + `,"tool_ids":["server:mcp:other"]}`, nativeFeatures{true, true}, false, false, false},
+		{temporary + `,"tool_ids":["server:mcp:hhc","server:mcp:hhc"]}`, nativeFeatures{true, true}, false, false, false},
+		{temporary + `,"tools":[{"type":"function"}]}`, nativeFeatures{true, true}, false, false, false},
+	} {
+		r := httptest.NewRequest("POST", "/api/chat/completions", strings.NewReader(tc.body))
+		if got := filterChat(r, defaultPolicy, func(string) bool { return true }, nil, tc.enabled); got != tc.ok {
+			t.Fatal("native feature admission", tc.body)
+		}
+		if tc.ok {
+			var out map[string]json.RawMessage
+			if json.NewDecoder(r.Body).Decode(&out) != nil || (string(out["tool_ids"]) == `["server:mcp:hhc"]`) != tc.tool ||
+				(string(out["features"]) == `{"memory":true}`) != tc.memory || strings.Contains(string(out["messages"]), "web_search") ||
+				string(out["params"]) != `{"function_calling":"native"}` {
+				t.Fatal("native feature projection")
 			}
 		}
 	}

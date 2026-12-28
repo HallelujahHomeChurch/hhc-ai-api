@@ -181,3 +181,29 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 ## 原生 Function Calling 前置更新
 
 使用同一個發布收據，依序預覽與核准 dispatch-native-inference（固定 #41 WebUI account）及 dispatch-native-webui（新版 account、DEFAULT_MODEL_PARAMS.function_calling=native）。推論使用一般 Chat Completions 的函式、工具結果以及保留原本的模型/用量契約，提供 WebUI embeddings 使用既有向量模型。先驗收聊天服務再切 Native 模式，現有工具介面保留至下一階段。回復依序使用 dispatch-native-webui-rollback 及 dispatch-native-inference-rollback，維持舊功能與既有資料。
+
+## Open WebUI 原生工具整合
+
+確認原生 Function Calling 前置更新已完成，將該次發布收據的完整 64 位 api 映像摘要填入受保護 `ai-bootstrap` 環境的 `AI_NATIVE_BASE`。本階段使用這個基準，預覽時同時要求推論服務及 account 位於該版本，且聊天已是 Native mode。沿用既有 MCP 五筆固定版本、NAS 及工作機綁定。
+
+- `dispatch-native-integrated-webui` 使用新 main 發布收據，只更新 account 映像，開啟聊天容器的原生 MCP、Skills 及 Memory。預設連接本機代理的 HHC MCP，個人記憶預設關閉，啟用後使用既有 AI API 的 `text-embedding-3-small`。啟用固定版的 ENABLE_PLUGINS 母開關及 MCP 工具伺服器，維持 ENABLE_TOOLS、ENABLE_FUNCTIONS、ENABLE_TETHER 為 false。其他內建工具類別仍停用。推論映像固定為 `AI_NATIVE_BASE`。
+- `dispatch-native-integrated-webui-rollback` 使用同一份收據與基準，還原 Phase 1 account 映像及原本的聊天環境變數，保留既有資料和 Native mode。
+
+每步先留空 `reviewed` 取得預覽，核准摘要後執行。確認新修訂擁有全部流量、匿名拒絕、使用者和管理員的工具範圍、本人記憶設定及既有帳戶和聊天功能。兩個步驟均未新增資料庫遷移、受控身分、密鑰或公網入口。
+
+### 共用 MCP 設定更新及 Canva
+
+原生工具整合版正式驗收後，可沿用該版同一份成功發布收據更新共用 MCP 設定，毋須變更程式或重新發布映像。`AI_NATIVE_BASE` 保持前置推論服務版本。先確認已存在核准的新版 catalog 密鑰版本；若加入 Canva，另需於 `alive-vault` 保管 `hhc-webui-mcp-canva-client-secret` 並給既有 MCP 專用身分單項讀權。準備這些憑證和授權需另依正式流程處理。
+
+受保護環境的 `AI_MCP_VERSION_PINS` 使用目前完整綁定。`AI_MCP_CONFIG_DESIRED` 為 JSON，只允許 `catalog`（必填）及 `canva-client-secret`（要配置 Canva 時必填），各為對應的 32 位固定版本。省略 Canva 代表欲移除這項掛載。現有身分、Google、OneDrive、資料連線及資料金鑰的版本都從目前綁定沿用。保留目前與欲切換兩份參數供回復。
+
+| 階段 | 作用 |
+|---|---|
+| `dispatch-native-mcp-config` | 以新版本別名綁定 catalog 與選用 Canva 憑證，更新 account 專用 Secret volume；保留舊版本參照直到新修訂擁有全部流量。 |
+| `dispatch-native-mcp-config-cleanup` | 確認新修訂為唯一作用中修訂後，清除未掛載的舊 App secret 參照。若沒有舊參照需清除，略過此步。 |
+| `dispatch-native-mcp-config-rollback` | 還原原 catalog 及 Canva 掛載，適用於 cleanup 前後。仍使用同一份發布收據及兩份切換參數。 |
+| `dispatch-native-mcp-config-rollback-cleanup` | 確認回復修訂為唯一作用中修訂後，清除未掛載的新 App secret 參照。若沒有新參照需清除，略過此步。 |
+
+每階段先預覽核對固定版本、掛載及 SHA-256，再以核准摘要執行。保留舊憑證在 Key Vault，cleanup 只移除 Container App 未使用的參照。四階段都以現有 account 映像執行，查核推論保持 `AI_NATIVE_BASE`、Native mode 與既有身分及其他容器設定。若新修訂未確認接手或狀態不符，先查明修訂狀態與實際掛載再預覽後續階段。
+
+功能驗收及所需 cleanup 通過後，才更新 `AI_MCP_VERSION_PINS`：`catalog` 改成新版本，`catalogRef` 寫入 `mcp-cat-` 加該版本前 12 位小寫十六進位字元（若 catalog 未換版本，沿用原有 `catalogRef` 或無此鍵），依實際狀態新增或移除 `canva-client-secret`。Canva 的參照名稱自動從版本導出 `mcp-cva-` 加前 12 位，完整 32 位版本仍須核對。若需回復且已更新參數，先恢復原先兩份參數，再依 rollback 流程執行並恢復目前綁定快照。

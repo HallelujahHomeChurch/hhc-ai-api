@@ -54,8 +54,9 @@ class Usage(unittest.TestCase):
             ENABLE_OLLAMA_API="false", ENABLE_TOOL_SERVERS="false", ENABLE_TOOLS="false",
             USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED="true", USER_PERMISSIONS_CHAT_SHARE="false",
             ENABLE_MEMORIES="false", ENABLE_ADMIN_CHAT_ACCESS="false",
-            ENABLE_WEB_SEARCH="false", ENABLE_PLUGINS="false").items())
+            ENABLE_WEB_SEARCH="false", ENABLE_PLUGINS="false", ENABLE_FUNCTIONS="false", ENABLE_TETHER="false").items())
         chat["env"].append(dict(name=u.worker.MODE,value='{"function_calling":"legacy"}'))
+        chat["env"].append(dict(name="DEFAULT_MODEL_METADATA", value='{"capabilities":{"builtin_tools":false,"vision":false,"file_upload":false}}'))
         ingress = dict(web_p["configuration"]["ingress"], targetPort=8080, fqdn="hhc-ai-api.internal.test.region.azurecontainerapps.io")
         env = [dict(name=k, value=v) for k, v in dict(AI_ROUTES_JSON="{}",
                AI_OPENAI_MONTHLY_MICROS="10000000", AI_AZURE_MONTHLY_MICROS="5000000").items()]
@@ -641,7 +642,288 @@ class Usage(unittest.TestCase):
                 self.apps[kind]["properties"]["template"]=expected
                 other="inference" if kind=="webui" else "webui"
                 self.assertEqual(self.apps[other],before[other])
+                if stage == "dispatch-native-webui":
+                    self.integrated_roundtrip(env)
             self.assertEqual(self.apps,original)
+
+    def integrated_roundtrip(self, env):
+        original = deepcopy(self.apps)
+        categories = dict.fromkeys(("artifacts", "automations", "calendar", "canvas", "channels", "chats",
+                                    "code_interpreter", "files", "image_generation", "knowledge", "memory",
+                                    "models", "notes", "notifications", "skills", "subagents", "tasks", "time",
+                                    "todos", "tools", "user_input", "users", "video_generation", "visualizations",
+                                    "web_search"), False)
+        categories.update(skills=True, memory=True)
+        expected_json = {
+            "DEFAULT_MODEL_METADATA": {"capabilities": {"builtin_tools": True, "vision": False, "file_upload": False},
+                                       "toolIds": ["server:mcp:hhc"], "builtinTools": categories},
+            "TOOL_SERVER_CONNECTIONS": [{"type": "mcp", "url": "http://127.0.0.1:8082/mcp", "path": "",
+                                         "auth_type": "session", "key": "", "info": {"id": "hhc", "name": "HHC 工具"},
+                                         "config": {"enable": True, "access_grants": [{"principal_type": "user",
+                                                   "principal_id": "*", "permission": "read"}]}}],
+            "DEFAULT_INTERFACE_SETTINGS": {"memory": False},
+        }
+        expected_values = {"ENABLE_PLUGINS": "true", "ENABLE_TOOL_SERVERS": "true", "ENABLE_MEMORIES": "true",
+                           "ENABLE_MEMORY_BACKGROUND_REVIEW": "false",
+                           "MEMORIES_USER_CHAR_LIMIT": "4096",
+                           "EMBEDDING_ENGINE": "openai", "EMBEDDING_MODEL": "text-embedding-3-small",
+                           "EMBEDDING_OPENAI_API_BASE_URL": "http://127.0.0.1:8082",
+                           "EMBEDDING_OPENAI_API_KEY": "local-only", "EMBEDDING_BATCH_SIZE": "8",
+                           **{key: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+                              for key, value in expected_json.items()}}
+        for stage in u.mcp.INTEGRATED:
+            web = self.apps["webui"]["properties"]
+            account, chat, _ = web["template"]["containers"]
+            flags = u.files.index(chat["env"])
+
+            def plan(pin="3"*64, selected=stage, old_pin=""):
+                transition = u.worker.Transition(selected, SUB, "2"*64, env["WORKER_BINDING"],
+                                                 env["MCP_VERSION_PINS"], old_pin, pin)
+                return u.preview(self.apps, SUB, selected, SHA, "2"*64, self.bindings, None, transition)
+
+            for invalid in ("", "latest", "2"*64, "4"*64, "6"*64, "0"*64):
+                with self.assertRaises(ValueError):
+                    plan(invalid)
+            with self.assertRaises(ValueError):
+                plan(old_pin="6"*64)
+            with self.assertRaises(ValueError):
+                plan(selected=u.mcp.INTEGRATED[0] if stage.endswith("-rollback") else u.mcp.INTEGRATED[1])
+            with patch.dict(flags[u.worker.MODE], value='{"function_calling":"legacy"}'), self.assertRaises(ValueError):
+                plan()
+            for key in ("ENABLE_PLUGINS", "ENABLE_MEMORIES", "ENABLE_TOOL_SERVERS", "DEFAULT_MODEL_METADATA", "ENABLE_TOOLS", "ENABLE_FUNCTIONS", "ENABLE_TETHER",
+                        "ENABLE_ADMIN_CHAT_ACCESS", "ENABLE_PERSISTENT_CONFIG"):
+                with patch.dict(flags[key], value="unexpected"), self.assertRaises(ValueError):
+                    plan()
+            for key in expected_values.keys() - u.worker.NATIVE_BASE_ENV.keys():
+                if stage.endswith("-rollback"):
+                    with patch.dict(flags[key], value="unexpected"), self.assertRaises(ValueError):
+                        plan()
+                else:
+                    with patch.dict(chat, env=chat["env"]+[dict(name=key, value="unexpected")]), self.assertRaises(ValueError):
+                        plan()
+            with patch.dict(account, image=u.ui.image("account", "6"*64)), self.assertRaises(ValueError):
+                plan()
+            api_container = self.apps["inference"]["properties"]["template"]["containers"][0]
+            with patch.dict(api_container, image=u.ui.image("inference", "6"*64)), self.assertRaises(ValueError):
+                plan()
+
+            before = deepcopy(self.apps)
+            _, body = plan()
+            self.assertEqual(self.apps, before)
+            expected = deepcopy(original["webui"]["properties"]["template"])
+            if not stage.endswith("-rollback"):
+                dest_account, dest_chat, _ = expected["containers"]
+                dest_account["image"] = u.ui.image("account", "2"*64)
+                entries = u.files.index(dest_chat["env"])
+                # Existing settings keep their positions; new settings are appended in their reviewed order.
+                for key in ("ENABLE_PLUGINS", "ENABLE_MEMORIES", "ENABLE_TOOL_SERVERS", "DEFAULT_MODEL_METADATA", "TOOL_SERVER_CONNECTIONS",
+                            "DEFAULT_INTERFACE_SETTINGS", "ENABLE_MEMORY_BACKGROUND_REVIEW", "MEMORIES_USER_CHAR_LIMIT",
+                            "EMBEDDING_ENGINE", "EMBEDDING_MODEL",
+                            "EMBEDDING_OPENAI_API_BASE_URL", "EMBEDDING_OPENAI_API_KEY", "EMBEDDING_BATCH_SIZE"):
+                    if key in entries:
+                        entries[key]["value"] = expected_values[key]
+                    else:
+                        dest_chat["env"].append(dict(name=key, value=expected_values[key]))
+            self.assertEqual(body, {"properties": {"template": expected}})
+            web["template"] = body["properties"]["template"]
+            self.assertEqual(self.apps["inference"], original["inference"])
+            self.assertEqual(self.apps["webui"]["identity"], original["webui"]["identity"])
+            self.assertEqual(web["configuration"], original["webui"]["properties"]["configuration"])
+            with self.assertRaises(ValueError):
+                plan()
+            if stage == u.mcp.INTEGRATED[0]:
+                self.config_roundtrip(env)
+        self.assertEqual(self.apps, original)
+
+    def config_roundtrip(self, env):
+        original = deepcopy(self.apps)
+        web = self.apps["webui"]["properties"]
+        current_pins = json.loads(env["MCP_VERSION_PINS"])
+        desired = {"catalog": "1"*32, "canva-client-secret": "2"*32}
+        catalog = "mcp-cat-" + "1"*12
+        canva = "mcp-cva-" + "2"*12
+        versioned = {**current_pins, **desired, "catalogRef": catalog}
+
+        def plan(stage, desired_pins=desired, active_pins=current_pins):
+            transition = u.worker.Transition(stage, SUB, "2"*64, env["WORKER_BINDING"], json.dumps(active_pins),
+                                             native_base="3"*64, mcp_desired=json.dumps(desired_pins))
+            return u.preview(self.apps, SUB, stage, SHA, "2"*64, self.bindings, None, transition)[1]
+
+        def apply(body):
+            delta = body["properties"]
+            web["configuration"].update(delta.get("configuration", {}))
+            if "template" in delta:
+                web["template"] = delta["template"]
+            self.assertEqual(self.apps["inference"], original["inference"])
+            self.assertEqual(self.apps["webui"]["identity"], original["webui"]["identity"])
+            self.assertEqual(web["template"]["containers"], original["webui"]["properties"]["template"]["containers"])
+            self.assertEqual({k: v for k, v in web["configuration"].items() if k != "secrets"},
+                             {k: v for k, v in original["webui"]["properties"]["configuration"].items() if k != "secrets"})
+
+        for bad in ({}, {"catalog": "latest"}, {**desired, "data-key": PIN},
+                    {**desired, "catalogRef": catalog}, {**desired, "canva-client-secret": None},
+                    {"catalog": current_pins["catalog"]}):
+            with self.assertRaises(ValueError):
+                plan(u.mcp.CONFIG, bad)
+        with self.assertRaises(ValueError):
+            plan(u.mcp.CONFIG, desired, dict(current_pins, catalogRef="not-versioned"))
+        for stage in (u.mcp.CONFIG_CLEANUP, u.mcp.CONFIG_ROLLBACK, u.mcp.CONFIG_ROLLBACK_CLEANUP):
+            with self.assertRaises(ValueError):
+                plan(stage)
+
+        for cleanup_first in (False, True):
+            body = plan(u.mcp.CONFIG)
+            self.assertEqual(set(body["properties"]), {"configuration", "template"})
+            expected_secrets = deepcopy(original["webui"]["properties"]["configuration"]["secrets"])
+            expected_secrets.extend([dict(name=catalog, identity=MCP_ROLE, keyVaultUrl=u.files.VAULT +
+                                          "hhc-webui-mcp-catalog/" + desired["catalog"]),
+                                     dict(name=canva, identity=MCP_ROLE, keyVaultUrl=u.files.VAULT +
+                                          "hhc-webui-mcp-canva-client-secret/" + desired["canva-client-secret"])])
+            self.assertEqual(body["properties"]["configuration"], {"secrets": expected_secrets})
+            expected_template = deepcopy(original["webui"]["properties"]["template"])
+            volume = u.files.index(expected_template["volumes"])["hhc-mcp"]
+            volume["secrets"] = [dict(secretRef=catalog, path="catalog.json"),
+                                 dict(secretRef=canva, path="canva-client-secret"),
+                                 dict(secretRef="mcp-google", path="google-client-secret"),
+                                 dict(secretRef="mcp-onedrive", path="onedrive-client-secret")]
+            self.assertEqual(body["properties"]["template"], expected_template)
+            apply(body)
+            stale = u.files.index(web["configuration"]["secrets"])["mcp-catalog"]
+            with patch.dict(stale, keyVaultUrl=u.files.VAULT + "hhc-webui-mcp-catalog/" + "9"*32), self.assertRaises(ValueError):
+                plan(u.mcp.CONFIG_CLEANUP)
+            if cleanup_first:
+                cleanup = plan(u.mcp.CONFIG_CLEANUP)
+                self.assertEqual(cleanup, {"properties": {"configuration": {"secrets": [ref for ref in expected_secrets
+                                                                                        if ref["name"] != "mcp-catalog"]}}})
+                apply(cleanup)
+                # The updated protected snapshot can be used for future config changes.
+                with self.assertRaises(ValueError):
+                    plan(u.mcp.CONFIG, {"catalog": "1"*12 + "9"*20}, versioned)
+                self.assertEqual(set(plan(u.mcp.CONFIG, {"catalog": "3"*32}, versioned)["properties"]),
+                                 {"template", "configuration"})
+            apply(plan(u.mcp.CONFIG_ROLLBACK))
+            apply(plan(u.mcp.CONFIG_ROLLBACK_CLEANUP))
+            self.assertEqual(web["template"], original["webui"]["properties"]["template"])
+            self.assertEqual(u.files.normalized_config(web["configuration"]),
+                             u.files.normalized_config(original["webui"]["properties"]["configuration"]))
+            # ARM can reorder app-level references; restore the test fixture order.
+            web["configuration"]["secrets"] = deepcopy(original["webui"]["properties"]["configuration"]["secrets"])
+        self.assertEqual(self.apps, original)
+
+    @patch.object(u.worker, "BOUND_IMAGE", "e"*64)
+    def test_integrated_requires_reviewed_native_base(self):
+        for stage in ("usage-inference", "usage-webui"):
+            _, body = self.preview(stage)
+            self.apps[u.STAGES[stage][0]]["properties"].update(body["properties"])
+        self.upgrade_worker_api()
+        _, body = self.worker_plan(u.worker.DEPLOY)
+        web = self.apps["webui"]["properties"]
+        web["configuration"].update(body["properties"]["configuration"])
+        web["template"] = body["properties"]["template"]
+        account, chat, _ = web["template"]["containers"]
+        account["image"] = u.ui.image("account", u.mcp.BASE)
+        u.files.index(chat["env"])[u.worker.TEMPORARY]["value"] = "false"
+        worker = json.dumps(dict(usageDigest=TARGET, version=PIN))
+        pins = json.dumps({**dict.fromkeys(u.mcp.NAMES, PIN), **MCP_IDS})
+        mount = u.worker.Transition(u.mcp.DEPLOY, SUB, "6"*64, worker, pins)
+        _, body = u.preview(self.apps, SUB, u.mcp.DEPLOY, SHA, "6"*64, self.bindings, None, mount)
+        apply_identity(self.apps["webui"], body)
+        web["configuration"].update(body["properties"]["configuration"])
+        web["template"] = body["properties"]["template"]
+        # Phase 1 has already completed in this fixture.
+        account, chat, _ = web["template"]["containers"]
+        account["image"] = u.ui.image("account", "3"*64)
+        u.files.index(chat["env"])[u.worker.MODE]["value"] = '{"function_calling":"native"}'
+        self.apps["inference"]["properties"]["template"]["containers"][0]["image"] = u.ui.image("inference", "3"*64)
+        before = deepcopy(self.apps)
+        base, ro = self.bindings
+        env = dict(SUBSCRIPTION=SUB, GITHUB_SHA=SHA, PINS=json.dumps(dict.fromkeys(u.b.PINS, PIN)),
+                   NAS_BINDING=json.dumps(base), NAS_RO_BINDING=json.dumps({k: v for k, v in ro.items() if k != "guide"}),
+                   NAS_GUIDE=ro["guide"], NATIVE_BASE="3"*64, DISPATCH_ACCOUNT_BASE="",
+                   WORKER_BINDING=worker, MCP_VERSION_PINS=pins, MIGRATION_EXECUTION="", REVIEWED="")
+        receipt = "\n".join(u.ui.image(k, v*64) for k, v in zip(("account", "chat", "document-worker"), "2cd"))
+        extra_revisions = []
+
+        def call(*args):
+            if args[0] == "account":
+                return dict(id=SUB)
+            if args[0] == "identity":
+                if "hhc-ai-api-webui-mcp" in args:
+                    return dict(id=MCP_ROLE, **MCP_IDS)
+                return dict(id=u.files.identity(SUB, "nas-files"), **base)
+            url = args[args.index("--url")+1]
+            app = self.apps["webui" if "hhc-webui" in url else "inference"]
+            if "/revisions?" in url:
+                return dict(value=[dict(name=app["properties"]["latestReadyRevisionName"], properties=dict(active=True)),
+                                   *extra_revisions])
+            if "/revisions/" in url:
+                return dict(properties=dict(template=app["properties"]["template"], healthState="Healthy",
+                                            active=True, trafficWeight=100))
+            return deepcopy(app)
+
+        def apply(url, body):
+            self.assertIn("hhc-webui", url)
+            self.assertEqual(set(body), {"properties"})
+            expected = {"template"} if env["STAGE"] in u.mcp.INTEGRATED else (
+                {"configuration"} if env["STAGE"] in u.mcp.CONFIG_CLEANUPS else {"template", "configuration"})
+            self.assertEqual(set(body["properties"]), expected)
+            delta = body["properties"]
+            web["configuration"].update(delta.get("configuration", {}))
+            if "template" in delta:
+                rev = "hhc-webui--integrated" + str(change.call_count)
+                web.update(template=delta["template"], latestRevisionName=rev, latestReadyRevisionName=rev)
+
+        def read(path):
+            return SHA if path.name == "revision" else receipt
+
+        with patch.object(u.nas, "PREFIX_HASH", service.sha(ro["prefix"])), patch.object(u, "az", call), \
+             patch.object(Path, "read_text", read), patch.object(u.files, "patch", side_effect=apply) as change:
+            def invoke():
+                with patch.dict(os.environ, env), patch("sys.stdout", new_callable=io.StringIO) as out:
+                    u.main()
+                    return next(line.split()[-1] for line in out.getvalue().splitlines() if line.startswith("Review SHA256"))
+
+            for stage in u.mcp.INTEGRATED:
+                count = change.call_count
+                env.update(STAGE=stage, REVIEWED="")
+                for bad in ("", "6"*64, "latest"):
+                    with patch.dict(env, NATIVE_BASE=bad), self.assertRaises(ValueError):
+                        invoke()
+                with patch.dict(env, DISPATCH_ACCOUNT_BASE="6"*64), self.assertRaises(ValueError):
+                    invoke()
+                env["REVIEWED"] = invoke()
+                with patch.dict(env, REVIEWED="stale"), self.assertRaises(ValueError):
+                    invoke()
+                self.assertEqual(change.call_count, count)
+                invoke()
+                self.assertEqual(change.call_count, count+1)
+                self.assertEqual(self.apps["inference"], before["inference"])
+                self.assertEqual(self.apps["webui"]["identity"], before["webui"]["identity"])
+                self.assertEqual(web["configuration"], before["webui"]["properties"]["configuration"])
+                if stage == u.mcp.INTEGRATED[0]:
+                    desired = json.dumps({"catalog": "1"*32, "canva-client-secret": "2"*32})
+                    active_template = deepcopy(web["template"])
+                    with patch.dict(env, MCP_CONFIG_DESIRED=desired):
+                        for config_stage in u.mcp.CONFIG_STAGES:
+                            env.update(STAGE=config_stage, REVIEWED="")
+                            prior = change.call_count
+                            with patch.dict(env, MCP_CONFIG_DESIRED=""), self.assertRaises(ValueError):
+                                invoke()
+                            env["REVIEWED"] = invoke()
+                            if config_stage in u.mcp.CONFIG_CLEANUPS:
+                                extra_revisions.append(dict(name="hhc-webui--old", properties=dict(active=True)))
+                                with self.assertRaises(ValueError):
+                                    invoke()
+                                extra_revisions.clear()
+                            self.assertEqual(change.call_count, prior)
+                            invoke()
+                            self.assertEqual(change.call_count, prior+1)
+                            self.assertEqual(self.apps["inference"], before["inference"])
+                        self.assertEqual(web["template"], active_template)
+                        self.assertEqual(u.files.normalized_config(web["configuration"]),
+                                         u.files.normalized_config(before["webui"]["properties"]["configuration"]))
+                        web["configuration"]["secrets"] = deepcopy(before["webui"]["properties"]["configuration"]["secrets"])
+            self.assertEqual(web["template"], before["webui"]["properties"]["template"])
 
 
 if __name__ == "__main__":

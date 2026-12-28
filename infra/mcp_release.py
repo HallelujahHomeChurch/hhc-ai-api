@@ -12,9 +12,16 @@ DEPLOY, ROLLBACK, CLEANUP = "worker-webui-mcp", "worker-webui-mcp-rollback", "wo
 PERSONAL = ("dispatch-personal-webui", "dispatch-personal-webui-rollback")
 NATIVE = ("dispatch-native-inference", "dispatch-native-inference-rollback",
           "dispatch-native-webui", "dispatch-native-webui-rollback")
+INTEGRATED = ("dispatch-native-integrated-webui", "dispatch-native-integrated-webui-rollback")
+CONFIG, CONFIG_CLEANUP, CONFIG_ROLLBACK, CONFIG_ROLLBACK_CLEANUP = (
+    "dispatch-native-mcp-config", "dispatch-native-mcp-config-cleanup",
+    "dispatch-native-mcp-config-rollback", "dispatch-native-mcp-config-rollback-cleanup")
+CONFIG_STAGES = (CONFIG, CONFIG_CLEANUP, CONFIG_ROLLBACK, CONFIG_ROLLBACK_CLEANUP)
+CONFIG_CLEANUPS = (CONFIG_CLEANUP, CONFIG_ROLLBACK_CLEANUP)
+NATIVE_UI = (*INTEGRATED, *CONFIG_STAGES)
 DISPATCH = {"dispatch-inference": "inference", "dispatch-inference-rollback": "inference",
             "dispatch-webui": "webui", "dispatch-webui-rollback": "webui",
-            **{stage: "webui" for stage in PERSONAL},
+            **{stage: "webui" for stage in (*PERSONAL, *NATIVE_UI)},
             **{stage: ("inference" if "-inference" in stage else "webui") for stage in NATIVE}}
 STATES = {DEPLOY: ("off", "mounted"), ROLLBACK: ("mounted", "detached"), CLEANUP: ("detached", "off"),
           **{stage: ("mounted", "mounted") for stage in DISPATCH}}
@@ -23,11 +30,25 @@ IDS = ("clientId", "principalId")
 NAMES = {"catalog": "mcp-catalog", "data-key": "mcp-data-key", "database-url": "mcp-database-url",
          "google-client-secret": "mcp-google", "onedrive-client-secret": "mcp-onedrive"}
 MOUNT = dict(volumeName="hhc-mcp", mountPath="/run/secrets/hhc-mcp")
-VOLUME = dict(name=MOUNT["volumeName"], storageType="Secret", secrets=[
-    dict(secretRef=NAMES[key], path=key + ".json" if key == "catalog" else key)
-    for key in ("catalog", "google-client-secret", "onedrive-client-secret")])
 ENV = [dict(name="HHC_MCP_DATABASE_URL", secretRef=NAMES["database-url"]),
        dict(name="HHC_MCP_DATA_KEY", secretRef=NAMES["data-key"])]
+CANVA = "canva-client-secret"
+CATALOG_REF = "catalogRef"
+
+
+def pin_json(raw):
+    def unique(pairs):
+        require(len(dict(pairs)) == len(pairs))
+        return dict(pairs)
+
+    pins = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(pins, dict))
+    return pins
+
+
+def alias(key, pin):
+    require(isinstance(pin, str) and re.fullmatch("[0-9a-f]{32}", pin))
+    return {"catalog": "mcp-cat-", CANVA: "mcp-cva-"}[key] + pin[:12]
 
 
 def only_current(revisions, current):
@@ -40,12 +61,17 @@ def only_current(revisions, current):
 
 class Binding:
     def __init__(self, stage, sub, target, raw):
-        def unique(pairs):
-            require(len(dict(pairs)) == len(pairs))
-            return dict(pairs)
-
-        pins = json.loads(raw, object_pairs_hook=unique)
-        require(isinstance(pins, dict) and pins.keys() == NAMES.keys() | set(IDS))
+        pins = pin_json(raw)
+        required = NAMES.keys() | set(IDS)
+        optional = {CATALOG_REF, CANVA} if stage in NATIVE_UI else set()
+        require(required <= pins.keys() <= required | optional)
+        self.pins = pins.copy()
+        catalog_ref = pins.pop(CATALOG_REF, None)
+        if CATALOG_REF in self.pins:
+            require(catalog_ref == alias("catalog", pins["catalog"]))
+        self.names = dict(NAMES, catalog=catalog_ref or NAMES["catalog"])
+        if CANVA in pins:
+            self.names[CANVA] = alias(CANVA, pins[CANVA])
         self.role = files.identity(sub, ROLE)
         self.ids = {k: pins.pop(k) for k in IDS}
         require(all(isinstance(v, str) and re.fullmatch("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", v)
@@ -57,7 +83,11 @@ class Binding:
         self.after = target if self.destination == "mounted" else BASE
         self.refs = [dict(name=name, identity=self.role,
                           keyVaultUrl=files.VAULT + "hhc-webui-mcp-" + key + "/" + pins[key])
-                     for key, name in NAMES.items()]
+                     for key, name in self.names.items()]
+        self.volume = dict(name=MOUNT["volumeName"], storageType="Secret", secrets=sorted([
+            dict(secretRef=self.names[key], path=key + ".json" if key == "catalog" else key)
+            for key in ("catalog", "google-client-secret", "onedrive-client-secret", CANVA) if key in self.names
+        ], key=lambda item: item["secretRef"]))
 
     def verify_role(self, resource):
         require(resource["id"].lower() == self.role.lower())
@@ -80,27 +110,23 @@ class Binding:
         if state != "off":
             actual = files.index(secrets)
             for ref in self.refs:
-                entry = actual.get(ref["name"])
-                require(entry and {**entry, "identity": entry["identity"].lower()} ==
-                        {**ref, "identity": ref["identity"].lower()})
-                secrets.remove(entry)
+                remove_ref(secrets, actual, ref)
         if state == "mounted":
             self.detach(p["template"])
         # Reject reserved env names, duplicate or aliased references, including
         # references outside container env such as rules, registries and probes.
         rest = json.dumps([p["configuration"], p["template"]]).lower()
         require(self.role.lower() not in rest and "hhc_mcp_" not in rest and MOUNT["mountPath"] not in rest
-                and all(name not in rest for name in NAMES.values()))
+                and all(name not in rest for name in (*NAMES.values(), "mcp-cat-", "mcp-cva-")))
 
-    @staticmethod
-    def detach(template):
+    def detach(self, template):
         account = files.index(template["containers"])["account"]
         for entry in ENV:
             account["env"].remove(entry)
         account["volumeMounts"].remove(MOUNT)
         # Azure may reorder the items returned inside a secret volume.
-        volume = files.index(template["volumes"]).get(VOLUME["name"])
-        require(volume and {**volume, "secrets": sorted(volume["secrets"], key=lambda v: v["secretRef"])} == VOLUME)
+        volume = files.index(template["volumes"]).get(self.volume["name"])
+        require(volume and {**volume, "secrets": sorted(volume["secrets"], key=lambda v: v["secretRef"])} == self.volume)
         template["volumes"].remove(volume)
 
     def remove_setting(self, settings):
@@ -151,9 +177,90 @@ class Binding:
         account["image"] = ui.image("account", self.after)
         if self.destination == "mounted":
             secrets.extend(deepcopy(self.refs))
-            template["volumes"].append(deepcopy(VOLUME))
+            template["volumes"].append(deepcopy(self.volume))
             account["volumeMounts"].append(MOUNT.copy())
             account["env"].extend(deepcopy(ENV))
             return {"template": template, "configuration": {"secrets": secrets}}
         self.detach(template)
         return {"template": template}
+
+
+def remove_ref(secrets, actual, ref):
+    entry = actual.get(ref["name"])
+    require(entry and {**entry, "identity": entry["identity"].lower()} ==
+            {**ref, "identity": ref["identity"].lower()})
+    secrets.remove(entry)
+
+
+class ConfigChange:
+    """Switch only version-pinned catalog/provider mounts; retire unused refs separately."""
+    def __init__(self, stage, sub, target, raw, desired):
+        self.stage = stage
+        self.current = Binding(stage, sub, target, raw)
+        pins = pin_json(desired)
+        require(set(pins) in ({"catalog"}, {"catalog", CANVA}))
+        next_pins = self.current.pins.copy()
+        if pins["catalog"] != next_pins["catalog"]:
+            next_pins[CATALOG_REF] = alias("catalog", pins["catalog"])
+        next_pins.pop(CANVA, None)
+        next_pins.update(pins)
+        self.desired = Binding(stage, sub, target, json.dumps(next_pins))
+        require(self.current.volume != self.desired.volume)
+        self.ids = self.current.ids
+        self.source = self.destination = "mounted"
+        self.before = self.after = target
+        self.union = files.index(self.current.refs)
+        for ref in self.desired.refs:
+            require(self.union.get(ref["name"], ref) == ref)
+            self.union[ref["name"]] = ref
+        if stage in CONFIG_CLEANUPS:
+            require(self.stale(self.active(after=True)))
+
+    def active(self, after):
+        if self.stage == CONFIG:
+            return self.desired if after else self.current
+        if self.stage == CONFIG_ROLLBACK:
+            return self.current if after else self.desired
+        return self.desired if self.stage == CONFIG_CLEANUP else self.current
+
+    def stale(self, active):
+        used = files.index(active.refs)
+        return [ref for name, ref in self.union.items() if name not in used]
+
+    def verify_role(self, resource):
+        self.current.verify_role(resource)
+
+    def expected_identity(self, before):
+        return deepcopy(before)
+
+    def project(self, app, after):
+        active = self.active(after)
+        extras = self.stale(active)
+        secrets = app["properties"]["configuration"]["secrets"]
+        actual = files.index(secrets)
+        retain_prior = not after if self.stage in CONFIG_CLEANUPS else after
+        if self.stage == CONFIG_ROLLBACK and not after:
+            retain_prior = any(ref["name"] in actual for ref in extras)
+        if retain_prior:
+            for ref in extras:
+                remove_ref(secrets, actual, ref)
+        active.project(app, after)
+
+    def patch(self, app):
+        p = app["properties"]
+        secrets = p["configuration"]["secrets"]
+        active = self.active(after=True)
+        actual = files.index(secrets)
+        if self.stage in CONFIG_CLEANUPS:
+            for ref in self.stale(active):
+                remove_ref(secrets, actual, ref)
+            return {"properties": {"configuration": {"secrets": secrets}}}
+        additions = [deepcopy(ref) for name, ref in self.union.items() if name not in actual]
+        volumes = p["template"]["volumes"]
+        current = files.index(volumes)[MOUNT["volumeName"]]
+        volumes[volumes.index(current)] = deepcopy(active.volume)
+        delta = {"template": p["template"]}
+        if additions:
+            secrets.extend(additions)
+            delta["configuration"] = {"secrets": secrets}
+        return {"properties": delta}

@@ -138,11 +138,11 @@ async function testMemory(page, calls) {
   let prompt;
   page.once("dialog",dialog => { prompt = dialog.message(); return dialog.dismiss(); });
   await page.click("#memoryClear");
-  assert.match(prompt,/不會刪除原對話/);
+  assert.match(prompt,/原對話仍會保留/);
   assert.equal(calls.length,6);
   page.once("dialog",dialog => dialog.accept());
   await page.click("#memoryClear");
-  await msg.filter({hasText:"已清除全部"}).waitFor();
+  await msg.filter({hasText:"已清除既有偏好"}).waitFor();
   assert.deepEqual(calls[6],{action:"clear",version:"v4"});
   assert.equal(await text.inputValue(),"");
   assert.ok(!await enabled.isChecked());
@@ -176,7 +176,7 @@ async function testMemory(page, calls) {
         const req = route.request(), path = new URL(req.url()).pathname;
         switch (path) {
           case "/": return route.fulfill({contentType:"text/html; charset=utf-8",body:
-              '<body><textarea id="chat-input"></textarea><script src="/workspace.js" data-files="'+files+'" data-admin="'+admin+'" data-session="fixture"></script></body>'});
+              '<body><aside><div id="pinned-menu-items-list"></div></aside><textarea id="chat-input"></textarea><script src="/workspace.js" data-files="'+files+'" data-admin="'+admin+'" data-session="fixture"></script></body>'});
           case "/workspace.js": return route.fulfill({ contentType:"text/javascript; charset=utf-8",
               body: fs.readFileSync("workspace.js","utf8").replace("/*MCP_ENABLED*/false",String(enabled)) });
           case "/hhc/check": return route.fulfill({json:{}});
@@ -231,32 +231,19 @@ async function testMemory(page, calls) {
       if (!admin || !enabled) assert.equal(await page.locator("#mcpAdmin, #mcpAdminPanel").count(),0);
       if (!enabled) {
         await page.click("#launcher");
-        assert.ok(await page.locator("#mcp").isHidden());
+        assert.equal(await page.locator("#mcp").count(),0);
         assert.ok(await page.locator("#connections").isHidden());
         assert.equal(requests.length,0);
       } else {
-        await page.fill("#chat-input","/mcp 想查詢左邊");
-        await page.press("#chat-input","Enter");
-        await page.click("#mcpPreview");
-        await page.locator("#mcpConfirm").waitFor();
-        assert.equal(requests.length,2);
-        assert.deepEqual(requests[1],{id:"fixture",question:"想查詢左邊"});
-        assert.match(await page.locator("#mcpStatus").textContent(), /left/);
-        await page.click("#mcpConfirm");
-        await page.getByText("<em>untrusted</em>",{exact:false}).waitFor();
-        assert.equal(await page.locator("#mcpStatus em").count(),0);
-        assert.deepEqual(requests[2],{id:"fixture",ticket:"nonce",choice:"0"});
-        assert.ok(await page.locator("#mcpConfirm").isHidden());
-        await page.click("#closeMcp");
         drive=true;
         provider="drive";
         authorize=services[0][2];
         await page.click("#launcher");
         await page.click("#connections");
         await page.locator("#linkAction").waitFor();
-        assert.equal(await page.locator("#mcpTitle").textContent(),"我的連結");
+        assert.equal(await page.locator("#mcpTitle").textContent(),"共用服務連結");
         assert.equal(await page.locator("#mcpMenu option").count(),1);
-        assert.ok(await page.locator("#mcpQuestion").isHidden() && await page.locator("#mcpPreview").isHidden());
+        assert.equal(await page.locator("#mcpQuestion,#mcpPreview,#mcpConfirm").count(),0);
         await page.click("#linkAction");
         await page.locator("#linkOAuth").waitFor();
         assert.deepEqual(requests.at(-1),{id:"drive",connection:"connect"});
@@ -274,31 +261,21 @@ async function testMemory(page, calls) {
         for (const [id,name,destination] of services) {
           provider=id;
           authorize=destination;
-          await page.fill("#chat-input","/mcp 週報");
-          await page.press("#chat-input","Enter");
+          await page.click("#launcher");
+          await page.click("#connections");
           await page.locator("#linkAction").waitFor();
-          assert.ok(await page.locator("#mcpPreview").isDisabled());
           await page.click("#linkAction");
           await page.locator("#linkOAuth").waitFor();
           assert.equal(await page.locator("#linkOAuth").getAttribute("href"),destination+"?state=fixture");
           assert.equal(await page.locator("#linkOAuth").getAttribute("rel"),"noopener noreferrer");
           await page.click("#linkCheck");
-          await page.click("#mcpPreview");
-          await page.click("#mcpConfirm");
-          await page.getByText(/1. 週報/).waitFor();
-          assert.deepEqual(requests.at(-1),{id:provider,ticket:"test",question:"週報"});
-          await page.click("#mcpPreview");
-          forgetOnly=true;
-          await page.click("#mcpConfirm");
-          await page.getByText(/未能確認結果/).waitFor();
-          assert.ok(await page.locator("#chat-input").count());
-          forgetOnly=false;
+          await page.getByText("解除連結",{exact:true}).waitFor();
           page.once("dialog",d=>d.accept());
           await page.click("#linkAction");
           await page.getByText("連結 "+name,{exact:true}).waitFor();
-          assert.ok(await page.locator("#mcpPreview").isDisabled());
           await page.click("#closeMcp");
         }
+        assert.ok(requests.every(body=>!body.question && !body.ticket));
         if (admin) await testAdmin(page,!files);
       }
       if (files) await testMemory(page,memory);
@@ -309,6 +286,6 @@ async function testMemory(page, calls) {
       assert.deepEqual(failures,[]);
       await page.close();
     }
-    console.log("MCP query, personal OAuth, admin controls and memory desktop/phone UI passed");
+    console.log("Shared OAuth, admin controls and memory desktop/phone UI passed");
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

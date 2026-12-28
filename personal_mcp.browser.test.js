@@ -31,7 +31,7 @@ async function check(browser,width,admin,enabled) {
     const req=route.request(), u=new URL(req.url()), path=u.pathname;
     if (u.origin!==origin) {errors.push("unexpected external navigation");return route.abort();}
     if (path==="/") return route.fulfill({contentType:"text/html; charset=utf-8",body:
-      '<body><textarea id="chat-input"></textarea><button id="send-message-button">送出</button>'+
+      '<body><aside><div id="pinned-menu-items-list"></div></aside><textarea id="chat-input"></textarea><button id="send-message-button">送出</button>'+
       '<script src="/hhc/workspace.js" data-session="'+tab+'" data-admin="'+admin+'" data-files="true"></script></body>'});
     if (path==="/hhc/workspace.js") return route.fulfill({contentType:"text/javascript; charset=utf-8",body:
       script.replace("/*PERSONAL_MCP_ENABLED*/false",String(enabled))});
@@ -39,7 +39,6 @@ async function check(browser,width,admin,enabled) {
     if (path==="/hhc/check") return route.fulfill({json:{}});
     const body=req.postDataJSON();
     calls.push([path,body]);
-    if (path==="/hhc/dispatch") return route.fulfill({json:{kind:"personal_mcp",id:"personal",tool:"write",label:"合成服務 · write",query:"",skill:"",arguments:{title:"合成建議"}}});
     if (path!=="/hhc/personal-mcp") {errors.push(path);return route.abort();}
     if (reject) {const status=reject;reject=0;return route.fulfill({status});}
     if (body.action && body.revision!==String(revision)) return route.fulfill({status:409});
@@ -58,11 +57,6 @@ async function check(browser,width,admin,enabled) {
         return route.fulfill({json:{...oauthMetadata,registrationAvailable:false}});
       case "connect":
         return route.fulfill({json:{authorize:invalidAuthorization?"javascript:alert(1)":authorizeURL,...oauthMetadata}});
-      case "preview":
-        return route.fulfill({json:{label:"合成服務",url:servers.find(s=>s.id===body.id).url,tool:body.tool,args:body.arguments,readOnly:body.tool==="read",ticket:"single-use-fixture"}});
-      case "confirm":
-        if (body.ticket!=="single-use-fixture") errors.push("missing confirmation");
-        return route.fulfill({json:{result:"<em>純文字結果</em>",received:"2026-12-28T00:00:00Z"}});
       case "remove":
         servers=servers.filter(item=>item.id!==body.id);
         revision++;
@@ -79,9 +73,8 @@ async function check(browser,width,admin,enabled) {
     return;
   }
   await page.click("#personalMCP");
-  const status=page.locator("#personalMCPStatus"), confirm=page.locator("#personalMCPConfirm");
+  const status=page.locator("#personalMCPStatus");
   const choose=page.locator("#personalMCPServer"), tool=page.locator("#personalMCPTool");
-  const args=page.locator("#personalMCPArgs");
   await page.locator("#personalMCPFields:enabled").waitFor();
   assert.ok(await page.locator("#personalMCPPanel").evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.deepEqual(calls.at(-1),["/hhc/personal-mcp",{}]);
@@ -131,68 +124,13 @@ async function check(browser,width,admin,enabled) {
   assert.equal(await tool.locator("option").count(),2);
   assert.match(await page.locator("#personalMCPToolInfo").textContent(),/<em>讀取資料<\/em>/);
   assert.equal(await page.locator("#personalMCPToolInfo em").count(),0);
-  await args.fill("[]");
-  let count=calls.length;
-  await page.click("#personalMCPPreview");
-  assert.match(await status.textContent(),/JSON 物件/);
-  assert.equal(calls.length,count);
-  await args.fill('{"title":9007199254740993}');
-  await page.click("#personalMCPPreview");
-  assert.match(await status.textContent(),/安全整數/);
-  assert.equal(calls.length,count);
-  await args.fill('{"title":"合成內容"}');
-  await page.click("#personalMCPPreview");
-  await confirm.waitFor();
-  assert.match(await status.textContent(),/https:\/\/service-fixture.invalid\/mcp/);
-  assert.match(await status.textContent(),/遠端標記為唯讀/);
-  assert.equal(calls.filter(([,b])=>b.action==="confirm").length,0);
-  await args.fill('{"title":"改變參數"}');
-  assert.ok(await confirm.isHidden());
   await page.selectOption("#personalMCPTool","write");
-  await args.fill('{"title":"合成異動"}');
-  await page.click("#personalMCPPreview");
-  await confirm.waitFor();
-  assert.match(await status.textContent(),/可能變更、刪除/);
-  assert.match(await confirm.textContent(),/可能變更資料/);
-  await confirm.click();
-  await status.filter({hasText:"<em>純文字結果</em>"}).waitFor();
-  assert.equal(await status.locator("em").count(),0);
-  assert.deepEqual(calls.at(-1)[1],{action:"confirm",id:"personal",tool:"write",arguments:{title:"合成異動"},revision:"3",ticket:"single-use-fixture"});
-  assert.ok(await confirm.isHidden());
+  assert.match(await page.locator("#personalMCPToolInfo").textContent(),/可能改動遠端資料/);
+  assert.equal(await page.locator("#personalMCPArgs,#personalMCPPreview,#personalMCPConfirm,#ezraPanel").count(),0);
+  assert.equal(calls.filter(([,b])=>["preview","confirm"].includes(b.action)).length,0);
 
-  // Ezra opens the personal tool with proposed arguments. A manual preview and
-  // confirmation remain necessary for the actual external call.
-  await page.click("#personalMCPClose");
-  await page.fill("#chat-input","/ezra 提議個人工具");
-  await page.press("#chat-input","Enter");
-  await page.locator("#ezraNext").waitFor();
-  assert.match(await page.locator("#ezraStatus").textContent(),/我的 MCP/);
-  await page.click("#ezraNext");
-  await page.locator("#personalMCPFields:enabled").waitFor();
-  assert.equal(await choose.inputValue(),"personal");
-  assert.equal(await tool.inputValue(),"write");
-  assert.deepEqual(JSON.parse(await args.inputValue()),{title:"合成建議"});
-  assert.equal(calls.filter(([,b])=>b.action==="confirm").length,1);
-  await page.click("#personalMCPPreview");
-  await confirm.waitFor();
-  reject=409;
-  await confirm.click();
-  await status.filter({hasText:"不會自動重送"}).waitFor();
-  assert.ok(await confirm.isHidden());
-  assert.ok(await page.locator("#personalMCPFields").evaluate(el=>el.disabled));
-  count=calls.filter(([,b])=>b.action==="confirm").length;
-  assert.equal(count,2);
-  await page.click("#personalMCPReload");
-  await page.locator("#personalMCPFields:enabled").waitFor();
-  assert.ok(await confirm.isHidden());
-  assert.equal(calls.filter(([,b])=>b.action==="confirm").length,count);
-
-  // Another tab's revision change discards the current proposal. No token or
-  // preview survives a conflict, logout, or panel closure.
+  // Another tab's revision change discards the stale catalog on this tab.
   await page.selectOption("#personalMCPServer","personal");
-  await args.fill('{"title":"待確認"}');
-  await page.click("#personalMCPPreview");
-  await confirm.waitFor();
   const other=await context.newPage();
   await other.goto(origin+"/");
   await other.click("#launcher");
@@ -203,8 +141,7 @@ async function check(browser,width,admin,enabled) {
   await other.click("#personalMCPRemove");
   await other.locator("#personalMCPStatus").filter({hasText:"已移除"}).waitFor();
   await status.filter({hasText:"其他分頁"}).waitFor();
-  assert.ok(await confirm.isHidden());
-  assert.equal(await args.inputValue(),"");
+  assert.ok(await page.locator("#personalMCPFields").evaluate(el=>el.disabled));
   await other.close();
   await page.click("#personalMCPReload");
   await page.locator("#personalMCPFields:enabled").waitFor();
@@ -233,6 +170,6 @@ async function check(browser,width,admin,enabled) {
     await check(browser,375,false,true);
     await check(browser,1280,true,true);
     await check(browser,375,false,false);
-    console.log("Personal MCP registration, auth preview, Ezra, one-time calls and session isolation UI passed");
+    console.log("Personal MCP registration, OAuth, tool discovery and session isolation UI passed");
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

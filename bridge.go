@@ -16,6 +16,10 @@ func (g *accessGate) chatBridge(origin, token string, transport http.RoundTrippe
 	client := &http.Client{Transport: transport, Timeout: 50 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.EscapedPath()
+		if path == "/mcp" {
+			g.nativeMCP(w, r)
+			return
+		}
 		if r.Host != "127.0.0.1:8082" || r.URL.IsAbs() || r.URL.RawQuery != "" || r.URL.ForceQuery || !(r.Method == "GET" && path == "/models" || r.Method == "POST" && (path == "/chat/completions" || path == "/embeddings")) {
 			denyUI(w)
 			return

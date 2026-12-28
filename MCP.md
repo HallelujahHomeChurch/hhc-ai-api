@@ -2,11 +2,11 @@
 
 ## 分工
 
-使用者從聊天欄輸入 `/mcp 想查的項目` 或點「同工工具 → 唯讀工具」，選擇已登錄的查詢。確認預覽前，系統僅向共用模型送出這次問題、核准選項、全域規則和對應的共用 Skill。遠端別名查詢的預覽會使用一次 Luna 額度。個人雲端工具直接預覽關鍵字，不使用模型。模型只能回傳一個選項序號。使用者看到實際工具、別名參數後按確認，伺服器才連線。回傳結果用純文字顯示收到時間，不回送模型、不寫聊天歷史，也不代表下次查詢的即時值。
+使用者直接在 Open WebUI 聊天輸入需求。原生 Function Calling 會探索本人可用的 MCP 與 Skills，由模型調用並依回傳結果繼續回答。Ezra 是共用人格。
 
-- AI API 處理模型選擇、供應商認證、額度、計費、用量及既有資料責任。推論身分不持有 MCP 認證，也不存取登入代理的兩張 MCP 表。LINE 和 CMS 繼續用自己的服務身分。
-- WebUI 保留私人聊天及 Skills。account 代理作為 MCP client，負責驗權、套用 Skill、預覽、確認和結果隔離。禁止從聊天傳入伺服器、廣域權杖、任意工具名或自由格式指令。Open WebUI 的原生管理介面、任意工具及直接連線維持停用。
-- 服務擁有者提供遠端 [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 和 [tools/list 及 tools/call](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)。認證、私有清冊、執行、重播防護和業務稽核由服務負責。
+- AI API 處理模型選擇、供應商認證、額度、計費、用量及既有資料責任。推論端接受標準 function tools 和結果訊息，不持有 MCP 認證。LINE 和 CMS 繼續使用自己的服務身分。
+- Open WebUI 使用原生工具伺服器 `server:mcp:hhc`。account 在 loopback 提供 MCP，使用目前的 WebUI session 查驗本人、HHC 角色及授權；外部 OAuth 延用本人已授權的加密連結。
+- 服務擁有者提供遠端 Streamable HTTP 及 tools/list、tools/call。業務驗權、執行和稽核由服務負責。
 
 ## 新增相容工具
 
@@ -24,23 +24,19 @@
 
 3. 首次掛載需要受保護的部署預覽和權限驗收。以後已相容的工具更新登錄資料和 Skill 即可，無須修改 AI API 或為每個工具新增路由。程式每次重讀已掛載版本。雲端固定版本換版仍需受控發布，沒有自動輪替。新認證協定、寫入、二進位檔和非同步作業需擴充平台契約。此版沒有 OneDrive 寫權，也沒有安裝正式 MCP Server。
 
-4. 全域管理員在「同工工具 → MCP 管理」選取已核准的網址、認證設定檔及工具。測試探索只檢查共用 Skill 和遠端工具清單。個人 OAuth 只檢查設定檔，不會替同工授權。指定開放對象並確認後才生效。管理員可將 user 收緊為 admin，不能放寬原本只限 admin 的工具。
+4. 全域管理員在「教會設定與服務 → MCP 管理」選取已核准的網址、認證設定檔及工具。測試探索只檢查共用 Skill 和遠端工具清單。個人 OAuth 只檢查設定檔，不會替同工授權。指定開放對象並確認後才生效。管理員可將 user 收緊為 admin，不能放寬原本只限 admin 的工具。
 5. 所有工具預設停用。啟用時再次檢查，停用不依賴遠端可用。切換時以資料庫版本拒絕舊頁覆蓋，每次變更會作廢所有待確認的查詢及尚未完成的 OAuth 回呼。已發出的請求無法收回，回傳時再次驗權。停用保留個人連結，原持有人在設定檔仍存在時可從「我的連結」解除。移除設定檔前應先處理既有連結。
 6. 管理介面只接受目錄的 ID 和角色，不能貼入任意網址、密鑰或指令。新增目的地、輸入選項或認證需換受保護的目錄版本。只有共用 Skill 的發布、既有項目的啟停及收緊或恢復角色可完全在網頁完成。私人 Skill 只能整理提示內容。
 
-## Ezra 的混合工具調度
+## 原生工具調度
 
-1. 瀏覽器以同源 POST `/hhc/dispatch` 只提交 question。account 查核 HHC 帳號、分頁與角色，以目前使用者身分讀取 Skill 清單。只選取啟用、有版本且使用保留 ID 和名稱的共用 Skill。一般同工的候選清單不含任何後台操作。
-2. account 以原有 WebUI 憑證和用量代碼呼叫私有 POST `/priv/v1/webui/dispatch`。共用模型收到全域規則、需求、可用動作名稱及共用技能說明，不含目錄設定、檔案、私人技能、OAuth 令牌或 HHC 身分。只允許 Luna、非串流、最多 512 輸出 tokens。用量及上游額度用盡時的切換沿用聊天規則。
-3. 推論端只提供固定的 select_action 函式，拒絕呼叫者提供工具定義。僅接受一次函式回覆，參數為清單序號 choice 與查詢片段 query。0 代表無法判斷。負值、越界、非原文片段或多個呼叫均不能驅動工具。
-4. account 重新驗權並查核對應技能或工具。選到純文字 Skill 才讀取當前版本的內容並生成文字，前後版本或權限改變則停止。選到工具時由本人確認前往，再走原處理流程。回覆只顯示於面板。未啟用自主連續執行、背景派工或跨工具傳輸文件。
-
-| 工具 | 介面 | 隔離方式 |
-|---|---|---|
-| NAS | 唯讀服務的 search 和 read 在程序內透過 MCP 呼叫 nas_search 和 nas_read。個人 DSM 模式維持原路徑。 | user、admin 選定 12 個核准目錄之一。伺服器綁定會話、根目錄和本人分頁。只允許查詢字詞或單次檔案代碼。讀取後需本人再確認才送模型。 |
-| 教會後台 | 內建 tools、choices、preview、confirm | 全域 admin 才能看到入口。載入表單前再次列舉可用項目。模型沒有確認票據，不能跳過預覽或執行寫入。 |
-| 已登錄 MCP | 從管理目錄中選已啟用且符合角色的項目 | 重新核對目錄與 Skill，開啟後以指定 ID 檢查工具。個人 OAuth 限本人連結。 |
-| Windows 分檔 | 保留原派工入口，未接入本批調度 | 限 admin，未新增 shell、檔案路徑、投影機或列印。 |
+| 工具 | 角色與行為 |
+|---|---|
+| NAS | user、admin 在 12 個核准的唯讀目錄搜尋及讀取，文件代碼綁定本人及搜尋工作階段。套用 NAS AGENTS.md 和主題索引。 |
+| 教會後台 | admin 可查詢、預覽及執行既有業務操作。寫入使用原生 MCP elicitation，確認一次後重新核對角色、版本及內容。 |
+| 共用 MCP | 依已發布的 Skill、啟用狀態及指定角色探索。個人 OAuth 使用本人連結。 |
+| Windows 分檔 | admin 可查詢本人進度或提交確認的分檔工作。維持工作機主動領件契約。 |
+| 個人 MCP | 探索本人的已登錄服務及 tools/list，依 schema 呼叫並回傳當次工具結果。 |
 
 隔離驗收使用一次性 PostgreSQL 的 AI_TEST_DATABASE_URL 執行 `go test -race -count=1 ./...`。設定 NAS_TEST_PLAYWRIGHT 與 MCP_TEST_PLAYWRIGHT 指向本機 Playwright，另執行 `node hybrid.browser.test.js`、`node mcp.browser.test.js` 和 `node renewal.browser.test.js`。正式驗收須分開核對推論及 WebUI 的修訂、拒絕未授權存取與本人選項。合成測試不代表真實供應商相容性。
 
@@ -79,7 +75,7 @@ Google Drive 是第一個個人 OAuth 來源。沿用相同目錄、共用 Skill
 - 同工在「我的連結」選擇該項目，點「連結 Google Drive」，前往 Google 授權，再回原分頁更新狀態。每次連結以五分鐘一次性 state 與 PKCE 綁定當前 AI 工作階段及工具設定。僅接受 `drive.metadata.readonly`。未取得 refresh token 則拒絕建立連結。
 - 個人授權綁定 HHC 帳號、供應商、租戶、OAuth 用戶端與 scope。登出終止 AI 工作階段，同一人重新登入且仍有權限時可沿用連結。管理員也不能代用。使用前自動續期，同一人並行請求在資料列上序列化。供應商回覆 invalid_grant 時清除連結，暫時故障保留原授權且不重送操作。「解除連結」即清除此帳號在所有裝置上的本地授權，未完成的回呼和舊確認同步失效。Google 端撤銷另由本人管理。
 - 正式啟用前須獨立預覽並核准資料庫、密鑰和掛載。由遷移身分在 hhc_ai 執行 mcp_links.sql，僅授予 hhc_mcp_links 對 ai_mcp_connection 的 SELECT、INSERT、UPDATE 及 ai_mcp_registry 的 SELECT、UPDATE。後者只記錄啟用項目的指紋、角色、版本、最後異動時間及操作者代碼。登入代理單獨掛入 HHC_MCP_DATABASE_URL（postgresql、sslmode=verify-full）和 HHC_MCP_DATA_KEY（Key Vault 的獨立隨機 32 bytes，標準 Base64）。授權資料以 AES-256-GCM 加密並綁定所有者及連結版本。部署不自動建表。更換資料金鑰前須另行規劃重加密和索引搬移，直接更換會使舊連結失效。停用時移除目錄與專用掛載。
-- [Google 遠端 MCP 公告範圍](https://drivemcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1self) 缺少 drive.metadata.readonly，故使用與 OneDrive 相同的程序內 MCP，只呼叫 [Drive files.list](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list)。指定 files(name)、排除垃圾桶、最多十筆，僅顯示檔名。不讓模型組查詢式，不將檔名或結果傳給模型。更換連結、切換工作階段、改參數、撤權或重送均不得沿用舊確認。
+- [Google 遠端 MCP 公告範圍](https://drivemcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1self) 缺少 drive.metadata.readonly，故使用與 OneDrive 相同的程序內 MCP，只呼叫 [Drive files.list](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list)。指定 files(name)、排除垃圾桶、最多十筆，僅顯示檔名。不讓模型組查詢式，工具結果只傳當次對話的模型。更換連結、切換工作階段、改參數、撤權或重送均不得沿用舊確認。
 - 隔離驗收須將 AI_TEST_DATABASE_URL 指向可拋棄的 PostgreSQL，再以 `go test -race -run 'TestCloudOffline|TestOneDriveMCP|TestCanvaMCP|TestDurableMCPGrant|TestDriveMetadataOnly|TestPersonalMCPIsolation|TestMCP' .` 和 `node mcp.browser.test.js` 執行。真實驗收需另核對 Google 專案與同意畫面、組織政策、實際工具清單與回傳格式，先限測試帳號與無敏感性的檔名。沒有登入代理專用的正式掛載、發布預覽與回復證據前不得開通。
 
 ### OneDrive 與 Canva
@@ -98,10 +94,10 @@ Google Drive 是第一個個人 OAuth 來源。沿用相同目錄、共用 Skill
 
 ## 我的 MCP（個人遠端工具）
 
-同工和全域管理員在同工工具中均可新增本人使用的公網 HTTPS Streamable HTTP MCP 服務。直接選擇無認證、Bearer、X-API-Key 或 OAuth。OAuth 先探索資源及發行者中繼資料，支援服務端動態註冊或依畫面提供的回呼網址自行登錄 Client ID/Secret。回呼依發行者區分，驗證 PKCE、一次性 state、登入工作階段、本人及設定版本；要求並加密保存 refresh token。使用時自動續期，遠端撤權需重新連結。金鑰類認證須由本人更新，移除即可清除本地設定和憑證。供應商授權可另在供應商端撤銷。
+同工和全域管理員在左側教會設定與服務中均可新增本人使用的公網 HTTPS Streamable HTTP MCP 服務。直接選擇無認證、Bearer、X-API-Key 或 OAuth。OAuth 先探索資源及發行者中繼資料，支援服務端動態註冊或依畫面提供的回呼網址自行登錄 Client ID/Secret。回呼依發行者區分，驗證 PKCE、一次性 state、登入工作階段、本人及設定版本；要求並加密保存 refresh token。使用時自動續期，遠端撤權需重新連結。金鑰類認證須由本人更新，移除即可清除本地設定和憑證。供應商授權可另在供應商端撤銷。
 
 - 使用原 ai_mcp_connection 表的獨立每人 HMAC 擁有者代碼與 AES-GCM 密文，不增加資料庫權限或遷移。設定、工具和權杖一起加密，其他同工與管理員均無跨帳號查詢入口。更新採版本及密文比較，續期在同一資料列鎖定並保存旋轉後的 refresh token。
 - 個人登錄不改動正式共用 MCP 目錄。探索使用 tools/list，最多 5 頁、256 個候選；每次保留最多 32 個相容工具，並可輸入關鍵字篩選後重新探索。每人最多 8 個服務、合計 64 個已探索工具且須符合加密記錄大小限制。使用 JSON Schema 實際驗證參數，拒絕遠端及無界 schema 引用、重複欄位與不精確數值。使用 bounded text/structured JSON 回覆。
-- 可直接選工具及填參數，或使用 /ezra。Ezra 將本人可用工具的名稱與描述及當次需求交給共用模型選擇一項，再以選中工具的 schema 產生建議參數。提示中不得放入秘密。模型不取得登入憑證、端點設定或其他帳號工具。本人可修改建議的 JSON，預覽時顯示目的地、工具及確切參數；每次呼叫須明確確認，有寫入／未知風險的工具均提示遠端可能變更或刪除資料。伺服器直接回傳純文字，結果不自動再送模型。請只登錄可信任的服務，MCP 遠端所宣告的唯讀資訊不能保證其真實行為。
-- 網路只允許公網 HTTPS 標準連接埠，實際 DNS 回應逐筆驗證、鎖定 IP 連線，拒絕非公網及特殊用途位址、教會與 Azure 管理網域、重新導向及環境 Proxy。每個請求只送該服務憑證，拒絕任意身分標頭、伺服器發起的互動或本機工具。每次確認重新探索比對工具及 schema；不自動重送操作。發出後才撤權無法收回遠端行為，禁止回傳已撤權的結果。
+- 本人連結後，原生 MCP 工具清單依該帳號動態探索。模型依工具 schema 呼叫，不取得登入憑證、端點設定或他人授權；成功結果會回到當次對話。請只登錄可信任的服務，遠端工具所宣告的唯讀資訊不能保證實際行為。
+- 網路只允許公網 HTTPS 標準連接埠，實際 DNS 回應逐筆驗證、鎖定 IP 連線，拒絕非公網及特殊用途位址、教會與 Azure 管理網域、重新導向及環境 Proxy。每個請求只送該服務憑證，拒絕任意身分標頭、伺服器發起的互動或本機工具。每次調用重新核對登錄版本與工具 schema；不自動重送操作。發出後才撤權無法收回遠端行為，禁止回傳已撤權的結果。
 - 新的相容服務可由本人直接設定，無須改程式或 PR。此版本不執行 stdio、任意 shell、內網個人 MCP、特殊認證協定、二進位或異步操作。供應商未提供相容 metadata、refresh token、DCR 或已登錄 Client ID 時，OAuth 可能須先在供應商端完成註冊；實際供應商相容性逐項驗收。

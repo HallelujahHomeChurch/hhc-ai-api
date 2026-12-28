@@ -139,7 +139,11 @@ func TestDispatchSessionAndSkill(t *testing.T) {
 		}
 		r.Header.Set("X-Document-Session", tab)
 		w := httptest.NewRecorder()
-		g.workspace(w, r, v)
+		if tab != tabID(r) {
+			g.workspace(w, r, v)
+		} else {
+			g.dispatch(w, r, v)
+		}
 		if w.Code != want {
 			t.Fatalf("got %d want %d", w.Code, want)
 		}

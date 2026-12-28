@@ -113,10 +113,9 @@ func TestPersonalMCPPanelAndDispatch(t *testing.T) {
 	if e != nil {
 		t.Fatal("reload")
 	}
-	raw = send("/hhc/dispatch", `{"question":"找 fixture"}`, 200)
-	var got dispatchResult
-	if json.Unmarshal(raw, &got) != nil || !personal || got.Kind != "personal_mcp" || got.ID != server || got.Tool != "find" || string(got.Arguments) != `{"query":"fixture"}` {
-		t.Fatalf("dispatch result %s", raw)
+	send("/hhc/dispatch", `{"question":"找 fixture"}`, 403)
+	if personal {
+		t.Fatal("retired dispatch reached inference")
 	}
 	raw = send(personalMCPPath, fmt.Sprintf(`{"action":"preview","id":%q,"revision":%q,"tool":"find","arguments":{"query":"fixture"}}`, server, p.revision), 200)
 	var preview struct{ Ticket string }

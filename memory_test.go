@@ -57,7 +57,7 @@ func TestPersonalMemory(t *testing.T) {
 			t.Fatalf("want %d got %d", code, w.Code)
 		}
 		var out map[string]any
-		if code == 200 && (json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out) != 6) {
+		if code == 200 && (json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out) != 7) {
 			t.Fatal("unexpected view")
 		}
 		return out
@@ -96,7 +96,7 @@ func TestPersonalMemory(t *testing.T) {
 	memory := func(id, text string) string { return g.personalize(r, a, id, text) }
 	for _, prefix := range []string{"temporary:", "local:"} {
 		temp := httptest.NewRequest("POST", "/", strings.NewReader(`{"chat_id":"`+prefix+`abc","model":"hhc-chat","messages":[{"role":"user","content":"請用英文回答"}]}`))
-		if !filterChat(temp, defaultPolicy, nil, memory) || reads != readBefore {
+		if !filterChat(temp, defaultPolicy, nil, memory, nativeFeatures{}) || reads != readBefore {
 			t.Fatal("temporary")
 		}
 	}
@@ -104,7 +104,7 @@ func TestPersonalMemory(t *testing.T) {
 		body := strings.Replace(fixtureTurn, "同工測試", "請用英文回答", 1)
 		body = strings.Replace(body, "29589e4b-83eb-47c8-8fbc-bda81450e64a", id, 1)
 		in := httptest.NewRequest("POST", "/", strings.NewReader(body))
-		if !filterChat(in, defaultPolicy, func(string) bool { return true }, memory) {
+		if !filterChat(in, defaultPolicy, func(string) bool { return true }, memory, nativeFeatures{}) {
 			t.Fatal("chat")
 		}
 		raw, _ := io.ReadAll(in.Body)
