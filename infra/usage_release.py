@@ -86,7 +86,7 @@ def verify_app(app, sub, kind, digest, forwarding, bindings, change=None, after=
     else:
         projected = change.project(app, after) if change else app
         nas.verify(projected, sub, digest, *bindings, "restricted")
-        chat = files.index(p["template"]["containers"])["chat"]
+        chat = files.index(projected["properties"]["template"]["containers"])["chat"]
         env = files.index(chat["env"])
         require(not chat.get("command") and not chat.get("args"))
         require(env.get(FORWARD["name"]) == (FORWARD if forwarding else None))
@@ -186,8 +186,13 @@ def main():
     mcp_pins = env.pop("MCP_VERSION_PINS", "")
     require(bool(mcp_pins) == (stage in mcp.STATES))
     dispatch_pin = env.pop("DISPATCH_ACCOUNT_BASE", "")
-    require(bool(dispatch_pin) == (stage in mcp.DISPATCH))
-    change = worker.Transition(stage, sub, target, raw, mcp_pins, dispatch_pin) if raw else None
+    native_base = env.pop("NATIVE_BASE", "")
+    mcp_desired = env.pop("MCP_CONFIG_DESIRED", "")
+    require(bool(dispatch_pin) == (stage in mcp.DISPATCH and stage not in mcp.NATIVE_UI))
+    require(bool(native_base) == (stage in mcp.NATIVE_UI))
+    require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
+    change = worker.Transition(stage, sub, target, raw, mcp_pins, dispatch_pin, native_base, mcp_desired) if raw else None
+    dispatch_pin = native_base or dispatch_pin
     pins = json.loads(env["PINS"])
     b.parameters("migrate", pins, {}, {"api": target})
     base = files.binding(env.pop("NAS_BINDING"))
@@ -225,7 +230,7 @@ def main():
         api, account = source_images(stage, target, change)
         active(apps["inference"], "inference", api, False, rollback and kind == "inference")
         active(apps["webui"], "webui", account, forwarding, rollback and kind == "webui")
-        if stage == mcp.CLEANUP:
+        if stage in (mcp.CLEANUP, *mcp.CONFIG_CLEANUPS):
             mcp.only_current(read("webui", "/revisions"), apps["webui"]["properties"]["latestReadyRevisionName"])
         proof = None
         if kind == "migrate" or execution:
@@ -244,7 +249,18 @@ def main():
         old, new = (target, baseline) if rollback else (baseline, target)
         if change:
             old, new = change.before, change.after
-            if stage in mcp.NATIVE:
+            if stage in mcp.CONFIG_STAGES:
+                binding = change.mcp
+                print("Native MCP config only. API pinned", change.api, "account", target, flush=True)
+                for label, pins_binding in (("Current baseline", binding.current), ("Desired", binding.desired)):
+                    print(label, [(ref["name"], ref["keyVaultUrl"].rsplit("/", 1)[1]) for ref in pins_binding.refs
+                                  if ref["name"] in {pins_binding.names.get("catalog"), pins_binding.names.get(mcp.CANVA)}], flush=True)
+                print("Active mounts", binding.active(after=True).volume["secrets"], "unused refs",
+                      "removed" if stage in mcp.CONFIG_CLEANUPS else "retained pending cleanup", flush=True)
+            elif stage in mcp.INTEGRATED:
+                print("Integrated native MCP, skills and memory settings.",
+                      "Inference pinned", change.api, "account image and reviewed chat environment only", flush=True)
+            elif stage in mcp.NATIVE:
                 print("Native function calling stage. API baseline", worker.PERSONAL_BASE,
                       "account baseline", change.account_base, flush=True)
             elif stage in mcp.PERSONAL:
@@ -292,7 +308,7 @@ def main():
     delta = body["properties"]
     expected_config = {**old_props["configuration"], **delta.get("configuration", {})}
     expected_template = delta.get("template", old_props["template"])
-    cleanup = stage in (worker.CLEANUP, mcp.CLEANUP)
+    cleanup = stage in (worker.CLEANUP, mcp.CLEANUP, *mcp.CONFIG_CLEANUPS)
     expected_identity = previous["identity"]
     if change and change.mcp:
         expected_identity = change.mcp.expected_identity(expected_identity)
@@ -318,6 +334,8 @@ def main():
         require(actual_config == normalized_config(expected_config))
         require(files.normalize(p["template"]) == files.normalize(expected_template))
         active(current, kind, new, bool(change) or not rollback, after=True)
+        if stage in mcp.CONFIG_CLEANUPS:
+            mcp.only_current(read("webui", "/revisions"), p["latestReadyRevisionName"])
         if dispatch_pin:
             other = "webui" if kind == "inference" else "inference"
             sibling = read(other)

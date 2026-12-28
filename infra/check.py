@@ -3,6 +3,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from worker_release import NATIVE_BASE_ENV, NATIVE_INTEGRATED_ENV
 
 def read(filename):
     return json.loads(Path(filename).read_text())
@@ -81,4 +82,9 @@ for k in ("ENABLE_CODE_EXECUTION","ENABLE_CODE_INTERPRETER","ENABLE_FUNCTIONS","
     assert env["chat"][k]["value"]=="false"
 assert env["chat"]["WEBUI_AUTH_TRUSTED_ROLE_HEADER"]["value"]=="X-Staff-Role"
 assert env["chat"]["WEBUI_AUTH_TRUSTED_EMAIL_HEADER"]["value"]=="X-Staff-Email"
+# Bootstrap remains conservative. Native integrations are an explicit reviewed
+# delta over the Phase 1 revision, never an implicit new deployment default.
+for key in NATIVE_INTEGRATED_ENV:
+    assert env["chat"].get(key) == ({"value": NATIVE_BASE_ENV[key]} if key in NATIVE_BASE_ENV else None)
+assert env["chat"]["DEFAULT_MODEL_PARAMS"]["value"] == '{"function_calling":"native"}'
 print("Private inference, migration, login and UI boundaries verified")

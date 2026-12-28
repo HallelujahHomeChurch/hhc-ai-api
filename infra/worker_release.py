@@ -28,8 +28,65 @@ STATES = {DEPLOY: ("off", "bound"), ROLLBACK: ("bound", "detached"), CLEANUP: ("
 ENV = {"name": "HHC_WORKER_TOKEN", "secretRef": "worker-token"}
 
 
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+NATIVE_BASE_ENV = {
+    "ENABLE_MEMORIES": "false",
+    "ENABLE_TOOL_SERVERS": "false",
+    "DEFAULT_MODEL_METADATA": compact({"capabilities": {"builtin_tools": False, "vision": False,
+                                                       "file_upload": False}}),
+}
+# The builtinTools categories come from Open WebUI v0.14.2 utils/tools.py;
+# upstream defaults unspecified categories to enabled.
+BUILTIN_TOOLS = {key: key in ("skills", "memory") for key in (
+    "artifacts", "automations", "calendar", "canvas", "channels", "chats", "code_interpreter",
+    "files", "image_generation", "knowledge", "memory", "models", "notes", "notifications",
+    "skills", "subagents", "tasks", "time", "todos", "tools", "user_input", "users",
+    "video_generation", "visualizations", "web_search")}
+NATIVE_INTEGRATED_ENV = {
+    "ENABLE_MEMORIES": "true",
+    "ENABLE_TOOL_SERVERS": "true",
+    "DEFAULT_MODEL_METADATA": compact({"capabilities": {"builtin_tools": True, "vision": False,
+                                                       "file_upload": False},
+                                       "toolIds": ["server:mcp:hhc"], "builtinTools": BUILTIN_TOOLS}),
+    "TOOL_SERVER_CONNECTIONS": compact([{
+        "type": "mcp", "url": "http://127.0.0.1:8082/mcp", "path": "", "auth_type": "session", "key": "",
+        "info": {"id": "hhc", "name": "HHC 工具"},
+        "config": {"enable": True, "access_grants": [{"principal_type": "user", "principal_id": "*",
+                                                      "permission": "read"}]},
+    }]),
+    "DEFAULT_INTERFACE_SETTINGS": compact({"memory": False}),
+    "ENABLE_MEMORY_BACKGROUND_REVIEW": "false",
+    "MEMORIES_USER_CHAR_LIMIT": "4096",
+    "EMBEDDING_ENGINE": "openai",
+    "EMBEDDING_MODEL": "text-embedding-3-small",
+    "EMBEDDING_OPENAI_API_BASE_URL": "http://127.0.0.1:8082",
+    "EMBEDDING_OPENAI_API_KEY": "local-only",
+    "EMBEDDING_BATCH_SIZE": "8",
+}
+
+
+def native_env(chat, integrated, destination):
+    """Verify the exact reviewed settings, then change only those settings."""
+    entries = files.index(chat["env"])
+    source = NATIVE_INTEGRATED_ENV if integrated else NATIVE_BASE_ENV
+    target = NATIVE_INTEGRATED_ENV if destination else NATIVE_BASE_ENV
+    for key in NATIVE_INTEGRATED_ENV:
+        entry = entries.get(key)
+        require(entry == (dict(name=key, value=source[key]) if key in source else None))
+        if key not in target:
+            if entry is not None:
+                chat["env"].remove(entry)
+        elif entry is None:
+            chat["env"].append(dict(name=key, value=target[key]))
+        else:
+            entry["value"] = target[key]
+
+
 class Transition:
-    def __init__(self, stage, sub, target, raw, mcp_pins="", dispatch_pin=""):
+    def __init__(self, stage, sub, target, raw, mcp_pins="", dispatch_pin="", native_base="", mcp_desired=""):
         def unique(pairs):
             require(len(dict(pairs)) == len(pairs))
             return dict(pairs)
@@ -38,7 +95,10 @@ class Transition:
         require(set(cfg) == {"usageDigest", "version"})
         require(re.fullmatch("[0-9a-f]{64}", cfg["usageDigest"]) and cfg["usageDigest"] != target)
         require(re.fullmatch("[0-9a-f]{32}", cfg["version"]))
-        require(bool(dispatch_pin) == (stage in mcp.DISPATCH))
+        require(bool(dispatch_pin) == (stage in mcp.DISPATCH and stage not in mcp.NATIVE_UI))
+        require(bool(native_base) == (stage in mcp.NATIVE_UI))
+        require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
+        dispatch_pin = native_base or dispatch_pin
         self.stage, self.target, self.dispatch_pin = stage, target, dispatch_pin
         self.account_base = dispatch_pin
         self.source, self.destination = STATES[stage]
@@ -47,7 +107,8 @@ class Transition:
         self.before = target if self.source == "bound" else self.usage
         self.after = target if self.destination == "bound" else self.usage
         require(bool(mcp_pins) == (stage in mcp.STATES))
-        self.mcp = mcp.Binding(stage, sub, target, mcp_pins) if mcp_pins else None
+        self.mcp = (mcp.ConfigChange(stage, sub, target, mcp_pins, mcp_desired) if mcp_desired else
+                    mcp.Binding(stage, sub, target, mcp_pins) if mcp_pins else None)
         if self.mcp:
             require(target not in (BOUND_IMAGE, HISTORY_IMAGE, SESSION_IMAGE, VIEW_IMAGE))
             self.api = BOUND_IMAGE
@@ -74,6 +135,11 @@ class Transition:
                     self.before, self.after = ((target, base) if stage.endswith("-rollback")
                                                else (base, target))
                     self.api = self.before if api_step else target
+                if stage in mcp.NATIVE_UI:
+                    require(native_base not in (PERSONAL_BASE, NATIVE_ACCOUNT_BASE))
+                    self.api = native_base
+                if stage in mcp.CONFIG_STAGES:
+                    self.before = self.after = target
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
             base = BOUND_IMAGE
             if stage in (SESSION, UNDO_SESSION):
@@ -96,11 +162,16 @@ class Transition:
         state = self.destination if after else self.source
         projected = deepcopy(app)
         p = projected["properties"]
-        if self.stage in mcp.NATIVE:
+        if self.stage in (*mcp.NATIVE, *mcp.NATIVE_UI):
             chat = files.index(p["template"]["containers"])["chat"]
             mode = files.index(chat["env"])[MODE]
-            native = mcp.DISPATCH[self.stage] == "webui" and after != self.stage.endswith("-rollback")
-            require(mode == dict(name=MODE,value=json.dumps({"function_calling":"native" if native else "legacy"},separators=(",",":"))))
+            native = self.stage in mcp.NATIVE_UI or (
+                mcp.DISPATCH[self.stage] == "webui" and after != self.stage.endswith("-rollback"))
+            require(mode == dict(name=MODE, value=compact({"function_calling": "native" if native else "legacy"})))
+            if self.stage in mcp.INTEGRATED:
+                native_env(chat, after != self.stage.endswith("-rollback"), False)
+            if self.stage in mcp.CONFIG_STAGES:
+                native_env(chat, True, False)
         if self.mcp:
             self.mcp.project(projected, after)
         if self.mcp or self.stage in (REFRESH, REVERT, *IMAGE_ONLY):
@@ -128,6 +199,8 @@ class Transition:
         return projected
 
     def patch(self, app):
+        if self.stage in mcp.CONFIG_STAGES:
+            return self.mcp.patch(app)
         if self.dispatch_pin:
             template = app["properties"]["template"]
             name = "inference" if mcp.DISPATCH[self.stage] == "inference" else "account"
@@ -136,6 +209,10 @@ class Transition:
                 mode = "legacy" if self.stage.endswith("-rollback") else "native"
                 chat = files.index(template["containers"])["chat"]
                 files.index(chat["env"])[MODE]["value"] = json.dumps({"function_calling":mode},separators=(",",":"))
+            if self.stage in mcp.INTEGRATED:
+                chat = files.index(template["containers"])["chat"]
+                rollback = self.stage.endswith("-rollback")
+                native_env(chat, rollback, not rollback)
             return {"properties": {"template": template}}
         if self.mcp:
             return self.mcp.patch(app)
