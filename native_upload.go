@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/xml"
 	"io"
 	"mime"
@@ -121,23 +122,27 @@ func nativeUploadAllowed(data []byte, name string) bool {
 	// The native loader handles extraction. Bound the ZIP and spreadsheet
 	// expansion before sending it to pandas, which materializes sparse ranges.
 	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil || len(z.File) > 4096 {
+	return err == nil && nativeOfficeAllowed(z, ext, nativeFileSize, nil, worksheetArea)
+}
+
+func nativeOfficeAllowed(z *zip.Reader, ext string, maximum uint64, verify func(*zip.File) bool, area func(*zip.File) int) bool {
+	if len(z.File) > 4096 {
 		return false
 	}
 	root := map[string]string{".xlsx": "xl/workbook.xml", ".docx": "word/document.xml", ".pptx": "ppt/presentation.xml"}[ext]
 	seen := map[string]bool{}
-	remaining := uint64(nativeFileSize)
+	remaining := maximum
 	cells := 250000
 	for _, part := range z.File {
 		key := part.Name
 		if seen[key] || path.Clean(key) != strings.TrimSuffix(key, "/") || strings.HasPrefix(key, "../") || strings.HasPrefix(key, "/") || strings.Contains(key, "\\") ||
-			part.Flags&1 != 0 || strings.HasSuffix(strings.ToLower(key), "vbaproject.bin") || part.UncompressedSize64 > remaining {
+			part.Flags&1 != 0 || strings.HasSuffix(strings.ToLower(key), "vbaproject.bin") || part.UncompressedSize64 > remaining || (verify != nil && !verify(part)) {
 			return false
 		}
 		remaining -= part.UncompressedSize64
 		seen[key] = true
 		if ext == ".xlsx" && strings.HasPrefix(key, "xl/worksheets/") && strings.HasSuffix(key, ".xml") {
-			n := worksheetArea(part)
+			n := area(part)
 			if n < 0 || n > cells {
 				return false
 			}
@@ -148,13 +153,27 @@ func nativeUploadAllowed(data []byte, name string) bool {
 }
 
 func worksheetArea(part *zip.File) int {
+	return worksheetAreaContext(context.Background(), part)
+}
+
+func worksheetCell(ref string) (int, int, bool) {
+	col, i := 0, 0
+	for i < len(ref) && ref[i] >= 'A' && ref[i] <= 'Z' && i < 3 {
+		col = 26*col + int(ref[i]-'A') + 1
+		i++
+	}
+	row, err := strconv.Atoi(ref[i:])
+	return row, col, err == nil && col > 0 && col <= 16384 && row > 0 && row <= 1048576
+}
+
+func worksheetAreaContext(ctx context.Context, part *zip.File) int {
 	stream, err := part.Open()
 	if err != nil {
 		return -1
 	}
 	defer stream.Close()
-	dec := xml.NewDecoder(stream)
-	rows, cols := 0, 0
+	dec := xml.NewDecoder(nativeUploadReader{ctx, stream})
+	rows, cols, rowIndex, physicalRows := 0, 0, 0, 0
 	for {
 		t, e := dec.Token()
 		if e == io.EOF {
@@ -164,25 +183,57 @@ func worksheetArea(part *zip.File) int {
 			return -1
 		}
 		start, ok := t.(xml.StartElement)
-		if !ok || start.Name.Local != "c" {
+		if !ok || (start.Name.Local != "c" && start.Name.Local != "dimension" && start.Name.Local != "row") {
 			continue
 		}
 		var ref string
+		foundRef := false
 		for _, a := range start.Attr {
-			if a.Name.Local == "r" {
-				ref = a.Value
+			if a.Name.Space == "" && (a.Name.Local == "r" && start.Name.Local != "dimension" || a.Name.Local == "ref" && start.Name.Local == "dimension") {
+				if foundRef {
+					return -1
+				}
+				foundRef, ref = true, a.Value
 			}
 		}
-		col, i := 0, 0
-		for i < len(ref) && ref[i] >= 'A' && ref[i] <= 'Z' && i < 3 {
-			col = 26*col + int(ref[i]-'A') + 1
-			i++
+		if start.Name.Local == "row" {
+			physicalRows++
+			if ref == "" {
+				rowIndex++
+			} else {
+				row, err := strconv.Atoi(ref)
+				if err != nil || row < 1 || row > 1048576 {
+					return -1
+				}
+				rowIndex = row
+			}
+			if rowIndex > 1048576 {
+				return -1
+			}
+			rows, cols = max(rows, rowIndex, physicalRows), max(cols, 1)
+		} else {
+			if start.Name.Local == "dimension" {
+				first, last, rangeRef := strings.Cut(ref, ":")
+				firstRow, firstCol, ok := worksheetCell(first)
+				if !ok {
+					return -1
+				}
+				if rangeRef {
+					lastRow, lastCol, ok := worksheetCell(last)
+					if !ok || lastRow < firstRow || lastCol < firstCol {
+						return -1
+					}
+					ref = last
+				}
+			}
+			row, col, ok := worksheetCell(ref)
+			if !ok {
+				return -1
+			}
+			rows, cols = max(rows, row), max(cols, col)
 		}
-		row, e := strconv.Atoi(ref[i:])
-		if e != nil || col == 0 || col > 16384 || row < 1 || row > 1048576 {
+		if int64(rows)*int64(cols) > 250000 {
 			return -1
 		}
-		rows = max(rows, row)
-		cols = max(cols, col)
 	}
 }

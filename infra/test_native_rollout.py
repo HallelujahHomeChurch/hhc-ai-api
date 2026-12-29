@@ -48,7 +48,8 @@ class Native(unittest.TestCase):
         n.files.index(account["env"])["HHC_AI_URL"]["value"] = "https://" + n.HOST
         chat = container(apps,"webui","chat")
         seen = n.files.index(chat["env"])
-        for key, value in {**n.REQUIRED, **n.OLD_VALUES}.items():
+        for key, value in {**n.REQUIRED, **n.OLD_VALUES, **dict.fromkeys(n.BACKGROUND_TASK_NAMES,"false"),
+                            "ENABLE_IMAGE_GENERATION":"false"}.items():
             if key not in seen:
                 chat["env"].append(dict(name=key, value=value))
         chat["env"].extend([dict(name="DATABASE_URL", secretRef="database"), dict(name="WEBUI_SECRET_KEY",secretRef="session")])
@@ -245,6 +246,237 @@ class Native(unittest.TestCase):
                 sharing.preview(drift)
             with self.assertRaises(ValueError):
                 account.preview(drift)
+
+    def test_official_background_tasks_are_independent(self):
+        self.advance("inference")
+        self.advance("webui")
+        original=deepcopy(self.official_update("skill-sharing").preview(self.apps)[2])
+        tasks=self.official_update("background-tasks")
+        digest,body,enabled=tasks.preview(original)
+        expected=deepcopy(original)
+        env=n.files.index(container(expected,"webui","chat")["env"])
+        for name in n.BACKGROUND_TASK_NAMES:
+            env[name]["value"]="true"
+        self.assertEqual(enabled,expected)
+        self.assertEqual(body,{"properties":{"template":expected["webui"]["properties"]["template"]}})
+        self.assertEqual(digest,tasks.preview(original)[0])
+        with self.assertRaises(ValueError):
+            tasks.preview(enabled)
+        rollback=self.official_update("background-tasks-rollback")
+        self.assertEqual(rollback.preview(enabled)[2],original)
+        account=self.official_update("account")
+        upgraded=account.preview(enabled)[2]
+        self.assertEqual(container(upgraded,"webui","chat"),container(enabled,"webui","chat"))
+        config=self.official_update("mcp-config",
+            MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16}))
+        configured=config.preview(enabled)[2]
+        self.assertEqual(container(configured,"webui","chat"),container(enabled,"webui","chat"))
+        sharing_rollback=self.official_update("skill-sharing-rollback")
+        unshared=sharing_rollback.preview(enabled)[2]
+        self.assertTrue(all(n.files.index(container(unshared,"webui","chat")["env"])[k]["value"]=="true"
+                            for k in n.BACKGROUND_TASK_NAMES))
+        drift=deepcopy(original)
+        n.files.index(container(drift,"webui","chat")["env"])[n.BACKGROUND_TASK_NAMES[0]]["value"]="true"
+        with self.assertRaises(ValueError):
+            tasks.preview(drift)
+        with self.assertRaises(ValueError):
+            account.preview(drift)
+
+    def test_official_attachment_capacity_independent(self):
+        self.advance("inference")
+        self.advance("webui")
+        self.apps=self.official_update("skill-sharing").preview(self.apps)[2]
+        self.apps=self.official_update("background-tasks").preview(self.apps)[2]
+        before=deepcopy(self.apps)
+        capacity=self.official_update("attachment-capacity")
+        digest,body,raised=capacity.preview(before)
+        expected=deepcopy(before)
+        entries=n.files.index(container(expected,"webui","chat")["env"])
+        for key,value in n.ATTACHMENT_CAPACITY_RAISED.items():
+            entries[key]["value"]=value
+        self.assertEqual(raised,expected)
+        self.assertEqual(body,{"properties":{"template":expected["webui"]["properties"]["template"]}})
+        self.assertEqual(digest,capacity.preview(before)[0])
+        rollback=self.official_update("attachment-capacity-rollback")
+        self.assertEqual(rollback.preview(raised)[2],before)
+        account=self.official_update("account")
+        self.assertEqual(container(account.preview(raised)[2],"webui","chat"),container(raised,"webui","chat"))
+        config=self.official_update("mcp-config",
+            MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16}))
+        self.assertEqual(container(config.preview(raised)[2],"webui","chat"),container(raised,"webui","chat"))
+        for stage in ("background-tasks-rollback","skill-sharing-rollback"):
+            updated=self.official_update(stage).preview(raised)[2]
+            updated_env=n.files.index(container(updated,"webui","chat")["env"])
+            self.assertTrue(all(updated_env[key]["value"]==value for key,value in n.ATTACHMENT_CAPACITY_RAISED.items()))
+        drift=deepcopy(before)
+        n.files.index(container(drift,"webui","chat")["env"])["FILE_MAX_SIZE"]["value"]="25"
+        with self.assertRaises(ValueError):
+            capacity.preview(drift)
+        with self.assertRaises(ValueError):
+            account.preview(drift)
+
+    def test_official_native_image_generation_order_and_rollback(self):
+        self.advance("inference")
+        self.advance("webui")
+        self.apps=self.official_update("skill-sharing").preview(self.apps)[2]
+        self.apps=self.official_update("background-tasks").preview(self.apps)[2]
+        self.apps=self.official_update("attachment-capacity").preview(self.apps)[2]
+        original=deepcopy(self.apps)
+        with self.assertRaises(ValueError):
+            self.official_update("image-webui").preview(original)
+        inference=self.official_update("image-inference")
+        digest,body,inference_ready=inference.preview(original)
+        expected=deepcopy(original)
+        c=container(expected,"inference","inference")
+        c["image"]=n.ui.image("inference","d2"*32)
+        c["env"].append(deepcopy(n.IMAGE_INFERENCE_ENV))
+        self.assertEqual(inference_ready,expected)
+        self.assertEqual(inference_ready["webui"],original["webui"])
+        self.assertEqual(body,{"properties":{"template":expected["inference"]["properties"]["template"]}})
+        self.assertEqual(digest,inference.preview(original)[0])
+        with self.assertRaises(ValueError):
+            inference.preview(inference_ready)
+        # The provider leg must be pinned to its newly approved digest before
+        # the WebUI can expose the capability.
+        updated_pins=json.dumps({"inference":"d2"*32,"account":IMAGES["api"],"chat":IMAGES["webui"]})
+        with self.assertRaises(ValueError):
+            self.official_update("image-webui").preview(inference_ready)
+        webui=self.official_update("image-webui",OFFICIAL_RELEASE_BASE=updated_pins)
+        ui_digest,ui_body,enabled=webui.preview(inference_ready)
+        self.assertEqual(ui_digest,webui.preview(inference_ready)[0])
+        self.assertEqual(enabled["inference"],inference_ready["inference"])
+        expected=deepcopy(inference_ready)
+        chat=container(expected,"webui","chat")
+        entries=n.files.index(chat["env"])
+        entries["ENABLE_IMAGE_GENERATION"]["value"]="true"
+        entries["DEFAULT_MODEL_METADATA"]["value"]=n.image_model_metadata(True)
+        chat["env"].extend(deepcopy([entry for key,entry in n.IMAGE_WEBUI_PROFILE.items() if key not in n.IMAGE_WEBUI_BASE]))
+        self.assertEqual(enabled,expected)
+        self.assertEqual(ui_body,{"properties":{"template":expected["webui"]["properties"]["template"]}})
+        meta=json.loads(entries["DEFAULT_MODEL_METADATA"]["value"])
+        self.assertTrue(meta["capabilities"]["image_generation"])
+        self.assertTrue(meta["builtinTools"]["image_generation"])
+        self.assertEqual(meta["defaultFeatureIds"],["web_search"])
+        self.assertIn(dict(name="IMAGES_OPENAI_API_KEY",secretRef="native-embedding"),chat["env"])
+        rollback_inference=self.official_update("image-inference-rollback")
+        with self.assertRaises(ValueError):
+            rollback_inference.preview(enabled)
+        rollback_webui=self.official_update("image-webui-rollback",OFFICIAL_RELEASE_BASE=updated_pins)
+        self.assertEqual(rollback_webui.preview(enabled)[2],inference_ready)
+        self.assertEqual(rollback_inference.preview(inference_ready)[2],original)
+        # Other config and account releases keep the image settings intact.
+        for stage in ("attachment-capacity-rollback","skill-sharing-rollback","background-tasks-rollback","account"):
+            next_apps=self.official_update(stage,OFFICIAL_RELEASE_BASE=updated_pins).preview(enabled)[2]
+            next_env=n.files.index(container(next_apps,"webui","chat")["env"])
+            self.assertTrue(all(next_env[k]==v for k,v in n.IMAGE_WEBUI_PROFILE.items()))
+            self.assertEqual(next_apps["inference"],enabled["inference"])
+        config=self.official_update("mcp-config",OFFICIAL_RELEASE_BASE=updated_pins,
+            MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16}))
+        next_apps=config.preview(enabled)[2]
+        self.assertEqual(container(next_apps,"webui","chat"),container(enabled,"webui","chat"))
+        # Drift to a broader capability, invalid key ref, wrong base URL or
+        # false server gate is rejected even by unrelated official stages.
+        account=self.official_update("account",OFFICIAL_RELEASE_BASE=updated_pins)
+        for key in ("IMAGE_GENERATION_MODEL","IMAGES_OPENAI_API_BASE_URL","IMAGES_OPENAI_API_KEY","DEFAULT_MODEL_METADATA"):
+            drift=deepcopy(enabled)
+            n.files.index(container(drift,"webui","chat")["env"])[key]["value"]="unexpected"
+            with self.assertRaises(ValueError):
+                account.preview(drift)
+        drift=deepcopy(enabled)
+        n.files.index(container(drift,"inference","inference")["env"])["AI_WEBUI_NATIVE_IMAGES"]["value"]="false"
+        with self.assertRaises(ValueError):
+            account.preview(drift)
+        drift=deepcopy(enabled)
+        container(drift,"webui","chat")["env"].append(dict(name="IMAGES_OPENAI_API_VERSION",value="unreviewed"))
+        with self.assertRaises(ValueError):
+            account.preview(drift)
+
+    def test_official_native_personal_productivity_independent_profiles(self):
+        self.advance("inference")
+        self.advance("webui")
+        self.apps=self.official_update("skill-sharing").preview(self.apps)[2]
+        self.apps=self.official_update("background-tasks").preview(self.apps)[2]
+        self.apps=self.official_update("attachment-capacity").preview(self.apps)[2]
+        original=deepcopy(self.apps)
+        productivity=self.official_update("personal-productivity")
+        digest,body,enabled=productivity.preview(original)
+        self.assertEqual(digest,productivity.preview(original)[0])
+        expected=deepcopy(original)
+        chat=container(expected,"webui","chat")
+        entries=n.files.index(chat["env"])
+        base=json.loads(entries["DEFAULT_MODEL_METADATA"]["value"])
+        new=deepcopy(base)
+        new["builtinTools"].update(dict.fromkeys(n.PERSONAL_PRODUCTIVITY_TOOLS, True))
+        entries["DEFAULT_MODEL_METADATA"]["value"]=n.COMPACT(new)
+        chat["env"].append(deepcopy(n.PERSONAL_PRODUCTIVITY_ENV))
+        self.assertEqual(enabled,expected)
+        self.assertEqual(body,{"properties":{"template":expected["webui"]["properties"]["template"]}})
+        rollback=self.official_update("personal-productivity-rollback")
+        self.assertEqual(rollback.preview(enabled)[2],original)
+        with self.assertRaises(ValueError):
+            productivity.preview(enabled)
+        with self.assertRaises(ValueError):
+            rollback.preview(original)
+        pin=json.dumps({"inference":"d2"*32,"account":IMAGES["api"],"chat":IMAGES["webui"]})
+        image_inference=self.official_update("image-inference")
+        image_webui=self.official_update("image-webui",OFFICIAL_RELEASE_BASE=pin)
+        image_only=image_webui.preview(image_inference.preview(original)[2])[2]
+        both=image_webui.preview(image_inference.preview(enabled)[2])[2]
+        both_reverse=self.official_update("personal-productivity",OFFICIAL_RELEASE_BASE=pin).preview(image_only)[2]
+        # The two enablement orders preserve the same entries; additions stay
+        # in original positions for exact independent rollback.
+        canonical=lambda apps:n.files.index(container(apps,"webui","chat")["env"])
+        self.assertEqual(canonical(both_reverse),canonical(both))
+        self.assertEqual(self.official_update("personal-productivity-rollback",OFFICIAL_RELEASE_BASE=pin).preview(both)[2],image_only)
+        image_rollback=self.official_update("image-webui-rollback",OFFICIAL_RELEASE_BASE=pin)
+        self.assertEqual(image_rollback.preview(both)[2],image_inference.preview(enabled)[2])
+        for stage in ("account","skill-sharing-rollback","background-tasks-rollback","attachment-capacity-rollback"):
+            next_apps=self.official_update(stage,OFFICIAL_RELEASE_BASE=pin).preview(both)[2]
+            next_env=n.files.index(container(next_apps,"webui","chat")["env"])
+            self.assertEqual(next_env["DEFAULT_MODEL_METADATA"]["value"],n.image_model_metadata(True,True))
+            self.assertEqual(next_env["ENABLE_TASKS"],n.PERSONAL_PRODUCTIVITY_ENV)
+        config=self.official_update("mcp-config",OFFICIAL_RELEASE_BASE=pin,
+            MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16}))
+        self.assertEqual(container(config.preview(both)[2],"webui","chat"),container(both,"webui","chat"))
+        # An incomplete or broadened category profile must not be normalized.
+        account=self.official_update("account",OFFICIAL_RELEASE_BASE=pin)
+        for flag in ("notes","channels","tasks"):
+            drift=deepcopy(both)
+            metadata=n.files.index(container(drift,"webui","chat")["env"])["DEFAULT_MODEL_METADATA"]
+            wrong=json.loads(metadata["value"])
+            wrong["builtinTools"][flag]=not wrong["builtinTools"][flag]
+            metadata["value"]=n.COMPACT(wrong)
+            with self.assertRaises(ValueError):
+                account.preview(drift)
+        drift=deepcopy(both)
+        n.files.index(container(drift,"webui","chat")["env"])["ENABLE_TASKS"]["value"]="false"
+        with self.assertRaises(ValueError):
+            account.preview(drift)
+        drift=deepcopy(both)
+        container(drift,"webui","chat")["env"].remove(n.PERSONAL_PRODUCTIVITY_ENV)
+        with self.assertRaises(ValueError):
+            account.preview(drift)
+
+    def test_official_image_inference_readiness(self):
+        self.advance("inference")
+        self.advance("webui")
+        release=self.official_update("image-inference")
+        projected=release.preview(self.apps)[2]
+        observed=deepcopy(projected)
+        observed["inference"]["properties"]["latestReadyRevisionName"]="hhc-ai-api--image"
+        observed["inference"]["properties"]["latestRevisionName"]="hhc-ai-api--image"
+
+        def read(sub,kind,path=""):
+            app=observed[kind]
+            if path:
+                return {"properties":{"active":True,"trafficWeight":100,"healthState":"Healthy",
+                    "template":deepcopy(app["properties"]["template"])}}
+            return deepcopy(app)
+
+        with patch.object(n,"read",read):
+            self.assertTrue(release.ready(projected))
+            with patch.dict(observed["webui"]["properties"],latestReadyRevisionName="hhc-webui--unreviewed"),self.assertRaises(ValueError):
+                release.ready(projected)
 
     def test_official_cleanup_waits_for_exact_config(self):
         self.advance("inference")
