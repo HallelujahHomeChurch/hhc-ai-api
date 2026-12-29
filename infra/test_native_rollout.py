@@ -840,6 +840,19 @@ class Native(unittest.TestCase):
                 clientId="abcabcab-aaaa-aaaa-aaaa-aaaaaaaaaaaa", principalId="bcabcabc-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
                 versions={k:v*32 for k,v in zip(n.files.FILES,"abc")}, relay="10.9.9.9", profile="ac"*32))
             delivery = project("print-delivery", combined)
+            # #63 inference refresh is image-only even with every independently
+            # enabled reader, writer, proof, delivery mount and model profile.
+            refresh_env = dict(self.protected, **options, STAGE="native-official-inference-refresh")
+            publication = {"api":"e3"*32, "webui":"e4"*32, "documents":"e5"*32}
+            refresh = n.OfficialUpdate(refresh_env, publication)
+            digest, body, refreshed = refresh.preview(delivery)
+            expected_refresh = deepcopy(delivery)
+            container(expected_refresh,"inference","inference")["image"] = n.ui.image("inference",publication["api"])
+            self.assertEqual(refreshed,expected_refresh)
+            self.assertEqual(body,{"properties":{"template":expected_refresh["inference"]["properties"]["template"]}})
+            self.assertEqual(digest,refresh.preview(delivery)[0])
+            refresh_rollback = n.OfficialUpdate(dict(refresh_env,STAGE="native-official-inference-refresh-rollback"), publication)
+            self.assertEqual(refresh_rollback.preview(refreshed)[2],delivery)
             def undo_print(current):
                 return project("print-delivery-cleanup", project("print-delivery-rollback", current))
             self.assertEqual(undo_print(delivery), combined)
