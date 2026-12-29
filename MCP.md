@@ -67,7 +67,7 @@
 python -B weekly_snapshot.py --database <existing-original-db> --output <approved-export-dir>\published.json
 ```
 
-正式交付建議由原 Windows publisher 在已確認的正式發布交易之後，使用原 Windows 帳號既有的 NAS 寫入許可，將單一 `published.json` 原子替換到文字事工內核准的專屬資料夾（待核准的例子 `/文字事工/AI週報索引/published.json`）。同目錄暫存檔寫完並 fsync 後才替換，匯出失敗保留先前資料。舊 Gateway 原 publish/correct 的完整程式執行時序仍需核對；不得在發布成功前觸發。已安裝的 Python 本機指令不縮減現行輪值或發布核驗。實際 Windows 到 NAS 的替換及讀取隔離須用合成檔驗收。
+正式交付建議由原 Windows publisher 在已確認的正式發布交易之後，使用原 Windows 帳號既有的 NAS 寫入許可，將單一 `published.json` 原子替換到文字事工內核准的專屬資料夾（待核准的例子 `/文字事工/AI週報索引/published.json`）。同目錄暫存檔寫完並 fsync 後才替換，匯出失敗保留先前資料。已核對舊 Gateway 手動發布、更正與排程都呼叫 `Weekly.publish()`；[publisher hook 交付與預覽](worker/README.md#原-weekly-publisher-的已發布資料匯出) 保留三個成功 commit 的回傳語意，包含冪等重送。未提交的資料不得匯出。實際 Windows 到 NAS 的替換及讀取隔離須用合成檔驗收。
 
 讀端沿用既有 Bastion 15444 mTLS 及 `svc-hhc-ai-ro` 登入，每次查詢只讀這個部署指定檔案；前後比對檔案路徑、真實位置、大小、修改時間及非掛載物件。主 Bastion 必須先接受相同固定檔案的 path SHA-256 設定及限定 `getinfo`／`download`；現有 NAS 一般搜尋、PDF/DOCX 選擇不開放 JSON。Linux `document-worker` 只接收此次查詢的檔案 bytes，檢查格式後回傳該期紀錄，不掛載 NAS、不保留來源檔或持有憑證。若路徑被更換或下載途中 metadata 不符就停止，不自動重試。
 

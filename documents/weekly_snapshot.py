@@ -6,8 +6,10 @@ member roster, draft content or old application session.
 """
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
+import errno
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -117,6 +119,57 @@ def export_snapshot(database, output):
     require(output not in (database, Path(str(database) + "-wal"), Path(str(database) + "-shm")))
     if output.exists():
         require(not output.samefile(database))
+    # Always acquire this local, per-source lock before the fresh SQLite read.
+    # An older publisher finishing later cannot overwrite a newer snapshot with
+    # an older view; all exporters read current_issues inside the same lock.
+    with export_lock(database):
+        return _export_current(database, output)
+
+
+@contextmanager
+def export_lock(database, timeout=10):
+    # The one original Windows publishing host owns the database directory.
+    # Keep the empty lock file there, never on the NAS and never in the model.
+    lock_path = database.with_name(database.name + ".published-export.lock")
+    require(not lock_path.is_symlink())
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "r+b", buffering=0) as lock:
+        info = os.fstat(lock.fileno())
+        require(stat.S_ISREG(info.st_mode) and not (getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)))
+        if os.name == "nt":
+            import msvcrt
+            # A Windows byte-range lock may extend past the empty lock file.
+            # No sentinel write or delete is needed to claim the same byte.
+            def acquire():
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            def release():
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            def acquire():
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            def release():
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                acquire()
+                break
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN, getattr(errno, "EDEADLK", errno.EACCES)):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("published weekly export already running") from None
+                time.sleep(0.1)
+        try:
+            yield
+        finally:
+            release()
+
+
+def _export_current(database, output):
     # Read a coherent current-revision projection, including live committed
     # WAL records. Never copy or mutate the original SQLite database.
     uri = database.as_uri() + "?mode=ro"
@@ -155,12 +208,45 @@ def export_snapshot(database, output):
     return len(rows)
 
 
+def after_publish_commit(connection):
+    """Optional Gateway hook; a delivery failure never undoes publication."""
+    flag = os.environ.get("HHC_WEEKLY_EXPORT_ENABLED", "")
+    if flag in ("", "false"):
+        return None
+    logger = logging.getLogger("hhc.weekly_snapshot")
+    try:
+        output = Path(os.environ.get("HHC_WEEKLY_EXPORT_PATH", ""))
+        require(flag == "true" and output.is_absolute() and output.name == "published.json")
+        require(not connection.in_transaction)
+        source = [row[2] for row in connection.execute("PRAGMA database_list") if row[1] == "main"]
+        require(len(source) == 1 and text(source[0]))
+        database = Path(source[0])
+        # Retry only a transient local/SMB or SQLite failure. Every attempt
+        # takes the same lock and reads committed current_issues from scratch.
+        for attempt in range(2):
+            try:
+                count = export_snapshot(database, output)
+                logger.info("Published weekly snapshot export completed (%d records)", count)
+                return True
+            except (OSError, sqlite3.OperationalError):
+                if attempt == 1:
+                    raise
+                time.sleep(0.25)
+    except Exception:
+        # Do not log publisher/source paths, records, quotes, credentials or
+        # exception strings. A subsequent publication or manual export retries.
+        logger.warning("Published weekly snapshot export failed")
+        return False
+
+
 def query_snapshot(path, issue):
     # Offline export verification. Atomic replacement lets each check inspect
     # one complete file. The online worker receives bytes, never a local path.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    require(not path.is_symlink())
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as file:
-        require(stat.S_ISREG(os.fstat(file.fileno()).st_mode))
+        info = os.fstat(file.fileno())
+        require(stat.S_ISREG(info.st_mode) and not (getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)))
         raw = file.read(MAX_SNAPSHOT + 1)
     return query_published(raw, issue)
 

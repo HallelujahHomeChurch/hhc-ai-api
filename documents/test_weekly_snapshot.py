@@ -1,11 +1,36 @@
 import hashlib
 import json
+import multiprocessing
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from weekly_snapshot import export_snapshot, query_snapshot
+
+
+def export_child(database, snapshot, started, finished, result, staged=None, release=None):
+    """A real second process, paused only at the same-directory replacement."""
+    started.set()
+    try:
+        if staged is None:
+            count = export_snapshot(Path(database), Path(snapshot))
+        else:
+            original_replace = os.replace
+            def pause_replace(source, target):
+                staged.set()
+                if not release.wait(10):
+                    raise TimeoutError("synthetic pause expired")
+                return original_replace(source, target)
+            with patch("weekly_snapshot.os.replace", side_effect=pause_replace):
+                count = export_snapshot(Path(database), Path(snapshot))
+        result.put(count)
+    except Exception as error:
+        result.put(type(error).__name__)
+    finally:
+        finished.set()
 
 
 def published(text):
@@ -95,11 +120,17 @@ class WeeklySnapshot(unittest.TestCase):
             with self.subTest(issue=issue), self.assertRaises(ValueError):
                 query_snapshot(self.snapshot, issue)
         alias = self.snapshot.with_name("alias.json")
-        alias.symlink_to(self.snapshot)
-        with self.assertRaises(OSError):
-            query_snapshot(alias, "latest")
-        with self.assertRaises(ValueError):
-            export_snapshot(self.database, alias)
+        try:
+            alias.symlink_to(self.snapshot)
+        except OSError:
+            # Native Windows may deny creating a symlink for an ordinary user.
+            if os.name != "nt":
+                raise
+        else:
+            with self.assertRaises((ValueError, OSError)):
+                query_snapshot(alias, "latest")
+            with self.assertRaises(ValueError):
+                export_snapshot(self.database, alias)
         valid = json.loads(self.snapshot.read_bytes())
         invalid = json.loads(self.snapshot.read_bytes())
         invalid["issues"][0]["payload"]["evidence"][0]["page"] = 4
@@ -114,6 +145,44 @@ class WeeklySnapshot(unittest.TestCase):
         self.snapshot.write_text('{"version":1,"version":1,"exported_at":1700000000,"issues":[]}')
         with self.assertRaises(ValueError):
             query_snapshot(self.snapshot, "latest")
+
+    def test_two_process_publication_exports_never_overwrite_current_revision(self):
+        export_snapshot(self.database, self.snapshot)
+        ctx = multiprocessing.get_context("spawn")
+        staged, release = ctx.Event(), ctx.Event()
+        first_started, first_finished = ctx.Event(), ctx.Event()
+        next_started, next_finished = ctx.Event(), ctx.Event()
+        first_result, next_result = ctx.Queue(), ctx.Queue()
+        a = ctx.Process(target=export_child,args=(str(self.database),str(self.snapshot),first_started,first_finished,first_result,staged,release))
+        b = ctx.Process(target=export_child,args=(str(self.database),str(self.snapshot),next_started,next_finished,next_result))
+        processes = [a,b]
+        try:
+            a.start()
+            self.assertTrue(first_started.wait(10))
+            self.assertTrue(staged.wait(10))
+            self.insert(1753, 3, "concurrently published revision")
+            self.db.execute("UPDATE current_issues SET revision=3 WHERE issue=1753")
+            self.db.commit()
+            b.start()
+            self.assertTrue(next_started.wait(10))
+            self.assertFalse(next_finished.wait(0.4), "second process bypassed publisher export lock")
+            self.assertEqual(query_snapshot(self.snapshot,"latest")["record"]["revision"],2)
+            release.set()
+            self.assertTrue(first_finished.wait(10))
+            self.assertTrue(next_finished.wait(10))
+            self.assertEqual(first_result.get(timeout=2),2)
+            self.assertEqual(next_result.get(timeout=2),2)
+            self.assertEqual(query_snapshot(self.snapshot,"latest")["record"]["revision"],3)
+        finally:
+            release.set()
+            for process in processes:
+                if process.pid is not None:
+                    process.join(3)
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(3)
+            first_result.close()
+            next_result.close()
 
 
 if __name__ == "__main__":

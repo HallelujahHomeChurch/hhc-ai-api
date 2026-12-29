@@ -52,3 +52,27 @@ python -I -B -S -X utf8 worker.py run
 - 成果位於私有工作目錄的 `<jobId>\out`。目錄已存在就停止，不覆寫舊檔或自動上傳。失敗或中斷的目錄可能有部分檔案，不可直接交付。
 - `receipts.sqlite` 在執行前記錄工作號及來源識別碼。重啟時未確認的執行狀態改為 `unknown`。同一工作只補送回報，永不重做。斷電或強制結束後應檢查現場有無殘留程序和檔案，先比對伺服器收據再決定後續動作。
 - 若最終回報一直未獲 204，停止領新工作。先檢查網路、身分與兩端收據，勿刪除帳本或更換工作目錄來重試。需回復時暫停新派工，核對進行中與未知結果，再停用本機輪詢。
+
+## 原 Weekly publisher 的已發布資料匯出
+
+原生 Windows 唯讀追蹤已核對 `bridge/workflows/church_weekly.py:139–166`。手動發布、手動更正、排程在 `tools/installed.py:119–124,178–181` 皆使用 `Weekly.publish()`。新修訂、`current_issues` 及更正冪等收據都在同一 SQLite 交易提交。普通發布成功、重複同內容以及更正收據重播共有三個 commit 後接入點；失敗及回滾的分支均不匯出。保留現有發布結果與轉送流程，匯出不依賴 Telegram 或排程回覆。
+
+目前只有來源及合成驗收，Windows 原程式、NAS、排程皆尚未修改。正式準備階段在核對原生 Windows 的實際工作機、程式版本及已核准的交付位置後，從本身可追溯的 Code 版產生候選檔案。下列工具只讀來源，不就地更新，亦不執行或匯出實際資料。
+
+```powershell
+python -B prepare_weekly_publisher.py --source <original-bridge-workflows-church_weekly.py>
+python -B prepare_weekly_publisher.py --source <original-bridge-workflows-church_weekly.py> --output <new-staging-file.py>
+```
+
+原完整程式 SHA-256 固定 `f9d24aef68a7a21d871b3f57004c8b95888110589d58f9449fe82b98291d9bbb`，28 行 CRLF 片段長 2,405 bytes、SHA-256 `9f449d61b5ab80658d23d7896aa182535c0991a97fd95f30fce78f6c8910e17c`，候選片段長 3,104 bytes、SHA-256 `e9bd894ad80612cb6a316e3db8b49507da7ad25081014fea64c111f7cc9caf86`。不符即停止，須重新核對原始碼。預覽輸出原始及已編譯語法的候選檔 SHA-256；指定 output 僅允許建立新暫存文件，不覆寫原碼。先核對差異恰為三個 post-commit 呼叫及小型同步函式，再依原 Gateway 維護及版本交付程序，將 [weekly_snapshot.py](../documents/weekly_snapshot.py) 固定版本裝到 `bridge/workflows/weekly_snapshot.py`，最後才切換已核准的 `church_weekly.py` 候選。回復先還原已核對的原程式，再停用或移除新模組。
+
+原發布流程的自動匯出預設關閉；啟用前需另核准以下配置。
+
+| 設定 | 用途 |
+|---|---|
+| `HHC_WEEKLY_EXPORT_ENABLED` | 明確設定 `true` 才在成功 commit 後匯出。`false` 或省略不讀來源、不建鎖檔、不寫 NAS。 |
+| `HHC_WEEKLY_EXPORT_PATH` | 部署固定的 Windows 絕對 SMB 路徑，檔名 `published.json`。不可由聊天或 model 指定；與 Bastion 的已核准 NAS 絕對路徑對應。 |
+
+匯出從原發布 Connection 的 `PRAGMA database_list` 確定本機 SQLite 來源，在原私有資料庫目錄以單一跨程序檔案鎖序列化，再以新唯讀交易讀 `issues JOIN current_issues`。Windows 以 `msvcrt` 單一 byte-range lock，Linux 合成驗收使用 `flock`。鎖檔無資料內容，禁止在運行時刪除。每次在目標相同目錄完成暫存檔寫入及 fsync 後才原子替換；若失敗保留上一份快照，不撤回 SQLite 已發布修訂，只記分類。一次暫時性失敗可再次從鎖內重新讀取當前資料；冪等重送、下次發布或已核准的 [匯出指令](../MCP.md#原-telegram-weekly-reader-已發布週報查詢) 也可補送最新版本。這個 hook 未使用持久 outbox，故工作機若於 commit 後、匯出前停止，須由上述方式補匯出。
+
+發布紀錄原本只向已啟用的 Telegram Gateway 成員提供查詢，可能含教會見證、人名及非公開文字，即使是目前正式修訂也不代表公開網路資料。資料擁有者需先確認目前正式 payload 可開放給此 AI 同工範圍。預覽的候選 NAS 路徑 `/文字事工/AI週報索引/published.json` 須確認實際存在位置、繼承／例外 ACL、publisher 本人可建立暫存及重新命名／替換檔案、唯讀服務帳號只讀檔，以及其他未獲准身分不能直接取得資料。先用隔離的合成 SQLite、空白專屬測試目錄及本人原生 Windows 驗證並行鎖、重送、異常和 SMB 替換；成功及權限核對後才啟用真實資料同步。沒有新的通用資料夾寫權、雲端秘密或 Telegram 依賴。
