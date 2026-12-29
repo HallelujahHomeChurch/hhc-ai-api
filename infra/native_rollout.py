@@ -606,6 +606,9 @@ class OfficialUpdate(Release):
         evidence = [self.sha, self.stage, self.publication, self.base, self.pins, body,
                     self.config.current.pins if self.config else None,
                     self.config.desired.pins if self.config else None] + [snapshot(apps[k]) for k in ROLES]
+        if self.delivery:
+            # The ARM assignment body names the resource, not the current identity.
+            evidence.append(self.print_binding.ids)
         digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         return digest, body, projected
 

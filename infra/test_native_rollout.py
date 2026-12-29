@@ -182,6 +182,11 @@ class Native(unittest.TestCase):
             deploy.preview(self.apps)
         digest, body, active = deploy.preview(installed)
         self.assertEqual(digest, deploy.preview(installed)[0])
+        for key in n.mcp.IDS:
+            changed = release("print-delivery", **{key: "deadbeef-aaaa-bbbb-cccc-dddddddddddd"})
+            reviewed, same_body, _ = changed.preview(installed)
+            self.assertEqual(same_body, body)
+            self.assertNotEqual(reviewed, digest)
         self.assertEqual(active["inference"], installed["inference"])
         for name in ("chat", "document-worker"):
             self.assertEqual(container(active, "webui", name), container(installed, "webui", name))
