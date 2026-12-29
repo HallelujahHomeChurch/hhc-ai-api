@@ -75,9 +75,12 @@ IMAGE_WEBUI_PROFILE = {
     }.items()
 }
 IMAGE_WEBUI_PROFILE["IMAGES_OPENAI_API_KEY"] = dict(name="IMAGES_OPENAI_API_KEY", secretRef="native-embedding")
+PERSONAL_PRODUCTIVITY_UPDATES = ("native-official-personal-productivity", "native-official-personal-productivity-rollback")
+PERSONAL_PRODUCTIVITY_TOOLS = ("notes", "canvas", "calendar", "artifacts", "todos", "tasks")
+PERSONAL_PRODUCTIVITY_ENV = dict(name="ENABLE_TASKS", value="true")
 OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
                     *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
-                    *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES)
+                    *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
 ALIASES = ["hhc-chat", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
 CALLER_ENV = {"AI_WEBUI_NATIVE_JWT_SECRET": "native-identity", "AI_WEBUI_ACCOUNT_ADMISSION_TOKEN": ADMISSION}
@@ -171,11 +174,13 @@ def settings(name, enabled):
     return files.index(entries)
 
 
-def image_model_metadata(enabled):
+def image_model_metadata(enabled, productivity=False):
     baseline = json.loads(settings("chat", True)["DEFAULT_MODEL_METADATA"]["value"])
     if enabled:
         baseline["capabilities"]["image_generation"] = True
         baseline["builtinTools"]["image_generation"] = True
+    if productivity:
+        baseline["builtinTools"].update(dict.fromkeys(PERSONAL_PRODUCTIVITY_TOOLS, True))
     return COMPACT(baseline)
 
 
@@ -397,6 +402,7 @@ class OfficialUpdate(Release):
         self.attachment_capacity = stage in ATTACHMENT_CAPACITY_UPDATES
         self.image_inference = stage in IMAGE_INFERENCE_UPDATES
         self.image_webui = stage in IMAGE_WEBUI_UPDATES
+        self.personal_productivity = stage in PERSONAL_PRODUCTIVITY_UPDATES
         self.kind = "inference" if self.image_inference else "webui"
         self.before = self.after = self.base["account"]
         self.inference_before = self.inference_after = self.base["inference"]
@@ -460,7 +466,17 @@ class OfficialUpdate(Release):
         require(image_settings in (IMAGE_WEBUI_BASE, IMAGE_WEBUI_PROFILE))
         webui_enabled = image_settings == IMAGE_WEBUI_PROFILE
         require(not webui_enabled or inference_enabled)
-        require(entries["DEFAULT_MODEL_METADATA"] == dict(name="DEFAULT_MODEL_METADATA", value=image_model_metadata(webui_enabled)))
+        # Personal tools use the same model metadata as the image profile.
+        # Accept only the four exact combinations of the independent flags.
+        productivity_flag = entries.get(PERSONAL_PRODUCTIVITY_ENV["name"])
+        require(productivity_flag in (None, PERSONAL_PRODUCTIVITY_ENV))
+        productivity_enabled = productivity_flag is not None
+        require(entries["DEFAULT_MODEL_METADATA"] == dict(
+            name="DEFAULT_MODEL_METADATA", value=image_model_metadata(webui_enabled, productivity_enabled)))
+        if self.personal_productivity:
+            require(productivity_enabled == (after != self.rollback))
+        if productivity_enabled:
+            chat["env"].remove(productivity_flag)
         if self.image_inference:
             require(not webui_enabled and inference_enabled == (after != self.rollback))
         if self.image_webui:
@@ -471,7 +487,7 @@ class OfficialUpdate(Release):
             chat["env"] = [entry for entry in chat["env"]
                            if entry["name"] not in IMAGE_WEBUI_PROFILE or entry["name"] in IMAGE_WEBUI_BASE]
             entries["ENABLE_IMAGE_GENERATION"]["value"] = "false"
-            entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(False)
+        entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(False)
         super().verify(baseline, state, account_digest, config, after, inference_digest)
 
     def preview(self, apps):
@@ -521,7 +537,19 @@ class OfficialUpdate(Release):
             else:
                 entries["ENABLE_IMAGE_GENERATION"]["value"] = "true"
                 chat["env"].extend(deepcopy([entry for key,entry in IMAGE_WEBUI_PROFILE.items() if key not in IMAGE_WEBUI_BASE]))
-            entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(not self.rollback)
+            productivity_enabled = PERSONAL_PRODUCTIVITY_ENV["name"] in entries
+            entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(not self.rollback, productivity_enabled)
+            body = {"properties": {"template": template}}
+        elif self.personal_productivity:
+            template = projected["webui"]["properties"]["template"]
+            chat = files.index(template["containers"])["chat"]
+            entries = files.index(chat["env"])
+            if self.rollback:
+                chat["env"].remove(PERSONAL_PRODUCTIVITY_ENV)
+            else:
+                chat["env"].append(deepcopy(PERSONAL_PRODUCTIVITY_ENV))
+            image_enabled = entries["ENABLE_IMAGE_GENERATION"]["value"] == "true"
+            entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(image_enabled, not self.rollback)
             body = {"properties": {"template": template}}
         else:
             template = projected["webui"]["properties"]["template"]
@@ -608,6 +636,10 @@ def main():
     elif isinstance(release, OfficialUpdate) and release.image_webui:
         print("Native image generation chat settings only;", "removed" if release.rollback else "enabled")
         print("Preserve all images, settings outside this profile and native image inference pin.")
+    elif isinstance(release, OfficialUpdate) and release.personal_productivity:
+        print("Native personal productivity categories only;", "removed" if release.rollback else "enabled",
+              list(PERSONAL_PRODUCTIVITY_TOOLS), PERSONAL_PRODUCTIVITY_ENV["name"])
+        print("Preserve all images, other model categories, sharing and settings.")
     elif isinstance(release, OfficialUpdate):
         print("Account sidecar image only; inference, chat, identities and all bindings pinned.")
     else:

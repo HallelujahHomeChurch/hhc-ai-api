@@ -391,6 +391,72 @@ class Native(unittest.TestCase):
         with self.assertRaises(ValueError):
             account.preview(drift)
 
+    def test_official_native_personal_productivity_independent_profiles(self):
+        self.advance("inference")
+        self.advance("webui")
+        self.apps=self.official_update("skill-sharing").preview(self.apps)[2]
+        self.apps=self.official_update("background-tasks").preview(self.apps)[2]
+        self.apps=self.official_update("attachment-capacity").preview(self.apps)[2]
+        original=deepcopy(self.apps)
+        productivity=self.official_update("personal-productivity")
+        digest,body,enabled=productivity.preview(original)
+        self.assertEqual(digest,productivity.preview(original)[0])
+        expected=deepcopy(original)
+        chat=container(expected,"webui","chat")
+        entries=n.files.index(chat["env"])
+        base=json.loads(entries["DEFAULT_MODEL_METADATA"]["value"])
+        new=deepcopy(base)
+        new["builtinTools"].update(dict.fromkeys(n.PERSONAL_PRODUCTIVITY_TOOLS, True))
+        entries["DEFAULT_MODEL_METADATA"]["value"]=n.COMPACT(new)
+        chat["env"].append(deepcopy(n.PERSONAL_PRODUCTIVITY_ENV))
+        self.assertEqual(enabled,expected)
+        self.assertEqual(body,{"properties":{"template":expected["webui"]["properties"]["template"]}})
+        rollback=self.official_update("personal-productivity-rollback")
+        self.assertEqual(rollback.preview(enabled)[2],original)
+        with self.assertRaises(ValueError):
+            productivity.preview(enabled)
+        with self.assertRaises(ValueError):
+            rollback.preview(original)
+        pin=json.dumps({"inference":"d2"*32,"account":IMAGES["api"],"chat":IMAGES["webui"]})
+        image_inference=self.official_update("image-inference")
+        image_webui=self.official_update("image-webui",OFFICIAL_RELEASE_BASE=pin)
+        image_only=image_webui.preview(image_inference.preview(original)[2])[2]
+        both=image_webui.preview(image_inference.preview(enabled)[2])[2]
+        both_reverse=self.official_update("personal-productivity",OFFICIAL_RELEASE_BASE=pin).preview(image_only)[2]
+        # The two enablement orders preserve the same entries; additions stay
+        # in original positions for exact independent rollback.
+        canonical=lambda apps:n.files.index(container(apps,"webui","chat")["env"])
+        self.assertEqual(canonical(both_reverse),canonical(both))
+        self.assertEqual(self.official_update("personal-productivity-rollback",OFFICIAL_RELEASE_BASE=pin).preview(both)[2],image_only)
+        image_rollback=self.official_update("image-webui-rollback",OFFICIAL_RELEASE_BASE=pin)
+        self.assertEqual(image_rollback.preview(both)[2],image_inference.preview(enabled)[2])
+        for stage in ("account","skill-sharing-rollback","background-tasks-rollback","attachment-capacity-rollback"):
+            next_apps=self.official_update(stage,OFFICIAL_RELEASE_BASE=pin).preview(both)[2]
+            next_env=n.files.index(container(next_apps,"webui","chat")["env"])
+            self.assertEqual(next_env["DEFAULT_MODEL_METADATA"]["value"],n.image_model_metadata(True,True))
+            self.assertEqual(next_env["ENABLE_TASKS"],n.PERSONAL_PRODUCTIVITY_ENV)
+        config=self.official_update("mcp-config",OFFICIAL_RELEASE_BASE=pin,
+            MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16}))
+        self.assertEqual(container(config.preview(both)[2],"webui","chat"),container(both,"webui","chat"))
+        # An incomplete or broadened category profile must not be normalized.
+        account=self.official_update("account",OFFICIAL_RELEASE_BASE=pin)
+        for flag in ("notes","channels","tasks"):
+            drift=deepcopy(both)
+            metadata=n.files.index(container(drift,"webui","chat")["env"])["DEFAULT_MODEL_METADATA"]
+            wrong=json.loads(metadata["value"])
+            wrong["builtinTools"][flag]=not wrong["builtinTools"][flag]
+            metadata["value"]=n.COMPACT(wrong)
+            with self.assertRaises(ValueError):
+                account.preview(drift)
+        drift=deepcopy(both)
+        n.files.index(container(drift,"webui","chat")["env"])["ENABLE_TASKS"]["value"]="false"
+        with self.assertRaises(ValueError):
+            account.preview(drift)
+        drift=deepcopy(both)
+        container(drift,"webui","chat")["env"].remove(n.PERSONAL_PRODUCTIVITY_ENV)
+        with self.assertRaises(ValueError):
+            account.preview(drift)
+
     def test_official_image_inference_readiness(self):
         self.advance("inference")
         self.advance("webui")

@@ -50,6 +50,12 @@ embedding_calls = []
 provider_denied = []
 provider_lock = threading.Lock()
 memory_markers = ["fixture-private-memory-owner", "fixture-private-memory-peer"]
+productivity_actions = {}
+productivity_results = {}
+productivity_call_ids = {}
+productivity_tools = {"search_notes", "manage_note", "search_canvases", "manage_canvas",
+                      "search_artifacts", "manage_artifact", "write_todos", "search_tasks",
+                      "manage_task", "list_calendars", "search_calendar_events", "manage_calendar_event"}
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -60,6 +66,19 @@ class Provider(BaseHTTPRequestHandler):
         encoded = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def stream_reply(self, model, delta, reason):
+        ident = "chatcmpl-"+uid()
+        def chunk(content, finish=None):
+            return {"id":ident,"object":"chat.completion.chunk","created":int(time.time()),"model":model,
+                    "choices":[{"index":0,"delta":content,"finish_reason":finish}]}
+        chunks = [chunk({"role":"assistant", **delta}), chunk({},reason)]
+        encoded = ("".join("data: "+json.dumps(event)+"\n\n" for event in chunks)+"data: [DONE]\n\n").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
@@ -186,6 +205,28 @@ class Provider(BaseHTTPRequestHandler):
         assert data["model"] in ("hhc-chat","gpt-6.1-terra")
         with provider_lock:
             provider_calls.append((subject,kind,data["model"],text))
+        last_user = next((m.get("content") for m in reversed(data["messages"]) if m["role"]=="user"), None)
+        action = productivity_actions.get(last_user) if isinstance(last_user,str) else None
+        if kind=="chat" and action:
+            assert data["stream"] is True
+            ident = productivity_call_ids.get((subject,last_user))
+            tool_result = next((m["content"] for m in reversed(data["messages"])
+                                if ident and m["role"]=="tool" and m.get("tool_call_id")==ident), None)
+            if tool_result is not None:
+                with provider_lock:
+                    try:
+                        productivity_results[(subject,last_user)] = json.JSONDecoder().raw_decode(tool_result)[0]
+                    except json.JSONDecodeError:
+                        productivity_results[(subject,last_user)] = {"error":tool_result}
+                return self.stream_reply(data["model"], {"content":"Synthetic productivity reply"}, "stop")
+            names={entry["function"]["name"] for entry in data["tools"]}
+            assert productivity_tools <= names
+            assert not names & {"search_channels","search_channel_messages","view_channel_message","notify"}
+            name,args=action
+            call={"index":0,"id":"call_"+uid(),"type":"function","function":{"name":name,"arguments":json.dumps(args)}}
+            with provider_lock:
+                productivity_call_ids[(subject,last_user)] = call["id"]
+            return self.stream_reply(data["model"], {"tool_calls":[call]}, "tool_calls")
         if kind=="memory":
             i=subjects.index(subject)
             assert memory_markers[i] in text and memory_markers[1-i] not in text
@@ -266,6 +307,13 @@ env = dict(
     ENABLE_TAGS_GENERATION="true",
     ENABLE_FOLLOW_UP_GENERATION="true",
     USER_PERMISSIONS_CHAT_MULTIPLE_MODELS="true",
+    ENABLE_TASKS="true",
+    DEFAULT_MODEL_METADATA=json.dumps({"capabilities":{"builtin_tools":True},"builtinTools":{
+        key:key in {"artifacts","automations","calendar","canvas","code_interpreter","memory","notes","skills",
+                    "subagents","tasks","todos","web_search"}
+        for key in ("artifacts","automations","calendar","canvas","channels","chats","code_interpreter","files",
+                    "image_generation","knowledge","memory","models","notes","notifications","skills","subagents",
+                    "tasks","time","todos","tools","user_input","users","video_generation","visualizations","web_search")}}),
     ENABLE_OAUTH_ID_TOKEN_COOKIE="false",
     GLOBAL_LOG_LEVEL="WARNING",
 )
@@ -592,12 +640,12 @@ db.commit()
 task_flags={"title_generation":True,"tags_generation":True,"follow_up_generation":True}
 
 
-def submit(s, text, *, models=("hhc-chat",), memory=True, temporary=False, tasks=task_flags, chat_id=None, session_id=None):
+def submit(s, text, *, models=("hhc-chat",), memory=True, temporary=False, tasks=task_flags, chat_id=None, session_id=None, stream=False):
     user_message={"id":uid(),"role":"user","content":text,"timestamp":int(time.time()),"childrenIds":[]}
     messages=[{"role":"user","content":text}]
     requests_ids=[{"model_id":model,"message_id":uid(),"modelIdx":i} for i,model in enumerate(models)]
     session_id=session_id or uid()
-    body=dict(model=models[0],messages=messages,stream=False,session_id=session_id,parent_id=None,
+    body=dict(model=models[0],messages=messages,stream=stream,session_id=session_id,parent_id=None,
               user_message=user_message,message_ids=requests_ids,features={"memory":memory},background_tasks=tasks)
     if temporary:
         body["chat_id"]="temporary:"+session_id+":"+uid()
@@ -703,6 +751,58 @@ assert not any(call[1]=="memory" for call in calls_for("fixture-revoke-on-reply"
 assert memory_contents(0)==before_revocation
 native_revoked.remove(subjects[0])
 print("Native OIDC task title/tags/follow-up/memory verified, temporary and cross-user isolation, two models and HHC revocation",flush=True)
+
+# Native tool discovery and real execution through the OpenAI-compatible
+# streaming loop: notes and folder task data stay with the owning user.
+def invoke_productivity(s,index,marker,name,args):
+    assert marker not in productivity_actions
+    productivity_actions[marker]=(name,args)
+    reply,_=submit(s,marker,memory=False,tasks={},stream=True)
+    assert reply.ok,reply.status_code
+    wait_for(lambda:(subjects[index],marker) in productivity_results,"native productivity tool did not complete")
+    return productivity_results[(subjects[index],marker)]
+
+note=invoke_productivity(owner,0,"fixture-productivity-note-create","manage_note",{
+    "method":"create","title":"Fixture private note","content":"Synthetic note text","folder":False,"open":False})
+assert note.get("status")=="success",note
+note_url=origin+"/api/v1/notes/"+note["id"]
+assert owner.get(note_url).json()["user_id"]==ids[0]
+assert peer.get(note_url).status_code in (401,403,404)
+assert requests.get(note_url).status_code in (401,403,404)
+read=invoke_productivity(owner,0,"fixture-productivity-note-owner","manage_note",{"method":"view","note_id":note["id"],"open":False})
+assert read["content"]=="Synthetic note text"
+for index,s in ((0,owner),(1,peer)):
+    result=invoke_productivity(s,index,"fixture-productivity-note-search-"+str(index),"search_notes",{"query":"Fixture private note"})
+    assert (note["id"] in json.dumps(result))==(index==0)
+denied=invoke_productivity(peer,1,"fixture-productivity-note-peer","manage_note",{"method":"view","note_id":note["id"],"open":False})
+assert "error" in denied and "Synthetic note text" not in json.dumps(denied)
+denied=invoke_productivity(peer,1,"fixture-productivity-note-peer-update","manage_note",{
+    "method":"update","note_id":note["id"],"content":"Unexpected cross-owner change","open":False})
+assert "error" in denied
+assert "Unexpected cross-owner change" not in owner.get(note_url).text
+
+folder=owner.post(origin+"/api/v1/folders/",json={"name":"Fixture private folder"},headers=same_origin)
+assert folder.ok
+folder_id=folder.json()["id"]
+assert peer.get(origin+"/api/v1/folders/"+folder_id).status_code in (401,403,404)
+task=invoke_productivity(owner,0,"fixture-productivity-task-create","manage_task",{
+    "method":"create","folder":"Fixture private folder","task":{"title":"Fixture private task","description":"Synthetic task text"}})
+assert task["title"]=="Fixture private task"
+task_id=task["url"].rsplit("/",1)[1]
+task_url=origin+"/api/v1/tasks/id/"+task_id
+assert owner.get(task_url).json()["user_id"]==ids[0]
+assert peer.get(task_url).status_code in (401,403,404)
+assert requests.get(task_url).status_code in (401,403,404)
+for index,s in ((0,owner),(1,peer)):
+    result=invoke_productivity(s,index,"fixture-productivity-task-search-"+str(index),"search_tasks",{"query":"Fixture private task"})
+    assert (task_id in json.dumps(result))==(index==0)
+denied=invoke_productivity(peer,1,"fixture-productivity-task-peer","manage_task",{
+    "method":"view","folder":"Fixture private folder","number":str(task["number"])})
+assert "error" in denied and "Synthetic task text" not in json.dumps(denied)
+denied=invoke_productivity(peer,1,"fixture-productivity-task-peer-update","manage_task",{
+    "method":"update","folder":"Fixture private folder","number":str(task["number"]),"task":{"title":"Unexpected cross-owner change"}})
+assert "error" in denied and owner.get(task_url).json()["title"]=="Fixture private task"
+print("Native productivity six categories discovered; actual note and task create/search/read and cross-owner write denial verified",flush=True)
 
 s = sessions[1]
 r = s.post(

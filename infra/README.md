@@ -312,6 +312,8 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 | `native-official-image-webui` | 已驗收圖生推論且固定新版 inference 後，只開啟 chat 容器原生圖生設定與模型 capability/category。 |
 | `native-official-image-webui-rollback` | 恢復原圖生關閉設定及原模型 capability/category，保留已建立的使用者圖片。 |
 | `native-official-image-inference-rollback` | 確認 WebUI 圖生已關閉，移除推論 flag 並回復原 inference 映像。 |
+| `native-official-personal-productivity` | 開啟 chat 原生筆記、畫布、行事曆、成品、待辦和資料夾任務的工具類別及 `ENABLE_TASKS=true`。 |
+| `native-official-personal-productivity-rollback` | 恢復六個模型工具類別及原任務設定，保留原生已儲存的資料。 |
 
 Skill 分享階段使用同一份目前 main 發布收據及 `AI_NATIVE_OFFICIAL_BASE`。唯一差異為 `USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_SHARING=true` 和 `USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING=true`。不修改任何 Skill、既有分享授權、其他功能設定或程式映像；兩項分享設定必須同時存在或同時省略。回復只撤回分享能力，已由本人建立的授權可由本人撤回。Account-only 與 MCP config-only 階段保持目前的完整分享設定。驗收使用本人合成 Skill 的 `user:* read` 授權，確認其他同工只能讀取該 Skill、匿名拒絕及其他私人 Skill 不受影響。
 
@@ -320,6 +322,8 @@ Skill 分享階段使用同一份目前 main 發布收據及 `AI_NATIVE_OFFICIAL
 附件容量階段只改兩項原生上傳限制，Gateway 必須先完成匹配的 26 MiB HTTP 請求上限發布與驗收。既有 PDF 擷取 8 MiB/120,000 字元及 AI API 一次模型請求上限保留。原生官方設定發布流程依序檢查分享、背景任務與附件容量各自完整的兩種狀態，獨立保留；均使用相同的 `AI_NATIVE_OFFICIAL_BASE`，不改映像版本資訊。
 
 圖生推論階段須先確認 OpenAI 模型實際可用及原共用預算契約，以正式 main 收據的 API 摘要進行唯讀預覽、核准切換及實測，先記錄原 `AI_NATIVE_OFFICIAL_BASE.inference`。驗收成功後將該欄位更新為新版摘要，才進入 WebUI 圖生設定預覽。只開啟原生 `ENABLE_IMAGE_GENERATION`、`USER_PERMISSIONS_FEATURES_IMAGE_GENERATION` 及 `DEFAULT_MODEL_METADATA` 的 image_generation capability/category，沿用現有預設功能選取（不預設開啟圖生）；引擎 openai、模型 gpt-image-2.6-flare、1024×1024、quality low、`IMAGES_OPENAI_API_BASE_URL` 指向既有原生 AI API、現有 native-embedding 憑證參照、`ENABLE_IMAGE_EDIT=false`。如需回復先執行 WebUI rollback，維持新版 inference pin 直到 WebUI 已驗收關閉；再還原原 inference baseline pin 並以同一收據預覽 inference rollback。其餘原生設定發布接受並保留已核准的圖生狀態。全部階段不取得 Key Vault 實際憑證內容。
+
+個人生產力階段同樣維持現行映像及 `AI_NATIVE_OFFICIAL_BASE`，只更新 `DEFAULT_MODEL_METADATA.builtinTools` 中的 `notes`、`canvas`、`calendar`、`artifacts`、`todos`、`tasks` 六個類別與新增 `ENABLE_TASKS=true`。圖生和生產力配置可獨立開關，保留其餘模型欄位及使用者權限。原生工具以目前發起者的帳號和資料夾授權存取內容，既有個人資料和分享授權不變，回復不刪資料。
 
 MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 Canva](#共用-mcp-設定更新及-canva) 的固定版本和更新順序。新的設定可重用同一份成功的目前 main 發布收據，無須再次發布程式映像。各階段先唯讀預覽，核准精確 SHA-256 後由受保護的發布流程執行，核對兩個 App、有效修訂版、所有未變更的設定及預期變更。
 
