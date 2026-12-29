@@ -164,6 +164,54 @@ class Native(unittest.TestCase):
         with self.assertRaises(ValueError):
             back.preview(installed)
 
+    def test_delivery_binding(self):
+        self.advance("inference")
+        self.advance("webui")
+        proof = self.official_update("print-preview")
+        installed = proof.preview(self.apps)[2]
+        pins = dict(proof.base, account="d2"*32, documents="d4"*32)
+        binding = dict(clientId="abcabcab-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                       principalId="bcabcabc-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                       versions={k:v*32 for k,v in zip(n.files.FILES,"abc")},
+                       relay="10.9.9.9", profile="ac"*32)
+        def release(stage, **updates):
+            return self.official_update(stage, OFFICIAL_RELEASE_BASE=json.dumps(pins),
+                                        PRINT_RELAY_BINDING=json.dumps(dict(binding, **updates)))
+        deploy = release("print-delivery")
+        with self.assertRaises(ValueError):
+            deploy.preview(self.apps)
+        digest, body, active = deploy.preview(installed)
+        self.assertEqual(digest, deploy.preview(installed)[0])
+        self.assertEqual(active["inference"], installed["inference"])
+        for name in ("chat", "document-worker"):
+            self.assertEqual(container(active, "webui", name), container(installed, "webui", name))
+        account = container(active, "webui", "account")
+        self.assertEqual(account["image"], container(installed, "webui", "account")["image"])
+        self.assertEqual(account["volumeMounts"][-1], n.printing.Binding.mount)
+        cfg = body["properties"]["configuration"]
+        self.assertEqual(cfg["identitySettings"][-1], dict(identity=n.files.identity(SUB,"webui-print"), lifecycle="None"))
+        for ref in cfg["secrets"][-3:]:
+            self.assertTrue(ref["keyVaultUrl"].startswith("https://hhc-ai-nas-kv.vault.azure.net/secrets/hhc-print-relay-"))
+        sharing = release("skill-sharing").preview(active)[2]
+        self.assertEqual(container(sharing,"webui","account"), account)
+        for bad in (dict(relay="127.0.0.1"), dict(relay="10.9.9.8"), dict(profile="af"*32),
+                    dict(versions={}), dict(override=True)):
+            with self.assertRaises(ValueError):
+                release("print-delivery-rollback", **bad).preview(active)
+        with self.assertRaises(ValueError):
+            self.official_update("print-preview-rollback").preview(active)
+        with patch.dict(container(active, "webui", "chat"), volumeMounts=[n.printing.Binding.mount]), self.assertRaises(ValueError):
+            release("print-delivery-rollback").preview(active)
+        with self.assertRaises(ValueError):
+            release("print-delivery-cleanup").preview(active)
+        _, undo, detached = release("print-delivery-rollback").preview(active)
+        self.assertEqual(set(undo["properties"]), {"template"})
+        self.assertEqual(container(detached,"webui","account"),container(installed,"webui","account"))
+        _, cleanup, restored = release("print-delivery-cleanup").preview(detached)
+        self.assertNotIn("template", cleanup["properties"])
+        self.assertIsNone(cleanup["identity"]["userAssignedIdentities"][deploy.print_binding.role])
+        self.assertEqual(restored, installed)
+
     def test_independent_documents_pin(self):
         self.advance("inference")
         self.advance("webui")

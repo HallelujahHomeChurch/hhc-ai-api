@@ -45,7 +45,7 @@ tls.load_verify_locations("client.pem")
 tls.load_cert_chain("server-ca.pem", "server.key")
 
 with relay.Relay(("127.0.0.1",0),relay.Handler) as s:
-    s.tls, s.client_pin = tls, sys.argv[2]
+    s.tls, s.peer, s.client_pin = tls, "127.0.0.1", sys.argv[2]
     s.profile, s.db = "a"*64, relay.open_db("receipts")
     s.prepare_job = lambda pdf: pdf
     s.send_job = lambda data, until: open("calls","ab").write(data)

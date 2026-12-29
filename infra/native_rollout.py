@@ -10,6 +10,7 @@ import bootstrap as b
 from bootstrap import require
 import mcp_release as mcp
 import nas_files_release as files
+import print_binding as printing
 import nas_service_release as nas
 import usage_release as usage
 import webui_account as ui
@@ -80,7 +81,7 @@ IMAGE_WEBUI_PROFILE["IMAGES_OPENAI_API_KEY"] = dict(name="IMAGES_OPENAI_API_KEY"
 PERSONAL_PRODUCTIVITY_UPDATES = ("native-official-personal-productivity", "native-official-personal-productivity-rollback")
 PERSONAL_PRODUCTIVITY_TOOLS = ("notes", "canvas", "calendar", "artifacts", "todos", "tasks")
 PERSONAL_PRODUCTIVITY_ENV = dict(name="ENABLE_TASKS", value="true")
-OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *PRINT_UPDATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
+OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
                     *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
                     *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
@@ -417,7 +418,11 @@ class OfficialUpdate(Release):
         self.kind = "inference" if self.image_inference else "webui"
         self.before = self.after = self.base["account"]
         self.inference_before = self.inference_after = self.base["inference"]
-        self.cleanup = False
+        self.delivery = stage in printing.STATES
+        self.cleanup = stage == printing.CLEANUP
+        raw = env.get("PRINT_RELAY_BINDING")
+        require(not self.delivery or raw and "documents" in self.base)
+        self.print_binding = printing.Binding(stage, self.sub, self.before, raw) if raw else None
         desired = env.get("MCP_CONFIG_DESIRED", "")
         require(bool(desired) == (stage in MCP_UPDATES))
         if stage in MCP_UPDATES:
@@ -444,7 +449,13 @@ class OfficialUpdate(Release):
         containers = files.index(baseline["webui"]["properties"]["template"]["containers"])
         chat = containers["chat"]
         account_env = containers["account"]["env"]
-        require(not {"PRINT_RELAY_IP", "PRINT_C_PROFILE"}.intersection(files.index(account_env)))
+        attached = files.identity(self.sub, printing.ROLE).lower() in files.normalized_identity(
+            baseline["webui"]["identity"])["userAssignedIdentities"]
+        if self.delivery or attached:
+            require(self.print_binding and not self.print_preview and PRINT_ENV in account_env)
+            self.print_binding.project(baseline["webui"], after)
+        rest = json.dumps(baseline).lower()
+        require(all(key not in rest for key in printing.Binding.reserved))
         print_flag = files.index(account_env).get(PRINT_ENV["name"])
         require(print_flag in (None, PRINT_ENV))
         pin = self.base.get("documents", ui.BASELINE["document-worker"])
@@ -518,7 +529,9 @@ class OfficialUpdate(Release):
     def preview(self, apps):
         self.verify(apps, NATIVE, self.before, self.config, inference_digest=self.inference_before)
         projected = deepcopy(apps)
-        if self.config:
+        if self.delivery:
+            body = self.print_binding.patch(projected["webui"])
+        elif self.config:
             body = self.config.patch(projected["webui"])
         elif self.skill_sharing:
             template = projected["webui"]["properties"]["template"]
@@ -600,6 +613,9 @@ class OfficialUpdate(Release):
         apps = {k: read(self.sub, k) for k in ROLES}
         plan = self.preview(apps)
         self.verify_roles(apps)
+        if self.delivery:
+            self.print_binding.verify_role(b.az("identity", "show", "--resource-group", b.GROUP,
+                                                "--name", "hhc-ai-api-" + printing.ROLE))
         self.active(apps, NATIVE, self.rollback, self.before, self.inference_before)
         if self.cleanup:
             mcp.only_current(read(self.sub, "webui", "/revisions"),
@@ -647,7 +663,9 @@ def main():
         p = app["properties"]
         print(kind, p["latestReadyRevisionName"], "target", [(c["name"], c["image"]) for c in p["template"]["containers"]])
     print(release.stage, "pinned references", [(ref["name"], release.pins[ref["name"]]) for ref in release.refs(release.kind)])
-    if isinstance(release, OfficialUpdate) and release.config:
+    if release.stage in printing.STATES:
+        print("Account-only print relay", *printing.STATES[release.stage], "mTLS 15446. No image or NAS changes.")
+    elif isinstance(release, OfficialUpdate) and release.config:
         for label, binding in (("Current baseline", release.config.current), ("Desired", release.config.desired)):
             print(label, [(ref["name"], ref["keyVaultUrl"].rsplit("/", 1)[1]) for ref in binding.refs
                           if ref["name"] in {binding.names.get("catalog"), binding.names.get(mcp.CANVA)}])

@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+import json
 import subprocess
 import sys
 import time
@@ -88,6 +89,34 @@ else:
 
 class Profile(TestCase):
     fixture = relay.renderer.TRAY
+
+    def test_endpoints(self):
+        env = dict(PRINT_BIND="100.64.0.1", PRINT_BASTION="100.64.0.2", PRINT_DEVICE="10.1.2.3")
+        self.assertEqual([str(ip) for ip in relay.endpoints(env)], ["100.64.0.1", "10.1.2.3", "100.64.0.2"])
+        for bad in (dict(PRINT_BIND="0.0.0.0"), dict(PRINT_BIND="10.1.2.3"),
+                    dict(PRINT_BASTION="100.64.0.1"), dict(PRINT_DEVICE="100.64.0.3")):
+            with self.assertRaises(ValueError):
+                relay.endpoints({**env, **bad})
+
+    def test_paper(self):
+        tray = dict(PhysicalNum=3, LogicalNum=3, MediumSize="A3", Color="WHITE", MediumType="lightWeight",
+                    Direction="SEF", Status="READY", Remaining=1)
+        device = "10.0.0.9"
+        def verify(trays):
+            with patch("relay.http.client.HTTPConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.read.side_effect = [json.dumps(data) for data in (
+                    dict(ExposingProductName="Apeos C4571", FinisherName="GC"),
+                    dict(IPv4PrimaryAddress=device, DeviceStatus="READY"),
+                    dict(SoftwareVersions=[dict(Name="Finisher C ROM"), dict(Name="Booklet ROM")]),
+                    dict(PaperTrays=trays))]
+                relay.verify_paper(device)
+        verify([tray])
+        for trays in ([tray, dict(tray, PhysicalNum=2)], [dict(tray, Remaining=0)],
+                      [dict(tray, Direction="LEF")], [dict(tray, LogicalNum=2)]):
+            with self.assertRaises(ValueError):
+                verify(trays)
 
     def test_parser(self):
         c = relay.renderer

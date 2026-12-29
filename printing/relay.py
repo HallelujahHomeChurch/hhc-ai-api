@@ -1,7 +1,7 @@
 """Native Linux C-only handoff. One process, one fixed destination, no spool files."""
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 import os
 import sys
@@ -97,6 +97,8 @@ def verify_paper(device):
     require({"Finisher C ROM", "Booklet ROM"} <= {v["Name"] for v in read("device-configuration")["SoftwareVersions"]})
     trays = read("paper-tray")["PaperTrays"]
     tray, = (t for t in trays if t["PhysicalNum"] == 3)
+    require(not any(t["PhysicalNum"] != 3 and t["MediumSize"] == "A3" and t["Status"] == "READY"
+                    for t in trays))
     require(tray["LogicalNum"] == 3 and tray["MediumSize"] == "A3" and tray["Color"] == "WHITE"
             and tray["MediumType"] == "lightWeight" and tray["Direction"] == "SEF"
             and tray["Status"] == "READY" and tray["Remaining"] > 0)
@@ -140,6 +142,9 @@ class Handler(BaseHTTPRequestHandler):
 class Relay(HTTPServer):
     def get_request(self):
         conn, addr = super().get_request()
+        if addr[0] != self.peer:
+            conn.close()
+            raise OSError("peer rejected")
         conn.settimeout(8)
         try:
             client = self.tls.wrap_socket(conn, server_side=True)
@@ -168,11 +173,17 @@ class Relay(HTTPServer):
             return True
 
 
+def endpoints(env):
+    bind, device, peer = (IPv4Address(env[k]) for k in ("PRINT_BIND", "PRINT_DEVICE", "PRINT_BASTION"))
+    tailnet = IPv4Network("100.64.0.0/10")
+    require(bind in tailnet and peer in tailnet and bind != peer)
+    require(any(device in IPv4Network(c) for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+    return bind, device, peer
+
+
 if __name__ == "__main__":
     os.umask(0o077)
-    bind, device = (IPv4Address(os.environ[k]) for k in ("PRINT_BIND", "PRINT_DEVICE"))
-    for addr in (bind, device):
-        require(addr.is_private and not (addr.is_loopback or addr.is_unspecified or addr.is_link_local or addr.is_reserved))
+    bind, device, peer = endpoints(os.environ)
     profile = renderer.profile(device)
     require(os.environ["PRINT_C_PROFILE"] == profile)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -181,7 +192,9 @@ if __name__ == "__main__":
     tls.load_verify_locations(ROOT / "client-ca.pem")
     tls.load_cert_chain(ROOT / "server.pem", ROOT / "server.key")
     with Relay((str(bind), 15446), Handler) as server:
+        server.peer = str(peer)
         server.client_pin = os.environ["PRINT_CLIENT_SHA256"]
+        require(re.fullmatch("[0-9a-f]{64}", server.client_pin))
         server.tls, server.db = tls, open_db(DB)
         server.profile, server.device = profile, str(device)
         server.serve_forever()
