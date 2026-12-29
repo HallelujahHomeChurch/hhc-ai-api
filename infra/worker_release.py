@@ -33,8 +33,8 @@ PYTHON_RUNTIME = "1458e5ca5e2ee8410e0e9e26b5cdb77017239b233a5510254f60f75a4c8fd3
 # P4A changes account + chat together after P3A has been verified.
 PYTHON_ACCOUNT_BASE = "d85eb57de39a0647d3fc6744b57274c256adc3f10466878bafe37805d874e981"
 PYTHON_CHAT_BASE = "a80eea6f64281b8ab79a1228d4e1e1a45620a847a984b9196b546d5fa03ada78"
-SUBAGENT_ACCOUNT_BASE = "pending-verified-p4a-account-receipt"
-SUBAGENT_CHAT_BASE = "pending-verified-p4a-chat-receipt"
+SUBAGENT_ACCOUNT_BASE = "4316a4eccd8376a8b4826079ca2239bccb46cfb06af70d4df66d5936e2bc0add"
+SUBAGENT_CHAT_BASE = "f56efc1c97efe70012cb9a80bec1cd2018a2f02bf0c1a83046eb05b5db0dc823"
 ADMISSION_ORIGIN = "https://account-api.internal.gentleriver-81abd7bc.eastasia.azurecontainerapps.io"
 ADMISSION_VAULT = "https://alive-account-private-kv.vault.azure.net/secrets/account-webui-private-token/"
 ADMISSION_ENV = dict(name="HHC_ACCOUNT_ADMISSION_TOKEN", secretRef="account-webui-private-token")
