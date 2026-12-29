@@ -72,11 +72,11 @@ func setupNativeOIDCMCP(t *testing.T, g *accessGate) *nativeMCPOIDCFixture {
 			}
 			switch cookie.Value {
 			case "native-session-alice":
-				return nativeFixtureReply(200, fmt.Sprintf(`{"id":%q,"email":%q,"role":"admin"}`, nativeFixtureWebUIAlice, nativeFixtureAlice+"@staff.invalid"))
+				return nativeFixtureReply(200, fmt.Sprintf(`{"id":%q,"email":%q,"role":"user"}`, nativeFixtureWebUIAlice, nativeFixtureAlice+"@staff.invalid"))
 			case "native-session-bob":
 				return nativeFixtureReply(200, fmt.Sprintf(`{"id":%q,"email":%q,"role":"user"}`, nativeFixtureWebUIBob, nativeFixtureBob+"@staff.invalid"))
 			case "native-session-alice-other-id":
-				return nativeFixtureReply(200, fmt.Sprintf(`{"id":%q,"email":%q,"role":"admin"}`, nativeFixtureWebUIBob, nativeFixtureAlice+"@staff.invalid"))
+				return nativeFixtureReply(200, fmt.Sprintf(`{"id":%q,"email":%q,"role":"user"}`, nativeFixtureWebUIBob, nativeFixtureAlice+"@staff.invalid"))
 			default:
 				return nativeFixtureReply(401, "{}")
 			}
@@ -530,4 +530,142 @@ func TestNativeMCPCredentialHandoff(t *testing.T) {
 	token = csrf(callForm("GET", path, aliceCookie, "", nil, 200))
 	f.revoked.Store(true)
 	callForm("POST", nativeCredentialPath, aliceCookie, uiOrigin, url.Values{"state": {state}, "csrf": {token}, "credential": {secret}}, 403)
+}
+
+func TestNativeMCPCatalogAdministration(t *testing.T) {
+	store := fixtureStore(t)
+	g := &accessGate{desk: &desk{slots: make(chan struct{}, 4)}}
+	f := setupNativeOIDCMCP(t, g)
+	drive := mcpBinding{ID: "drive", Label: "GoogleDrive", Role: "user", Skill: "hhc-shared-test12345678901234567890", Tool: "search_files", OAuth: &personalOAuth{Provider: "drive", ClientID: "fixture-app.apps.googleusercontent.com", ClientSecret: strings.Repeat("s", 35)}}
+	canva := mcpBinding{ID: "canva", Label: "Canva", Role: "user", Tool: "search-designs", OAuth: &personalOAuth{Provider: "canva", ClientID: "fixture-canva-client", ClientSecret: strings.Repeat("c", 35)}}
+	g.mcp = &mcpRegistry{nativeMode: true, links: store, read: func(path string) ([]byte, error) {
+		switch path {
+		case mcpFile:
+			return json.Marshal([]mcpBinding{drive, canva})
+		case mcpDir + "google-client-secret":
+			return []byte(drive.OAuth.ClientSecret), nil
+		case mcpDir + "canva-client-secret":
+			return []byte(canva.OAuth.ClientSecret), nil
+		default:
+			return nil, ErrUnavailable
+		}
+	}}
+	// Existing Google remains enabled; the newly mounted Canva profile is off.
+	roles := map[string]string{fingerprint(drive): "user"}
+	raw, _ := json.Marshal(roles)
+	if _, err := store.db.Exec("UPDATE ai_mcp_registry SET revision=revision+1, enabled=$1", raw); err != nil {
+		t.Fatal("initial registry", err)
+	}
+	// Omitting a legacy Skill ID is only supported by the official mode.
+	legacy := &mcpRegistry{read: g.mcp.read}
+	if legacy.catalog() != nil {
+		t.Fatal("legacy catalog accepted missing Skill ID")
+	}
+	initial := g.mcp.selection(t.Context())
+	if initial == nil || len(initial.roles) != 1 {
+		t.Fatal("catalog fixture")
+	}
+	options := &mcp.ClientOptions{MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true}}
+	a := f.session(t, f.alice, nativeFixtureAlice, options)
+	b := f.session(t, f.bob, nativeFixtureBob, options)
+	const listName = "hhc_mcp_catalog"
+	const configure = "hhc_mcp_configure"
+	list := nativeTestCall(t, a, listName, map[string]string{}, true)
+	if !strings.Contains(list, `"enabled":false,"id":"canva"`) || strings.Contains(list, canva.OAuth.ClientSecret) {
+		t.Fatal("catalog metadata or secret leakage")
+	}
+	other, err := b.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range other.Tools {
+		if tool.Name == listName || tool.Name == configure {
+			t.Fatal("staff discovered catalog administration")
+		}
+	}
+	status := nativeTestCall(t, b, "hhc_cloud_connections", map[string]string{}, true)
+	if strings.Contains(status, "Canva") || !strings.Contains(status, "GoogleDrive") {
+		t.Fatal("disabled cloud tool visible")
+	}
+	enable := map[string]string{"id": "canva", "action": "enable", "role": "user"}
+	start := func(args map[string]string) string {
+		t.Helper()
+		result, err := a.CallTool(t.Context(), &mcp.CallToolParams{Name: configure, Arguments: args})
+		if err != nil || result == nil || result.IsError || !result.NeedsInput() {
+			t.Fatal("missing registry confirmation", err)
+		}
+		return result.RequestState
+	}
+	resume := func(session *mcp.ClientSession, args map[string]string, token string, want bool) {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: configure, Arguments: args, RequestState: token, InputResponses: mcp.InputResponseMap{"confirm": &mcp.ElicitResult{Action: "accept", Content: map[string]any{"approve": true}}}})
+		success := err == nil && result != nil && !result.IsError && !result.NeedsInput()
+		if success != want {
+			t.Fatalf("registry confirmation success=%t want=%t", success, want)
+		}
+	}
+	ticket := start(enable)
+	if next := g.mcp.selection(t.Context()); next.version != initial.version || len(next.roles) != 1 {
+		t.Fatal("unconfirmed registry mutation")
+	}
+	resume(b, enable, ticket, false)
+	resume(a, map[string]string{"id": "canva", "action": "enable", "role": "admin"}, ticket, false)
+	if next := g.mcp.selection(t.Context()); next.version != initial.version {
+		t.Fatal("modified approval mutated registry")
+	}
+	ticket = start(enable)
+	resume(a, enable, ticket, true)
+	next := g.mcp.selection(t.Context())
+	if next.version != initial.version+1 || next.roles[fingerprint(drive)] != "user" || next.roles[fingerprint(canva)] != "user" {
+		t.Fatal("registry did not preserve Google or enable Canva")
+	}
+	resume(a, enable, ticket, false)
+	status = nativeTestCall(t, b, "hhc_cloud_connections", map[string]string{}, true)
+	if !strings.Contains(status, "Canva") {
+		t.Fatal("enabled cloud tool unavailable")
+	}
+	// Existing personal links remain revocable after a platform tool is disabled.
+	bobKey := store.owner(nativeFixtureBob+"@staff.invalid", canva, canva.OAuth.provider())
+	gen, err := store.reset(t.Context(), bobKey, true)
+	if err != nil || !store.link(t.Context(), bobKey, gen, &oauth2.Token{AccessToken: "fixture-access", RefreshToken: "fixture-refresh", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, next.version) {
+		t.Fatal("linked user fixture")
+	}
+	// A global admin who loses the role cannot confirm a previously previewed change.
+	disable := map[string]string{"id": "canva", "action": "disable", "role": ""}
+	ticket = start(disable)
+	f.changedRole.Store(true)
+	resume(a, disable, ticket, false)
+	f.changedRole.Store(false)
+	if current := g.mcp.selection(t.Context()); current.roles[fingerprint(canva)] != "user" {
+		t.Fatal("revoked admin changed registry")
+	}
+	// A version change after preview consumes the old ticket without writing.
+	ticket = start(disable)
+	if _, err := store.db.Exec("UPDATE ai_mcp_registry SET revision=revision+1"); err != nil {
+		t.Fatal(err)
+	}
+	resume(a, disable, ticket, false)
+	ticket = start(disable)
+	resume(a, disable, ticket, true)
+	if current := g.mcp.selection(t.Context()); len(current.roles) != 1 || current.roles[fingerprint(drive)] != "user" {
+		t.Fatal("disable affected unrelated binding")
+	}
+	status = nativeTestCall(t, b, "hhc_cloud_connections", map[string]string{}, true)
+	if !strings.Contains(status, `"enabled":false,"id":"canva","linked":true`) {
+		t.Fatal("disabled personal grant could not be found for revocation")
+	}
+	nativeTestCall(t, b, "hhc_cloud_connection", map[string]string{"id": "canva", "action": "connect"}, false)
+	disconnect := map[string]string{"id": "canva", "action": "disconnect"}
+	preview, err := b.CallTool(t.Context(), &mcp.CallToolParams{Name: "hhc_cloud_connection", Arguments: disconnect})
+	if err != nil || preview == nil || !preview.NeedsInput() {
+		t.Fatal("disabled grant revocation preview", err)
+	}
+	approval := mcp.InputResponseMap{"confirm": &mcp.ElicitResult{Action: "accept", Content: map[string]any{"approve": true}}}
+	result, err := b.CallTool(t.Context(), &mcp.CallToolParams{Name: "hhc_cloud_connection", Arguments: disconnect, RequestState: preview.RequestState, InputResponses: approval})
+	if err != nil || result == nil || result.IsError {
+		t.Fatal("disabled grant revocation", err)
+	}
+	if _, linked, err := store.status(t.Context(), bobKey); err != nil || linked {
+		t.Fatal("disabled grant remains linked")
+	}
 }

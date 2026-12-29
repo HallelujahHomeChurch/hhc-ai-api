@@ -23,8 +23,8 @@ type nativeMCPConfig struct {
 }
 
 type nativeOIDCBinding struct {
-	subject, sid, nativeUserID string
-	authVersion                int64
+	subject, sid, nativeUserID, nativeUserRole string
+	authVersion                                int64
 }
 
 func (g *accessGate) initNativeMCP(env func(string) string) error {
@@ -52,12 +52,12 @@ func (g *accessGate) initNativeMCP(env func(string) string) error {
 // refresh family and current role via UserInfo. The additional session binding
 // is extracted from that same token solely to isolate NAS and confirmations.
 type nativeAccessPayload struct {
-	Sub, Sid, Typ, Iss string
-	ClientID           string `json:"client_id"`
-	AuthVersion        int64  `json:"auth_version"`
-	Aud                json.RawMessage
-	Exp                int64
-	Act                struct{ Sub string }
+	Sub, Sid, Typ, Iss, Role string
+	ClientID                 string `json:"client_id"`
+	AuthVersion              int64  `json:"auth_version"`
+	Aud                      json.RawMessage
+	Exp                      int64
+	Act                      struct{ Sub string }
 }
 
 func nativePayload(access string) (nativeAccessPayload, bool) {
@@ -109,7 +109,7 @@ func (g *accessGate) nativeOIDCPrincipal(r *http.Request) (nativeMCPPrincipal, b
 	if !ok || !nativeOK || !nativeCanonicalSubject(native.Sub) {
 		return nativeMCPPrincipal{}, false
 	}
-	binding.nativeUserID = native.Sub
+	binding.nativeUserID, binding.nativeUserRole = native.Sub, native.Role
 	hash := agentHash("native-mcp-oidc", binding.subject, binding.sid, binding.authVersion)
 	p := nativeMCPPrincipal{g: g, cookie: hex.EncodeToString(hash[:]), session: accessSession{access: access, user: signed + "@staff.invalid", role: user.Role, expiry: expiry}, direct: &binding}
 	return p, p.present()

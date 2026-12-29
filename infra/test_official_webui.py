@@ -159,6 +159,8 @@ env = dict(
     USER_PERMISSIONS_FEATURES_AUTOMATIONS="true",
     SCHEDULER_POLL_INTERVAL="2",
     USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS="true",
+    USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_SHARING="true",
+    USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING="true",
     USER_PERMISSIONS_FEATURES_MEMORIES="true",
     ENABLE_MEMORIES="true",
     ENABLE_OAUTH_ID_TOKEN_COOKIE="false",
@@ -319,6 +321,43 @@ for pth, keys in [("chats/", chats), ("files/", files), ("skills/id/", ["probe0"
         and matrix[0][1] in (401, 403, 404)
         and matrix[1][0] in (401, 403, 404)
     )
+# Sharing is a voluntary grant for the native human role. Existing skills are
+# private unless their owner explicitly grants access.
+owner, peer = sessions
+skill_id = "fixture-native-shared-skill"
+skill_url = origin + "/api/v1/skills/id/" + skill_id
+skill_form = dict(id=skill_id, name="Fixture native shared skill", description="synthetic",
+                  content="# Synthetic skill\nUse a fixture input.", access_grants=[])
+same_origin = {"Origin": origin}
+r = owner.post(origin+"/api/v1/skills/create", json=skill_form, headers=same_origin)
+assert r.ok and r.json()["user_id"] == ids[0] and not r.json()["access_grants"]
+assert peer.get(skill_url).status_code in (401, 403, 404)
+assert requests.get(skill_url).status_code in (401, 403, 404)
+read_grant = {"principal_type":"user", "principal_id":"*", "permission":"read"}
+r = owner.post(skill_url+"/access/update", json={"access_grants":[read_grant]}, headers=same_origin)
+assert r.ok and len(r.json()["access_grants"]) == 1
+assert all(r.json()["access_grants"][0][k] == v for k, v in read_grant.items())
+visible = peer.get(skill_url)
+assert visible.ok and visible.json()["content"] == skill_form["content"] and visible.json()["write_access"] is False
+assert owner.get(skill_url).json()["write_access"] is True
+menu = peer.get(origin+"/api/v1/skills/list").json()["items"]
+assert any(s["id"]==skill_id and s["write_access"] is False for s in menu)
+assert peer.post(skill_url+"/update", json={**skill_form, "content":"attempted edit"}, headers=same_origin).status_code in (401, 403, 404)
+assert peer.post(skill_url+"/access/update", json={"access_grants":[]}, headers=same_origin).status_code in (401, 403, 404)
+assert peer.delete(skill_url+"/delete", headers=same_origin).status_code in (401, 403, 404)
+assert requests.get(skill_url).status_code in (401,403,404)
+assert requests.get(origin+"/api/v1/skills/list").status_code in (401,403,404)
+# Anonymous sharing is outside the official Skill grant policy.
+anyone = {"principal_type":"anyone","principal_id":"*","permission":"read"}
+assert owner.post(skill_url+"/access/update", json={"access_grants":[anyone]}, headers=same_origin).status_code == 403
+assert owner.get(skill_url).json()["content"] == skill_form["content"]
+for i, s in enumerate(sessions):
+    assert s.get(origin+"/api/v1/skills/id/probe"+str(i)).ok
+    assert s.get(origin+"/api/v1/skills/id/probe"+str(1-i)).status_code in (401,403,404)
+assert owner.post(skill_url+"/access/update", json={"access_grants":[]}, headers=same_origin).ok
+assert peer.get(skill_url).status_code in (401,403,404)
+assert owner.delete(skill_url+"/delete", headers=same_origin).ok
+print("Voluntary user:* read Skill sharing, other signed-in user read-only, anonymous denied, private Skills unchanged", flush=True)
 login(0, "user")
 login(0, "denied", denied=True)
 login(2, "user")

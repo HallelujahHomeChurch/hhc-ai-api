@@ -75,7 +75,7 @@ func (g *accessGate) nativeCredentialBrowser(r *http.Request, p nativeMCPPrincip
 	req.Header.Set("X-Forwarded-Proto", "https")
 	req.AddCookie(&http.Cookie{Name: "token", Value: cookies[0].Value})
 	var user struct{ ID, Email, Role string }
-	if !g.read(req, &user) || user.ID != p.direct.nativeUserID || user.Email != p.session.user || user.Role != p.session.role || !p.active(r.Context()) {
+	if !g.read(req, &user) || user.ID != p.direct.nativeUserID || user.Email != p.session.user || user.Role != p.direct.nativeUserRole || !p.active(r.Context()) {
 		return empty, false
 	}
 	return sha256.Sum256([]byte(cookies[0].Value)), true

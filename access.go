@@ -597,7 +597,7 @@ func webuiAccess() error {
 		go store.cleanup(context.Background())
 		g.desk = &desk{store: store, master: master, slots: make(chan struct{}, 2), client: &http.Client{Transport: tr, Timeout: 50 * time.Second, CheckRedirect: g.client.CheckRedirect}, ai: ai, token: token}
 	}
-	reg, err := loadMCP()
+	reg, err := loadMCP(nativeMode)
 	if err != nil {
 		return err
 	}
