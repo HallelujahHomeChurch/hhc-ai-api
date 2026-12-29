@@ -92,7 +92,11 @@ func parseNASRO(roots, digest string) (*nasRO, error) {
 }
 
 func readNASROPassword() (string, error) {
-	raw, err := os.ReadFile(nasROPassword)
+	return readNASPassword(nasROPassword)
+}
+
+func readNASPassword(filename string) (string, error) {
+	raw, err := os.ReadFile(filename)
 	defer clear(raw)
 	if err != nil || len(raw) < 20 || len(raw) > 1024 || !utf8.Valid(raw) || strings.ContainsAny(string(raw), "\r\n\x00") {
 		return "", ErrUnavailable

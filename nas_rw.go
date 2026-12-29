@@ -95,8 +95,8 @@ func (a nasRWActor) binding() [32]byte {
 	return agentHash("nas-rw-v1", a.subject, a.session, a.authVersion)
 }
 
-// No relay or database configuration is opened by this core. It cannot become
-// active merely by setting an environment variable on the existing WebUI.
+// Database and relay are explicit dependencies. The native MCP collector
+// registers this core only in the separately configured RW mode.
 type nasRWCore struct {
 	db    *sql.DB
 	box   cipher.AEAD
@@ -128,8 +128,12 @@ func nasRWPath(p string) bool {
 }
 
 func (c *nasRWCore) target(p string) bool {
+	return nasRWTarget(c.scope, p)
+}
+
+func nasRWTarget(scope, p string) bool {
 	ext := strings.ToLower(path.Ext(p))
-	return nasRWPath(p) && strings.HasPrefix(p, c.scope+"/") && (ext == ".txt" || ext == ".md")
+	return nasRWPath(p) && strings.HasPrefix(p, scope+"/") && (ext == ".txt" || ext == ".md")
 }
 
 func nasRWText(b []byte) bool {

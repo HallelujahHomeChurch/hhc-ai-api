@@ -25,14 +25,18 @@ func checkNASRelay() error {
 
 // Each connection must complete the private TLS handshake and receive a
 // CertificateRequest before net/http gets a socket for any request bytes.
-// Identity directories are selected separately by the two callers.
+// Identity directories are selected separately by each caller.
 func nasRelayTransport(name, ip, dir string, dial func(context.Context, string, string) (net.Conn, error)) (*http.Transport, error) {
-	port := "15443"
-	if name == nasFilesName {
-		port = "15444"
-	} else if name == printHost {
-		port = "15446"
-	} else if name != relayName {
+	port, clientCN, minTLS := "15443", "", uint16(tls.VersionTLS12)
+	switch name {
+	case relayName:
+	case nasFilesName:
+		port, clientCN = "15444", "hhc-nas-files"
+	case printHost:
+		port, clientCN = "15446", "hhc-print"
+	case nasRWRelayName:
+		port, clientCN, minTLS = "15445", "hhc-nas-rw", tls.VersionTLS13
+	default:
 		return nil, ErrUnavailable
 	}
 	addr, err := netip.ParseAddr(ip)
@@ -45,7 +49,7 @@ func nasRelayTransport(name, ip, dir string, dial func(context.Context, string, 
 		return nil, ErrUnavailable
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "client.pem"), filepath.Join(dir, "client.key"))
-	if err != nil || (name == printHost && (cert.Leaf == nil || cert.Leaf.Subject.CommonName != "hhc-print")) || (name == nasFilesName && (cert.Leaf == nil || cert.Leaf.Subject.CommonName != "hhc-nas-files")) {
+	if err != nil || (clientCN != "" && (cert.Leaf == nil || cert.Leaf.Subject.CommonName != clientCN)) {
 		return nil, ErrUnavailable
 	}
 
@@ -62,7 +66,7 @@ func nasRelayTransport(name, ip, dir string, dial func(context.Context, string, 
 			}
 			requested := false
 			secure := tls.Client(conn, &tls.Config{
-				MinVersion: tls.VersionTLS12, ServerName: name, RootCAs: pool,
+				MinVersion: minTLS, ServerName: name, RootCAs: pool,
 				GetClientCertificate: func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 					if info.SupportsCertificate(&cert) != nil {
 						return nil, ErrUnavailable
