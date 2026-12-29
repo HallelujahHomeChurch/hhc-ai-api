@@ -25,6 +25,8 @@ INTEGRATED_ACCOUNT_BASE = "98e459ceff0240ac82b5dd41a262b06d7827e63b74ea0d3c50b10
 MEMORY_ACCOUNT_BASE = "9215876e67c6b8796064f4093265c17d1b666ab5bac9c33b1a70a8b0c7a10406"
 BRANDING_ACCOUNT_BASE = "257337c3814bf8fb40dd5250ecd4d0c23394de5b1ebbfcae7ecfe2ae4d889db5"
 FULL_ACCOUNT_BASE = "45e3cceb11a2f15a75dbd88d19e5ff478e3391a7e3504847064b53c771fc8c27"
+# Replace only with the verified #48 account image from its production receipt.
+FILES_ACCOUNT_BASE = "2dae1540af15643c69c84d5cc94c42f3acfb742b9bb9f4066a57bc62b926b1b3"
 MODE = "DEFAULT_MODEL_PARAMS"
 INTERFACE = "DEFAULT_INTERFACE_SETTINGS"
 MEMORY_OFF, MEMORY_ON = '{"memory":false}', '{"memory":true}'
@@ -150,6 +152,13 @@ FILE_BASE_ENV = {
 }
 
 
+def attachment_settings(vision):
+    meta = json.loads(FILE_BASE_ENV["DEFAULT_MODEL_METADATA"])
+    meta["capabilities"].update(file_upload=True, file_context=True, vision=vision)
+    return {"DEFAULT_MODEL_METADATA": compact(meta),
+            "ALLOWED_FILE_EXTENSIONS": "txt,md,csv,pdf,docx,pptx,xlsx" + (",png,jpg,jpeg" if vision else "")}
+
+
 def personal_files_env(app, caller, enabled, destination):
     containers = files.index(app["properties"]["template"]["containers"])
     account, chat = containers["account"], containers["chat"]
@@ -159,14 +168,13 @@ def personal_files_env(app, caller, enabled, destination):
     env = files.index(account["env"])
     require(env.get("AZURE_CLIENT_ID") == dict(name="AZURE_CLIENT_ID", value=client))
     require(env.get("DOCUMENT_STORAGE") == dict(name="DOCUMENT_STORAGE", value="hhcaidocuments"))
-    meta = json.loads(FILE_BASE_ENV["DEFAULT_MODEL_METADATA"])
-    meta["capabilities"].update(file_upload=True, file_context=True)
+    settings = attachment_settings(False)
     profile = {
         "USER_PERMISSIONS_CHAT_FILE_UPLOAD": "true",
-        "DEFAULT_MODEL_METADATA": compact(meta),
+        "DEFAULT_MODEL_METADATA": settings["DEFAULT_MODEL_METADATA"],
         "FILE_MAX_SIZE": "7", "FILE_MAX_COUNT": "4",
         "DDGS_BACKEND": "auto",
-        "ALLOWED_FILE_EXTENSIONS": "txt,md,csv,pdf,docx,pptx,xlsx",
+        "ALLOWED_FILE_EXTENSIONS": settings["ALLOWED_FILE_EXTENSIONS"],
         "RETRIEVAL_FULL_CONTEXT": "true", "BYPASS_EMBEDDING_AND_RETRIEVAL": "true",
         "PDF_LOADER_MAX_CONTENT_BYTES": "8388608", "PDF_LOADER_MAX_TEXT_CHARS": "120000",
         "PDF_EXTRACT_IMAGES": "false", "STORAGE_LOCAL_CACHE": "false", "STORAGE_PROVIDER": "azure",
@@ -178,6 +186,12 @@ def personal_files_env(app, caller, enabled, destination):
         if key.upper().startswith(("AZURE_", "STORAGE_", "IDENTITY_", "MSI_", "RAG_FILE_", "RAG_ALLOWED_FILE_", "RAG_FULL_CONTEXT")):
             require(key in profile)
     reviewed_env(chat, profile if enabled else FILE_BASE_ENV, profile if destination else FILE_BASE_ENV, profile)
+
+
+def vision_env(chat, enabled, destination):
+    # Only these two settings distinguish the vision profile from P2A.
+    base, vision = attachment_settings(False), attachment_settings(True)
+    reviewed_env(chat, vision if enabled else base, vision if destination else base, base)
 
 
 class Transition:
@@ -195,10 +209,11 @@ class Transition:
         require(bool(native_base) == (stage in mcp.NATIVE_UI))
         require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
         require(bool(runtime_target) == (stage in mcp.FULL_WEB_SEARCH))
-        require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES))
-        require(stage not in mcp.PERSONAL_FILES or runtime_base)
-        self.file_profile = stage in mcp.PERSONAL_FILES or (
+        require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION))
+        require(stage not in (*mcp.PERSONAL_FILES, *mcp.VISION) or runtime_base)
+        self.file_profile = stage in (*mcp.PERSONAL_FILES, *mcp.VISION) or (
             stage in mcp.CONFIG_STAGES and bool(runtime_base) and target != FULL_ACCOUNT_BASE)
+        self.vision_config = stage in mcp.CONFIG_STAGES and self.file_profile and target != FILES_ACCOUNT_BASE
         self.caller = files.identity(sub, "caller-webui").lower()
         for pin in (runtime_target, runtime_base):
             if pin:
@@ -262,6 +277,19 @@ class Transition:
                     self.account_base = FULL_ACCOUNT_BASE
                     self.before, self.after = ((target, FULL_ACCOUNT_BASE) if stage.endswith("-rollback")
                                                else (FULL_ACCOUNT_BASE, target))
+                if stage in mcp.VISION or self.vision_config:
+                    require(re.fullmatch("[0-9a-f]{64}", FILES_ACCOUNT_BASE))
+                    prior = {PERSONAL_BASE, NATIVE_ACCOUNT_BASE, INTEGRATED_ACCOUNT_BASE,
+                             MEMORY_ACCOUNT_BASE, BRANDING_ACCOUNT_BASE, FULL_ACCOUNT_BASE}
+                    pins = {FILES_ACCOUNT_BASE, native_base, runtime_base, target}
+                    require(len(pins) == 4 and prior.isdisjoint(pins))
+                    self.account_base = FILES_ACCOUNT_BASE
+                    base = native_base if api_step else FILES_ACCOUNT_BASE
+                    self.before, self.after = ((target, base) if stage.endswith("-rollback") else (base, target))
+                    # The inference and account images are the same artifact.
+                    # Keep #42 pinned for rollback. Config-only must first
+                    # verify both running images against the P2B receipt.
+                    self.api = self.before if api_step else target
                 if stage in mcp.CONFIG_STAGES:
                     self.before = self.after = target
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
@@ -304,11 +332,16 @@ class Transition:
             if self.stage in mcp.FULL_WEB_SEARCH:
                 full_search_env(chat, after != self.stage.endswith("-rollback"), False)
                 native_env(chat, True, False, memory_default=True)
-            if self.stage in mcp.PERSONAL_FILES:
-                personal_files_env(projected, self.caller, after != self.stage.endswith("-rollback"), False)
+            if self.stage in (*mcp.PERSONAL_FILES, *mcp.VISION):
+                forward = after != self.stage.endswith("-rollback")
+                if self.stage in mcp.VISION:
+                    vision_env(chat, self.stage in mcp.VISION_UI and forward, False)
+                personal_files_env(projected, self.caller, self.stage in mcp.VISION or forward, False)
                 full_search_env(chat, True, False)
                 native_env(chat, True, False, memory_default=True)
             if self.stage in mcp.CONFIG_STAGES:
+                if self.vision_config:
+                    vision_env(chat, True, False)
                 if self.file_profile:
                     personal_files_env(projected, self.caller, True, False)
                 # Config-only changes must preserve the exact active interface default.
@@ -369,6 +402,9 @@ class Transition:
             if self.stage in mcp.PERSONAL_FILES:
                 rollback = self.stage.endswith("-rollback")
                 personal_files_env(app, self.caller, rollback, not rollback)
+            if self.stage in mcp.VISION_UI:
+                rollback = self.stage.endswith("-rollback")
+                vision_env(files.index(template["containers"])["chat"], rollback, not rollback)
             return {"properties": {"template": template}}
         if self.mcp:
             return self.mcp.patch(app)

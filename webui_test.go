@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -111,6 +112,12 @@ func TestLeadingDeveloperRewriteOnPrivateHopOnly(t *testing.T) {
 }
 
 func TestNativeWebUIToolLoop(t *testing.T) {
+	t.Run("text", func(t *testing.T) { testNativeWebUIToolLoop(t, "") })
+	t.Run("vision", func(t *testing.T) {
+		testNativeWebUIToolLoop(t, nativeImagePrefix+base64.StdEncoding.EncodeToString(visionPNG(t, 8, 8)))
+	})
+}
+func testNativeWebUIToolLoop(t *testing.T, image string) {
 	env := configFixture()
 	env["AI_WEBUI_TOKEN"] = strings.Repeat("webui", 12)
 	env["AI_ROUTES_JSON"] = tierFixture(t, env["AI_ROUTES_JSON"])
@@ -143,6 +150,9 @@ func TestNativeWebUIToolLoop(t *testing.T) {
 			if json.Unmarshal(raw, &p) != nil || p.Store || p.Model != expected || len(p.Tools) != 2 || p.Tools[0].Type != "function" || p.Tools[0].Name != "lookup" || p.Tools[0].Strict || p.Tools[0].Parameters == nil || p.Tools[1].Name != "collect" || !p.Parallel || p.Choice["name"] != "lookup" {
 				t.Fatalf("tool definitions or model changed: %s", raw)
 			}
+			if image != "" && (strings.Count(string(raw), image) != 1 || strings.Count(string(raw), `"type":"input_image"`) != 1 || !strings.Contains(string(raw), `"text":"find fixture"`)) {
+				t.Fatal("image or text lost in provider continuation")
+			}
 			if provider == "openai" {
 				return Result{Status: 429, Body: []byte(`{"error":{"code":"insufficient_quota"}}`)}, nil
 			}
@@ -173,6 +183,9 @@ func TestNativeWebUIToolLoop(t *testing.T) {
 	tools := json.RawMessage(`[{"type":"function","function":{"name":"lookup","description":"fixture tool","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}},{"type":"function","function":{"name":"collect","parameters":{"type":"object","properties":{}}}}]`)
 	choice := json.RawMessage(`{"type":"function","function":{"name":"lookup"}}`)
 	messages := []json.RawMessage{json.RawMessage(`{"role":"user","content":[{"type":"text","text":"find fixture"}]}`)}
+	if image != "" {
+		messages[0] = json.RawMessage(visionUser("find fixture", image))
+	}
 	call := func(tier chatTier, stream bool) *httptest.ResponseRecorder {
 		payload, _ := json.Marshal(map[string]any{"model": tier.ID, "messages": messages, "tools": tools, "tool_choice": choice, "parallel_tool_calls": true, "stream": stream})
 		r := httptest.NewRequest("POST", uiBase+"/chat/completions", strings.NewReader(string(payload)))

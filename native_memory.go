@@ -286,16 +286,46 @@ func (g *accessGate) nativeMemorySettingsUpdate(w http.ResponseWriter, r *http.R
 	}
 	fields, ok := nativeMemoryJSON(r, 65536)
 	var ui map[string]json.RawMessage
+	if !ok || json.Unmarshal(fields["ui"], &ui) != nil || ui == nil {
+		http.Error(w, "invalid user settings", http.StatusBadRequest)
+		return
+	}
+	settings := map[string]any{}
 	var enabled bool
-	if !ok || json.Unmarshal(fields["ui"], &ui) != nil || string(ui["memory"]) == "null" ||
-		json.Unmarshal(ui["memory"], &enabled) != nil {
-		http.Error(w, "invalid memory setting", http.StatusBadRequest)
+	memory, hasMemory := ui["memory"]
+	if hasMemory {
+		if string(memory) == "null" || json.Unmarshal(memory, &enabled) != nil {
+			http.Error(w, "invalid memory setting", http.StatusBadRequest)
+			return
+		}
+		settings["memory"] = enabled
+	}
+	if raw, present := ui["largeTextAsFile"]; present {
+		var value bool
+		if string(raw) == "null" || json.Unmarshal(raw, &value) != nil {
+			http.Error(w, "invalid file setting", http.StatusBadRequest)
+			return
+		}
+		settings["largeTextAsFile"] = value
+	}
+	if raw, present := ui["webSearch"]; present {
+		var value string
+		if string(raw) == "null" {
+			settings["webSearch"] = nil
+		} else if json.Unmarshal(raw, &value) == nil && value == "always" {
+			settings["webSearch"] = value
+		} else {
+			http.Error(w, "invalid web search setting", http.StatusBadRequest)
+			return
+		}
+	}
+	if len(settings) == 0 {
+		http.Error(w, "invalid user settings", http.StatusBadRequest)
 		return
 	}
 	defer g.lockMemory(v)()
-	settings := map[string]any{"memory": enabled}
 	var encrypted []byte
-	if enabled && g.desk != nil {
+	if hasMemory && enabled && g.desk != nil {
 		p, ok := g.memorySettings(r.Context(), v, nil)
 		if !ok {
 			http.Error(w, "memory unavailable", http.StatusServiceUnavailable)
@@ -325,12 +355,21 @@ func (g *accessGate) nativeMemorySettingsUpdate(w http.ResponseWriter, r *http.R
 	}
 	actual, valid := data.enabled()
 	var stored []byte
-	if !valid || actual != enabled || data.UI["memory"] == nil ||
+	if hasMemory && (!valid || actual != enabled || data.UI["memory"] == nil) ||
 		len(encrypted) != 0 && (json.Unmarshal(data.UI[memoryKey], &stored) != nil || !bytes.Equal(encrypted, stored)) {
 		http.Error(w, "memory unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if !enabled || len(encrypted) != 0 {
+	for _, key := range []string{"largeTextAsFile", "webSearch"} {
+		if requested, present := settings[key]; present {
+			expected, _ := json.Marshal(requested)
+			if !bytes.Equal(expected, data.UI[key]) && !(requested == nil && data.UI[key] == nil) {
+				http.Error(w, "user settings unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
+	}
+	if hasMemory && (!enabled || len(encrypted) != 0) {
 		g.revokeMemoryTickets(v.user)
 	}
 	w.Header().Set("Content-Type", "application/json")

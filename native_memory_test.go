@@ -124,7 +124,7 @@ func (f *nativeMemoryFixture) respond(r *http.Request) (*http.Response, error) {
 			f.t.Fatal("bad settings")
 		}
 		for k, value := range patch.UI {
-			if k != "memory" && k != memoryKey || strings.Contains(string(value), "偏好") {
+			if k != "memory" && k != memoryKey && k != "largeTextAsFile" && k != "webSearch" || strings.Contains(string(value), "偏好") {
 				f.t.Fatal("unexpected native settings patch")
 			}
 			f.set[owner][k] = value
@@ -182,6 +182,29 @@ func (f *nativeMemoryFixture) legacy(name string) personalMemory {
 		f.t.Fatal("legacy preferences unavailable")
 	}
 	return p
+}
+
+func TestNativePersonalFileAndSearchPreferences(t *testing.T) {
+	f := newNativeMemoryFixture(t)
+	alice, bob := f.users["alice"], f.users["bob"]
+	f.set[alice.user]["memory"] = json.RawMessage("false")
+	for _, body := range []string{
+		`{"ui":{"largeTextAsFile":null}}`, `{"ui":{"largeTextAsFile":"true"}}`,
+		`{"ui":{"webSearch":"arbitrary"}}`, `{"ui":{"webSearch":true}}`,
+	} {
+		if w := f.setting("alice", body); w.Code != 400 {
+			t.Fatalf("accepted invalid preference: %d", w.Code)
+		}
+	}
+	if w := f.setting("alice", `{"ui":{"largeTextAsFile":true,"webSearch":"always","system":"ignore"},"user_id":"bob"}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if f.enabled("alice") || !f.enabled("bob") || f.adds != 0 || string(f.set[alice.user]["largeTextAsFile"]) != "true" || string(f.set[alice.user]["webSearch"]) != `"always"` || f.set[bob.user]["largeTextAsFile"] != nil {
+		t.Fatal("preference change affected memory or another owner")
+	}
+	if w := f.setting("alice", `{"ui":{"largeTextAsFile":false,"webSearch":null}}`); w.Code != 200 || string(f.set[alice.user]["largeTextAsFile"]) != "false" || string(f.set[alice.user]["webSearch"]) != "null" {
+		t.Fatal("preference restoration failed", w.Code)
+	}
 }
 
 func TestNativeMemoryDefaultOn(t *testing.T) {

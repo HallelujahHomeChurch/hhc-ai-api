@@ -412,6 +412,12 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if strings.HasPrefix(r.URL.Path, nativeFilesPath) {
+		if !bound && historyEnabled && uploadsEnabled && len(r.Header.Values("Authorization")) == 0 {
+			preview := nativeFiles{gate: g, request: r, session: v, owner: display.localID}
+			if preview.preview(w) {
+				return
+			}
+		}
 		if files == nil || !files.serve(w) {
 			denyUI(w)
 		}
@@ -483,6 +489,12 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		enabled := nativeFeatures{files: files, tools: true, memory: historyEnabled && g.nativeMemoryEnabled(r.Context(), v), webSearch: true}
 		if !filterChat(r, policy, owns, func(id, text string) string { return g.personalize(r, v, id, text, false) }, enabled) {
+			if files != nil && files.multipleNew {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]string{"detail": "每則訊息可新增一個附件。請分次送出，後續看圖會使用最新一張。"})
+				return
+			}
 			denyUI(w)
 			return
 		}
