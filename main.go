@@ -222,6 +222,17 @@ func run() error {
 	}
 }
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "image-ready" {
+		status := "invalid"
+		if len(os.Args) == 2 {
+			status = imageReady(os.Getenv)
+		}
+		fmt.Println(status)
+		if status != "model_match" {
+			os.Exit(1)
+		}
+		return
+	}
 	if run() != nil {
 		fmt.Fprintln(os.Stderr, "AI service unavailable")
 		os.Exit(1)

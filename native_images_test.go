@@ -80,6 +80,7 @@ func TestNativeImageGeneration(t *testing.T) {
 		}
 		return imageHTTPResult(200, `{"version":1,"userId":"`+id+`","role":"`+role+`","allowed":true}`), nil
 	})
+	var safety string
 	var pngBuf bytes.Buffer
 	if err := png.Encode(&pngBuf, image.NewGray(image.Rect(0, 0, 1024, 1024))); err != nil {
 		t.Fatal(err)
@@ -96,8 +97,12 @@ func TestNativeImageGeneration(t *testing.T) {
 			t.Fatal("upstream isolation")
 		}
 		var m map[string]any
-		if json.NewDecoder(r.Body).Decode(&m) != nil || len(m) != 6 || m["model"] != nativeImageModel || m["n"] != float64(1) || m["quality"] != "low" || m["size"] != "1024x1024" || m["output_format"] != "png" || m["prompt"] != "fixture" {
+		if json.NewDecoder(r.Body).Decode(&m) != nil || len(m) != 7 || m["model"] != nativeImageModel || m["n"] != float64(1) || m["quality"] != "low" || m["size"] != "1024x1024" || m["output_format"] != "png" || m["prompt"] != "fixture" {
 			t.Fatal("unexpected provider payload")
+		}
+		safety, _ = m["safety_identifier"].(string)
+		if len(safety) != 64 || safety != nativeImageSafetyID(l.a.Actor) || safety == l.a.Actor || strings.Contains(safety, id) {
+			t.Fatal("invalid or identifying safety field")
 		}
 		if disconnect != nil {
 			disconnect()
@@ -143,7 +148,7 @@ func TestNativeImageGeneration(t *testing.T) {
 	role = "disabled"
 	run(token, jwt, payload, "", 401)
 	role = "admin"
-	for _, body := range []string{strings.Replace(payload, "1024x1024", "auto", 1), strings.Replace(payload, "flare", "sunburst", 1), strings.Replace(payload, "low", "high", 1), strings.Replace(payload, ":1", ":2", 1), strings.Replace(payload, "fixture", strings.Repeat("x", 4097), 1), strings.Replace(payload, "fixture", "  ", 1), payload[:len(payload)-1] + `,"image":"https://invalid"}`, payload[:len(payload)-1] + `,"n":1}`} {
+	for _, body := range []string{strings.Replace(payload, "1024x1024", "auto", 1), strings.Replace(payload, "flare", "sunburst", 1), strings.Replace(payload, "low", "high", 1), strings.Replace(payload, ":1", ":2", 1), strings.Replace(payload, "fixture", strings.Repeat("x", 4097), 1), strings.Replace(payload, "fixture", "  ", 1), payload[:len(payload)-1] + `,"image":"https://invalid"}`, payload[:len(payload)-1] + `,"n":1}`, payload[:len(payload)-1] + `,"safety_identifier":"injected"}`} {
 		run(token, jwt, body, "", 400)
 	}
 	slots := s.routes["webui"].slots
@@ -162,6 +167,21 @@ func TestNativeImageGeneration(t *testing.T) {
 	if calls != 0 || l.state != "" {
 		t.Fatal("provider used despite cap")
 	}
+	*l = imageLedgerFixture{}
+	reply, status = good, 200
+	run(token, jwt, payload, "", 200)
+	stable := safety
+	run(token, sign(id), payload, "", 200)
+	if stable != safety {
+		t.Fatal("unstable safety ID")
+	}
+	original := id
+	id = uuid.NewString()
+	run(token, sign(id), payload, "", 200)
+	if stable == safety {
+		t.Fatal("shared safety ID")
+	}
+	id = original
 	expected := httptest.NewRequest("POST", "/", nil)
 	attachActor(expected, id+"@staff.invalid", env["AI_WEBUI_TOKEN"])
 	for _, tc := range []struct {

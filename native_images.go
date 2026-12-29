@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"image/png"
 	"io"
@@ -28,7 +30,14 @@ type nativeImages struct {
 	provider *Client
 }
 
-func nativeImagePayload(r io.Reader) []byte {
+// Separate the provider safety namespace from the internal pseudonymous ledger.
+// The input is always the server-derived HMAC, never an end-user field.
+func nativeImageSafetyID(actor string) string {
+	digest := sha256.Sum256([]byte("hhc-openai-images-v1\x00" + actor))
+	return hex.EncodeToString(digest[:])
+}
+
+func nativeImagePayload(r io.Reader, actor string) []byte {
 	const limit = 32 << 10
 	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
 	var form map[string]json.RawMessage
@@ -43,7 +52,7 @@ func nativeImagePayload(r io.Reader) []byte {
 		return nil
 	}
 	// Construct a fresh request. No caller URL, headers, credentials or extension parameters.
-	body, _ := json.Marshal(map[string]any{"model": nativeImageModel, "size": nativeImageSize, "quality": "low", "prompt": prompt, "n": 1, "output_format": "png"})
+	body, _ := json.Marshal(map[string]any{"model": nativeImageModel, "size": nativeImageSize, "quality": "low", "prompt": prompt, "n": 1, "output_format": "png", "safety_identifier": nativeImageSafetyID(actor)})
 	return body
 }
 
@@ -118,7 +127,7 @@ func (i *nativeImages) generate(w http.ResponseWriter, r *http.Request) {
 		reject(w, 429)
 		return
 	}
-	payload := nativeImagePayload(r.Body)
+	payload := nativeImagePayload(r.Body, actor)
 	if payload == nil {
 		reject(w, 400)
 		return

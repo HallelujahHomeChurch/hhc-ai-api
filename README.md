@@ -214,3 +214,5 @@ Ezra（以斯拉）是 Open WebUI 的共用人格，直接在聊天使用。四�
 - 只接受 `gpt-image-2.6-flare`、`n=1`、`size=1024x1024`、`quality=low`、文字 `prompt` 最多 4096 UTF-8 bytes。只回傳已驗證的 PNG，最多 6 MiB。無圖片編輯、影片、重送或 Azure 備援。
 - 沿用 WebUI 並行限制與本人用量歸戶。依[模型費率](https://developers.openai.com/api/docs/models/gpt-image-2.6-flare)，文字輸入每百萬 tokens 5 美元，圖片輸出 30 美元。每張先預留 286,720 微美元，結算按回傳用量。狀態未知時保留預留款，實際超過預留仍計費並拒絕送回圖片。預留金額不保證上游最高收費。
 - 另須核對教會 OpenAI 專案、金鑰和模型權限。WebUI 使用內部 AI API 位址與原生服務憑證，禁止直接套用供應商金鑰。原生圖片連線使用 `IMAGES_OPENAI_PARAMS={"quality":"low"}`。啟用功能與模型權限前應先驗證實際用量格式及上游費率。
+- 服務端從既有使用者 HMAC 衍生 OpenAI 圖片專用的 `safety_identifier`，不傳送原始帳號或內部用量代碼，不接受呼叫端指定識別碼。
+- 受保護環境可執行 `/hhc-ai-api image-ready`。僅在上述開關開啟後以既有供應商設定經 CONNECT proxy 唯讀查詢指定模型，單次、逾時十秒。只有輸出 `model_match` 且結束碼 0 表示模型可見。失敗只顯示 `disabled`、`invalid`、`unavailable` 或 `http_狀態碼`。不使用資料庫、不生成圖片。查詢成功仍須另行確認生成權限。
