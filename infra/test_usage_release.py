@@ -54,7 +54,7 @@ class Usage(unittest.TestCase):
                                dict(name="AI_WEBUI_TOKEN", secretRef="chat")])
         del chat["args"]
         chat["env"].extend(dict(name=k, value=v) for k, v in dict(
-            HOST="127.0.0.1", OPENAI_API_BASE_URLS="http://127.0.0.1:8082", OPENAI_API_KEYS="local-only",
+            UVICORN_WORKERS="1", HOST="127.0.0.1", OPENAI_API_BASE_URLS="http://127.0.0.1:8082", OPENAI_API_KEYS="local-only",
             ENABLE_DIRECT_CONNECTIONS="false", ENABLE_OPENAI_API_PASSTHROUGH="false",
             ENABLE_OLLAMA_API="false", ENABLE_TOOL_SERVERS="false", ENABLE_TOOLS="false",
             USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED="true", USER_PERMISSIONS_CHAT_SHARE="false",
@@ -1230,6 +1230,7 @@ class Usage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 plan(stage)
             if not undo:
+                self.automations_roundtrip(env)
                 # Config-only preserves every active P4A image, Python setting,
                 # DDGS auto and mounted file/identity/policy.
                 self.config_roundtrip(env, account_target=target, runtime_base=runtime, published=runtime)
@@ -1241,6 +1242,75 @@ class Usage(unittest.TestCase):
                     u.worker.Transition(u.mcp.CONFIG, SUB, target, env["WORKER_BINDING"], env["MCP_VERSION_PINS"],
                                         native_base="3"*64, mcp_desired=json.dumps({"catalog":"1"*32}),
                                         runtime_base=runtime)
+        self.assertEqual(self.apps, original)
+
+    def test_private_admission_metadata(self):
+        from check_automation_admission import check
+        root = f"/subscriptions/{SUB}/resourceGroups/alive/providers/"
+        meta = dict(id=root+"Microsoft.App/containerApps/account-api",revision="v1",ready="v1",
+                    mode="Single",running="Running",provisioning="Succeeded",external=False,insecure=False,
+                    port=8081,host=u.worker.ADMISSION_ORIGIN[8:], refs=["account-webui-private-token"],
+                    urls=[u.worker.ADMISSION_VAULT+PIN],
+                    identities=[root+"Microsoft.ManagedIdentity/userAssignedIdentities/account-api-identity"])
+        check(meta,SUB,PIN)
+        for key, bad in (("id","bad"), ("ready","old"), ("external", True), ("insecure",True),
+                         ("port",8080), ("host","other.invalid"), ("refs",[]), ("urls",[u.worker.ADMISSION_VAULT]),
+                         ("identities",["other"])):
+            with patch.dict(meta,{key:bad}), self.assertRaises(ValueError):
+                check(meta,SUB,PIN)
+
+    def automations_roundtrip(self, env):
+        original = deepcopy(self.apps)
+        account, runtime = "74"*32, "58"*32
+        web = self.apps["webui"]["properties"]
+        version = "53"*16
+        forward, rollback, cleanup = u.mcp.AUTOMATION_UI
+
+        def plan(stage, pin=version, base="57"*32, desired=""):
+            target = u.worker.Transition(stage, SUB, account, env["WORKER_BINDING"], env["MCP_VERSION_PINS"],
+                            native_base="3"*64, runtime_target=runtime, runtime_base=base,
+                            admission=pin, mcp_desired=desired)
+            self.assertEqual(target.api, "6"*64)
+            return u.preview(self.apps, SUB, stage, SHA, account, self.bindings, None, target)[1]["properties"]
+
+        with patch.multiple(u.worker, SUBAGENT_ACCOUNT_BASE="73"*32, SUBAGENT_CHAT_BASE="57"*32):
+            for stage in (forward, rollback, cleanup):
+                for bad in ("", "latest", "a"*64):
+                    with self.assertRaises(ValueError):
+                        plan(stage, bad)
+                for key in ("SUBAGENT_ACCOUNT_BASE", "SUBAGENT_CHAT_BASE"):
+                    with patch.object(u.worker, key, "pending"), self.assertRaises(ValueError):
+                        plan(stage)
+                chat = web["template"]["containers"][1]
+                flags = u.files.index(chat["env"])
+                for key in ("UVICORN_WORKERS", "ENABLE_AUTOMATIONS", "ENABLE_SUBAGENTS", "STORAGE_PROVIDER",
+                            "CODE_INTERPRETER_ENGINE", "DDGS_BACKEND", "DEFAULT_MODEL_METADATA"):
+                    with patch.dict(flags[key], value="drift"), self.assertRaises(ValueError):
+                        plan(stage)
+                if stage != forward:
+                    with self.assertRaises(ValueError):
+                        plan(stage, "a"*32)
+                if stage == rollback:
+                    self.assertEqual(plan(stage), plan(stage, base=runtime))
+                    for key in ("USER_PERMISSIONS_AUTOMATIONS_ALLOW_SHARING", "ENABLE_AUTOMATION_WEBHOOKS"):
+                        with patch.dict(flags[key], value="true"), self.assertRaises(ValueError):
+                            plan(stage)
+                    config = plan(u.mcp.CONFIG, base=runtime, desired=json.dumps({"catalog":"1"*32}))
+                    self.assertEqual(config["template"]["containers"][1], chat)
+                delta = plan(stage)
+                self.assertEqual(set(delta), {forward:{"template","configuration"},
+                                               rollback:{"template"}, cleanup:{"configuration"}}[stage])
+                web["configuration"].update(delta.get("configuration", {}))
+                if "template" in delta:
+                    web["template"] = delta["template"]
+                if stage == forward:
+                    account_env = u.files.index(web["template"]["containers"][0]["env"])
+                    self.assertEqual(account_env["HHC_ACCOUNT_ADMISSION_TOKEN"], u.worker.ADMISSION_ENV)
+                    ref = u.files.index(web["configuration"]["secrets"])["account-webui-private-token"]
+                    self.assertEqual(ref["identity"],u.files.identity(SUB,"caller-webui"))
+                    self.assertEqual(ref["keyVaultUrl"],u.worker.ADMISSION_VAULT+version)
+                with self.assertRaises(ValueError):
+                    plan(stage)
         self.assertEqual(self.apps, original)
 
     def browser_python_roundtrip(self, original):
@@ -1353,6 +1423,7 @@ class Usage(unittest.TestCase):
                     invoke()
                     self.assertEqual(change.call_count, prior+1)
                     if operation == u.mcp.SUBAGENT_UI[0]:
+                        self.automations_main_roundtrip(env, invoke, change)
                         with patch.dict(env, STAGE=u.mcp.CONFIG, REVIEWED="", MCP_CONFIG_DESIRED=desired,
                                         WEBUI_RUNTIME_BASE="57"*32):
                             self.assertTrue(invoke())
@@ -1362,6 +1433,30 @@ class Usage(unittest.TestCase):
         for kind in ("inference", "webui"):
             for key in ("latestRevisionName", "latestReadyRevisionName"):
                 self.apps[kind]["properties"][key] = original[kind]["properties"][key]
+        self.assertEqual(self.apps, original)
+
+    def automations_main_roundtrip(self, env, invoke, change):
+        original = deepcopy(self.apps)
+        receipt = "\n".join(u.ui.image(k, v) for k,v in zip(("account", "chat", "document-worker"), ("74"*32, "58"*32, "d"*64)))
+        with patch.multiple(u.worker, SUBAGENT_ACCOUNT_BASE="73"*32, SUBAGENT_CHAT_BASE="57"*32), \
+             patch.object(Path, "read_text", lambda path: SHA if path.name == "revision" else receipt):
+            for stage in u.mcp.AUTOMATION_UI:
+                runtime = "58"*32 if stage.endswith("-rollback") else "57"*32
+                with patch.dict(env, STAGE=stage, REVIEWED="", WEBUI_RUNTIME_BASE=runtime,
+                                ACCOUNT_WEBUI_PRIVATE_SECRET_VERSION="53"*16):
+                    prior = change.call_count
+                    for bad in ({"WEBUI_RUNTIME_BASE": ""}, {"NATIVE_BASE": ""},
+                                {"ACCOUNT_WEBUI_PRIVATE_SECRET_VERSION":""}, {"REVIEWED":"stale"}):
+                        with patch.dict(env,bad), self.assertRaises(ValueError):
+                            invoke()
+                    env["REVIEWED"] = invoke()
+                    self.assertEqual(change.call_count, prior)
+                    with patch.dict(env, ACCOUNT_WEBUI_PRIVATE_SECRET_VERSION="52"*16), self.assertRaises(ValueError):
+                        invoke()
+                    invoke()
+                    self.assertEqual(change.call_count, prior+1)
+        for key in ("latestRevisionName", "latestReadyRevisionName"):
+            self.apps["webui"]["properties"][key] = original["webui"]["properties"][key]
         self.assertEqual(self.apps, original)
 
     def config_roundtrip(self, env, account_target="2"*64, runtime_base="", published=""):
@@ -1516,8 +1611,8 @@ class Usage(unittest.TestCase):
                 return
             self.assertIn("hhc-webui", url)
             self.assertEqual(set(body), {"properties"})
-            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH, *u.mcp.PERSONAL_FILES, *u.mcp.VISION_UI, *u.mcp.PYTHON_UI, *u.mcp.SUBAGENT_UI) else (
-                {"configuration"} if env["STAGE"] in u.mcp.CONFIG_CLEANUPS else {"template", "configuration"})
+            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH, *u.mcp.PERSONAL_FILES, *u.mcp.VISION_UI, *u.mcp.PYTHON_UI, *u.mcp.SUBAGENT_UI, u.mcp.AUTOMATION_UI[1]) else (
+                {"configuration"} if env["STAGE"] in (*u.mcp.CONFIG_CLEANUPS, u.mcp.AUTOMATION_CLEANUP) else {"template", "configuration"})
             self.assertEqual(set(body["properties"]), expected)
             delta = body["properties"]
             web["configuration"].update(delta.get("configuration", {}))

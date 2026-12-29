@@ -196,9 +196,11 @@ def main():
     require(bool(dispatch_pin) == (stage in mcp.DISPATCH and stage not in mcp.NATIVE_UI))
     require(bool(native_base) == (stage in mcp.NATIVE_UI))
     require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
-    require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI))
+    require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI, *mcp.AUTOMATION_UI))
+    admission = env.pop("ACCOUNT_WEBUI_PRIVATE_SECRET_VERSION", "")
+    require(not admission or stage in (*mcp.AUTOMATION_UI, *mcp.CONFIG_STAGES))
     change = worker.Transition(stage, sub, target, raw, mcp_pins, dispatch_pin, native_base, mcp_desired,
-                               runtime_target, runtime_base) if raw else None
+                               runtime_target, runtime_base, admission) if raw else None
     dispatch_pin = native_base or dispatch_pin
     pins = json.loads(env["PINS"])
     b.parameters("migrate", pins, {}, {"api": target})
@@ -243,7 +245,7 @@ def main():
         api, account = source_images(stage, target, change)
         active(apps["inference"], "inference", api, False, rollback and kind == "inference")
         active(apps["webui"], "webui", account, forwarding, rollback and kind == "webui")
-        if stage in (mcp.CLEANUP, *mcp.CONFIG_CLEANUPS):
+        if stage in (mcp.CLEANUP, mcp.AUTOMATION_CLEANUP, *mcp.CONFIG_CLEANUPS):
             mcp.only_current(read("webui", "/revisions"), apps["webui"]["properties"]["latestReadyRevisionName"])
         proof = None
         if kind == "migrate" or execution:
@@ -286,6 +288,11 @@ def main():
                 print("Browser Python opt-in, pyodide only, server execution disabled. Interpreter",
                       "disabled" if rollback else "enabled", "chat", change.chat_before, "->", change.chat_after,
                       "inference pinned", change.api, flush=True)
+            elif stage in mcp.AUTOMATION_UI:
+                print("Account admission version", admission, flush=True)
+                print("Owner schedules", "remove detached reference" if stage == mcp.AUTOMATION_CLEANUP else
+                      ("detach and disable" if rollback else "enable with one pinned private Account reference"),
+                      "chat", change.chat_before, "->", change.chat_after, "inference pinned", change.api, flush=True)
             elif stage in mcp.SUBAGENT_UI:
                 print("Foreground subagents", "disabled" if rollback else "enabled",
                       "account + chat image, reviewed environment only; chat", change.chat_before, "->", change.chat_after,
@@ -348,7 +355,7 @@ def main():
     delta = body["properties"]
     expected_config = {**old_props["configuration"], **delta.get("configuration", {})}
     expected_template = delta.get("template", old_props["template"])
-    cleanup = stage in (worker.CLEANUP, mcp.CLEANUP, *mcp.CONFIG_CLEANUPS)
+    cleanup = stage in (worker.CLEANUP, mcp.CLEANUP, mcp.AUTOMATION_CLEANUP, *mcp.CONFIG_CLEANUPS)
     expected_identity = previous["identity"]
     if change and change.mcp:
         expected_identity = change.mcp.expected_identity(expected_identity)

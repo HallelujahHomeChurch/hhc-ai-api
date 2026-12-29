@@ -33,6 +33,11 @@ PYTHON_RUNTIME = "1458e5ca5e2ee8410e0e9e26b5cdb77017239b233a5510254f60f75a4c8fd3
 # P4A changes account + chat together after P3A has been verified.
 PYTHON_ACCOUNT_BASE = "d85eb57de39a0647d3fc6744b57274c256adc3f10466878bafe37805d874e981"
 PYTHON_CHAT_BASE = "a80eea6f64281b8ab79a1228d4e1e1a45620a847a984b9196b546d5fa03ada78"
+SUBAGENT_ACCOUNT_BASE = "pending-verified-p4a-account-receipt"
+SUBAGENT_CHAT_BASE = "pending-verified-p4a-chat-receipt"
+ADMISSION_ORIGIN = "https://account-api.internal.gentleriver-81abd7bc.eastasia.azurecontainerapps.io"
+ADMISSION_VAULT = "https://alive-account-private-kv.vault.azure.net/secrets/account-webui-private-token/"
+ADMISSION_ENV = dict(name="HHC_ACCOUNT_ADMISSION_TOKEN", secretRef="account-webui-private-token")
 MODE = "DEFAULT_MODEL_PARAMS"
 INTERFACE = "DEFAULT_INTERFACE_SETTINGS"
 MEMORY_OFF, MEMORY_ON = '{"memory":false}', '{"memory":true}'
@@ -248,17 +253,44 @@ def subagent_env(app, enabled, destination):
     reviewed_env(chat, profile if enabled else base, profile if destination else base, profile)
 
 
+def automation_env(app, enabled, destination):
+    template = app["properties"]["template"]
+    containers = files.index(template["containers"])
+    account, chat = containers["account"], containers["chat"]
+    require(template["scale"]["maxReplicas"] == template["scale"]["minReplicas"] == 1)
+    require(files.index(chat["env"]).get("UVICORN_WORKERS") == dict(name="UVICORN_WORKERS", value="1"))
+    profile = dict(ENABLE_AUTOMATIONS="true", HHC_NATIVE_AUTOMATIONS="true",
+                   USER_PERMISSIONS_FEATURES_AUTOMATIONS="true", ENABLE_AUTOMATION_WEBHOOKS="false",
+                   USER_PERMISSIONS_AUTOMATIONS_ALLOW_SHARING="false")
+    base = dict(ENABLE_AUTOMATIONS="false")
+    flags = dict(WEBUI_NATIVE_AUTOMATIONS="true", HHC_ACCOUNT_ADMISSION_ORIGIN=ADMISSION_ORIGIN)
+    for name, container in containers.items():
+        for key in files.index(container.get("env") or []):
+            if "AUTOMATION" in key.upper() or "ADMISSION" in key.upper() and key != "WEBUI_ADMISSION":
+                require(name == "chat" and key in profile or
+                        name == "account" and key in (*flags, ADMISSION_ENV["name"]))
+    reviewed_env(chat, profile if enabled else base, profile if destination else base, profile)
+    reviewed_env(account, flags if enabled else {}, flags if destination else {}, flags)
+    entry = files.index(account["env"]).get(ADMISSION_ENV["name"])
+    require(entry == (ADMISSION_ENV if enabled else None))
+    if enabled:
+        account["env"].remove(entry)
+    require(ADMISSION_ENV["secretRef"] not in json.dumps(template))
+    if destination:
+        account["env"].append(ADMISSION_ENV.copy())
+
+
 def python_profile(stage, target, runtime_base):
     # P3 and P4 config-only changes must match the same receipt for both containers.
     # P2A and P2B kept the earlier full WebUI image.
-    return stage in (*mcp.PYTHON_UI, *mcp.SUBAGENT_UI) or (
+    return stage in (*mcp.PYTHON_UI, *mcp.SUBAGENT_UI, *mcp.AUTOMATION_UI) or (
         stage in mcp.CONFIG_STAGES and bool(runtime_base) and bool(re.fullmatch("[0-9a-f]{64}", VISION_IMAGE))
         and target not in (FULL_ACCOUNT_BASE, FILES_ACCOUNT_BASE, VISION_IMAGE))
 
 
 class Transition:
     def __init__(self, stage, sub, target, raw, mcp_pins="", dispatch_pin="", native_base="", mcp_desired="",
-                 runtime_target="", runtime_base=""):
+                 runtime_target="", runtime_base="", admission=""):
         def unique(pairs):
             require(len(dict(pairs)) == len(pairs))
             return dict(pairs)
@@ -272,12 +304,18 @@ class Transition:
         require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
         self.python_profile = python_profile(stage, target, runtime_base)
         require(bool(runtime_target) == (stage in mcp.FULL_WEB_SEARCH or self.python_profile))
-        require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI))
-        require(stage not in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI) or runtime_base)
-        self.file_profile = stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI) or (
+        require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI, *mcp.AUTOMATION_UI))
+        require(stage not in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI, *mcp.AUTOMATION_UI) or runtime_base)
+        self.file_profile = stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI, *mcp.AUTOMATION_UI) or (
             stage in mcp.CONFIG_STAGES and bool(runtime_base) and target != FULL_ACCOUNT_BASE)
         self.vision_config = stage in mcp.CONFIG_STAGES and self.file_profile and target != FILES_ACCOUNT_BASE
-        self.subagent_profile = stage in mcp.SUBAGENT_UI or (
+        self.automations = stage in mcp.AUTOMATION_UI or stage in mcp.CONFIG_STAGES and bool(admission)
+        require(self.automations == bool(admission))
+        if self.automations:
+            require(self.python_profile and re.fullmatch("[0-9a-f]{32}", admission))
+            self.admission = dict(name=ADMISSION_ENV["secretRef"], identity=files.identity(sub, "caller-webui"),
+                                  keyVaultUrl=ADMISSION_VAULT + admission)
+        self.subagent_profile = self.automations or stage in mcp.SUBAGENT_UI or (
             stage in mcp.CONFIG_STAGES and self.python_profile and target != PYTHON_ACCOUNT_BASE)
         self.caller = files.identity(sub, "caller-webui").lower()
         for pin in (runtime_target, runtime_base):
@@ -370,11 +408,20 @@ class Transition:
                         sources = {PYTHON_ACCOUNT_BASE, PYTHON_CHAT_BASE}
                         require(len(sources) == 2 and sources.isdisjoint(images | prior))
                         self.account_base, chat_base = PYTHON_ACCOUNT_BASE, PYTHON_CHAT_BASE
+                        if self.automations:
+                            baseline = {SUBAGENT_ACCOUNT_BASE, SUBAGENT_CHAT_BASE}
+                            require(all(re.fullmatch("[0-9a-f]{64}", v) for v in baseline))
+                            require(len(baseline) == 2 and ui.BASELINE["chat"] not in baseline)
+                            require(baseline.isdisjoint(images | prior | sources))
+                            self.account_base, chat_base = SUBAGENT_ACCOUNT_BASE, SUBAGENT_CHAT_BASE
                     if stage in mcp.CONFIG_STAGES:
                         require(runtime_base == runtime_target)
                         if not self.subagent_profile:
                             require((target, runtime_target) == (PYTHON_ACCOUNT_BASE, PYTHON_CHAT_BASE))
                         self.chat_before = self.chat_after = runtime_target
+                    elif stage == mcp.AUTOMATION_CLEANUP:
+                        require(runtime_base == chat_base)
+                        self.chat_before = self.chat_after = chat_base
                     elif stage.endswith("-rollback"):
                         # Permit recovery before the protected pin is advanced.
                         # The live source must still match the full receipt.
@@ -385,6 +432,8 @@ class Transition:
                         self.chat_before, self.chat_after = chat_base, runtime_target
                     self.before, self.after = ((target, self.account_base) if stage.endswith("-rollback")
                                                else (self.account_base, target))
+                if stage == mcp.AUTOMATION_CLEANUP:
+                    self.before = self.after = self.account_base
                 if stage in mcp.CONFIG_STAGES:
                     self.before = self.after = target
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
@@ -412,6 +461,15 @@ class Transition:
         state = self.destination if after else self.source
         projected = deepcopy(app)
         p = projected["properties"]
+        if self.automations:
+            attached = self.stage in mcp.CONFIG_STAGES or (
+                self.stage != mcp.AUTOMATION_CLEANUP and after != self.stage.endswith("-rollback"))
+            automation_env(projected, attached, False)
+            entries = p["configuration"]["secrets"]
+            actual = files.index(entries)
+            if attached or self.stage == mcp.AUTOMATION_UI[1] or self.stage == mcp.AUTOMATION_CLEANUP and not after:
+                mcp.remove_ref(entries, actual, self.admission)
+            require(self.admission["name"] not in json.dumps(entries))
         if self.stage in (*mcp.NATIVE, *mcp.NATIVE_UI):
             chat = files.index(p["template"]["containers"])["chat"]
             mode = files.index(chat["env"])[MODE]
@@ -427,10 +485,10 @@ class Transition:
             if self.stage in mcp.FULL_WEB_SEARCH:
                 full_search_env(chat, after != self.stage.endswith("-rollback"), False)
                 native_env(chat, True, False, memory_default=True)
-            if self.stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI):
+            if self.stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI, *mcp.AUTOMATION_UI):
                 forward = after != self.stage.endswith("-rollback")
-                if self.stage in mcp.SUBAGENT_UI:
-                    subagent_env(projected, forward, False)
+                if self.stage in (*mcp.SUBAGENT_UI, *mcp.AUTOMATION_UI):
+                    subagent_env(projected, self.automations or forward, False)
                     browser_python_env(chat, True, False)
                     vision_env(chat, True, False)
                 if self.stage in mcp.PYTHON_UI:
@@ -438,7 +496,7 @@ class Transition:
                     vision_env(chat, True, False)
                 if self.stage in mcp.VISION:
                     vision_env(chat, self.stage in mcp.VISION_UI and forward, False)
-                personal_files_env(projected, self.caller, self.stage in (*mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI) or forward, False)
+                personal_files_env(projected, self.caller, self.stage in (*mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI, *mcp.AUTOMATION_UI) or forward, False)
                 full_search_env(chat, True, False)
                 native_env(chat, True, False, memory_default=True)
             if self.stage in mcp.CONFIG_STAGES:
@@ -485,6 +543,10 @@ class Transition:
     def patch(self, app):
         if self.stage in mcp.CONFIG_STAGES:
             return self.mcp.patch(app)
+        if self.stage == mcp.AUTOMATION_CLEANUP:
+            refs = app["properties"]["configuration"]["secrets"]
+            mcp.remove_ref(refs, files.index(refs), self.admission)
+            return {"properties": {"configuration": {"secrets": refs}}}
         if self.dispatch_pin:
             template = app["properties"]["template"]
             name = "inference" if mcp.DISPATCH[self.stage] == "inference" else "account"
@@ -508,11 +570,17 @@ class Transition:
             if self.stage in mcp.PERSONAL_FILES:
                 rollback = self.stage.endswith("-rollback")
                 personal_files_env(app, self.caller, rollback, not rollback)
-            if self.stage in (*mcp.PYTHON_UI, *mcp.SUBAGENT_UI):
+            if self.stage in (*mcp.PYTHON_UI, *mcp.SUBAGENT_UI, *mcp.AUTOMATION_UI):
                 rollback = self.stage.endswith("-rollback")
                 chat = files.index(template["containers"])["chat"]
                 chat["image"] = ui.image("chat", self.chat_after)
-                if self.stage in mcp.SUBAGENT_UI:
+                if self.stage in mcp.AUTOMATION_UI:
+                    automation_env(app, rollback, not rollback)
+                    if not rollback:
+                        refs = app["properties"]["configuration"]["secrets"]
+                        refs.append(self.admission.copy())
+                        return {"properties": {"template": template, "configuration": {"secrets": refs}}}
+                elif self.stage in mcp.SUBAGENT_UI:
                     subagent_env(app, rollback, not rollback)
                 else:
                     browser_python_env(chat, rollback, not rollback)

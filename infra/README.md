@@ -288,45 +288,17 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 本機可用 `python3 -B infra/test_native_subagents_patch.py <v0.14.2 原始碼>/backend/open_webui` 驗證 upstream 修補與合成 child JWT、事件及 header 契約；CI 另對實際建置出的 runtime 執行相同 fixture。 `python3 -B infra/test_usage_release.py` 驗證正反向精確差異、MCP config-only、錯誤 pins 與環境漂移拒絕。正式切換後，以 admin 與 user 兩種已授權身分，使用合成文字和共用額度檢查同一聊天兩個不同模型的子代理、狀態與回傳、分頁、額度歸戶、登出與取消、唯讀工具、父聊天異動確認及既有搜尋、檔案、圖片、Python。不由離線 fixture 推定已完成正式端到端驗收。
 
-背景自動化保留待辦。需要 Account API 新增專用、最小的服務身分 admission 契約，在排程執行與工具呼叫當下確認持久化的本人授權版本及當前角色；現行 WebUI 登入用戶端和其他服務的 Account 私有憑證均無該契約。
+### P4B 本人排程
 
-### Native scheduled prompts (inactive until a separate reviewed release)
+沿用單副本、單一 WebUI 程序和既有 automation、automation_run、chat、chat_message 表。兩種 HHC 角色都以個人 WebUI 身分操作。建立或修改後一律暫停。啟用時確認目前版本，並另行選擇是否允許公開搜尋。登出仍執行，停權或角色版本失效會在下一次 Account 驗權拒絕時暫停。按「立即執行」僅能觸發本人已啟用、尚未到期且未執行中的排程。它不接受額外輸入，也不更動原訂執行時間。
 
-Use the pinned adapter, one replica and one WebUI process. The Go account
-container requires staff admission, `WEBUI_NATIVE_AUTOMATIONS=true`,
-`HHC_ACCOUNT_ADMISSION_ORIGIN` matching the private Account HTTPS origin in
-`native_automations.go`, and the dedicated fixed-version
-`HHC_ACCOUNT_ADMISSION_TOKEN` shared only with Account. The chat container
-requires `ENABLE_AUTOMATIONS=true`, `HHC_NATIVE_AUTOMATIONS=true`,
-`USER_PERMISSIONS_FEATURES_AUTOMATIONS=true`, `ENABLE_AUTOMATION_WEBHOOKS=false`
-and `USER_PERMISSIONS_AUTOMATIONS_ALLOW_SHARING=false`. Keep server code
-execution off. Existing release guards deliberately still require disabled
-automations. Verify a future protected stage and rollback against a disposable
-environment before enabling either container.
+原生編輯器支援一個時間規則、自然語言提示詞及原生 Skill 提及。搜尋須經本人同意，模型最多提出一次搜尋，沿用 DuckDuckGo 原生搜尋。搜尋結果只取前三筆摘要，第二次模型呼叫不再提供工具。每次成功都建立本人私人聊天。程式碼、任意機器、Webhook、分享、頻道、NAS、MCP、背景記憶和子代理均未開放。原生畫面仍可能顯示部分受限操作，後端會拒絕。
 
-Both HHC roles use a normal WebUI user. Create and edit always pause the
-schedule, even when upstream shows an active switch. Only an explicit owner
-toggle on the current revision can enable it, with a separate opt-in for one
-public DuckDuckGo search via the native provider. The native schedule editor
-accepts one schedule and a natural-language prompt. It can read explicitly
-referenced native Skills with live access checks. It cannot execute Skill
-scripts, webhooks, machine actions, NAS, MCP, memory, subagents or sharing.
-Manual runs and tool-based creation are blocked. Some upstream controls may
-still be visible. A successful run writes a new private owner chat.
+每次模型推論、Skill 讀取、公開搜尋和交付結果前都重查本地擁有者、授權世代、執行狀態及 Account 私有 admission。工作票據只在記憶體保留 10 秒，限單次、指定路徑與請求內容。排程不保存使用者 Cookie 或登入權杖。沿用共用模型、歸戶與每月額度。工作逾時 140 秒，租期 180 秒。異常中斷後到期會暫停，避免重新送出可能已扣額的請求。暫時失敗留下錯誤狀態，下一次按原排程執行。暫停可阻止後續步驟以及結果寫入，已送出的請求無法收回。
 
-The existing automation and automation_run tables store schedules, grants
-(owner, role, auth version, random generation and search preference) and
-pending run state. No human token or cookie survives in them. Ordinary logout
-does not stop an enabled schedule. The local one-use tickets bind a stage to
-its live run, revision, route and request body. Every model call, search and
-Skill read requires a fresh Account admission. The model bridge applies the
-shared instructions, actor and normal monthly ledger. A revoked grant pauses
-the schedule. A temporary failure records a generic error and advances to the
-next occurrence. The single worker has a 140 second execution timeout and a
-180 second lease. An abandoned lease pauses the schedule without replay.
-Pausing or editing blocks future stages and result commits but cannot undo a
-provider request already in flight.
+#### 受保護流程
 
-To roll back, stop scheduling and disable new grants first. Verify no active
-or pending rows remain before reverting to an unrestricted upstream scheduler.
-Never run the stock scheduler against enabled HHC grants.
+1. 先驗收 P4A，將實際 account、chat 的完整映像摘要填入 `SUBAGENT_ACCOUNT_BASE`、`SUBAGENT_CHAT_BASE`。前版 P3A 的兩個核對值同樣不可留空。占位文字會拒絕預覽及發布。確認 `AI_WEBUI_RUNTIME_BASE` 仍為 P4A chat 摘要、推論仍是 P2B，且已核對的既有儲存、NAS、角色和工具設定無差異。
+2. Account 先完成私網 HTTPS admission 發布與驗收。僅既有 caller-webui 身分需要對 `alive-account-private-kv/account-webui-private-token` 的單筆讀權。將 Account 同一版的 32 位小寫十六進位版本號設為 AI 受保護環境變數 `ACCOUNT_WEBUI_PRIVATE_SECRET_VERSION`。AI 部署身分不能讀 Account 資源群組。由現有操作者設定 `SUBSCRIPTION` 及上述版本變數，執行 `python3 -B infra/check_automation_admission.py`，核對輸出的 Account 版本、內部入口與掛載資訊。此檢查不讀取秘密值，結果需與線上預覽的版本一致。
+3. 受保護階段 `dispatch-native-automations-webui` 按發布收據更新 account 和 chat，僅 account 增加固定版本憑證參照及核准的 Account 內部 HTTPS 位址。啟用 `WEBUI_NATIVE_AUTOMATIONS`、`HHC_NATIVE_AUTOMATIONS`、`ENABLE_AUTOMATIONS` 和 `USER_PERMISSIONS_FEATURES_AUTOMATIONS`。保持 `ENABLE_AUTOMATION_WEBHOOKS=false`、`USER_PERMISSIONS_AUTOMATIONS_ALLOW_SHARING=false`。核對預覽 SHA 再執行。使用合成排程驗證本人同意、手動及定時觸發、跨人拒絕、登出續跑與停權。驗收後再更新 runtime 摘要，後續 MCP 設定變更沿用同一憑證版本與已發布收據。
+4. 需要回復時，沿用當次 P4B 收據預覽並核准 `dispatch-native-automations-webui-rollback`，還原 P4A 的兩個映像、停用排程及卸除掛載。確認單一健康版本承接全部流量、runtime 摘要已回 P4A，再獨立預覽及核准 `dispatch-native-automations-webui-cleanup` 移除未掛載的應用程式參照。保留 Account 憑證和資料庫內容。回復後移除 AI 端受保護版本變數再做 P4A 的 MCP 設定變更。未確認舊排程授權與未完工作前不可重新啟用排程或交由未受限的上游執行器處理。
