@@ -17,6 +17,7 @@ const nativeDelegateURL = "https://account-api.internal.gentleriver-81abd7bc.eas
 type nativeMCPConfig struct {
 	auth         *nativeInference
 	printPreview bool
+	weeklyRead   bool
 	delivery     *printDelivery
 	mu           sync.Mutex
 	workers      map[string]nativeMCPPrincipal
@@ -30,11 +31,21 @@ type nativeOIDCBinding struct {
 }
 
 func (g *accessGate) initNativeMCP(env func(string) string) error {
+	weekly := env("HHC_WEEKLY_READ_ENABLED")
+	if weekly != "" && weekly != "false" && weekly != "true" {
+		return ErrUnavailable
+	}
 	switch env("WEBUI_MCP_NATIVE_OIDC") {
 	case "", "false":
+		if weekly == "true" {
+			return ErrUnavailable
+		}
 		return nil
 	case "true":
 	default:
+		return ErrUnavailable
+	}
+	if weekly == "true" && (g.desk == nil || g.desk.client == nil) {
 		return ErrUnavailable
 	}
 	jwtSecret, admission := env("AI_WEBUI_NATIVE_JWT_SECRET"), env("AI_WEBUI_ACCOUNT_ADMISSION_TOKEN")
@@ -50,7 +61,7 @@ func (g *accessGate) initNativeMCP(env func(string) string) error {
 	if err != nil {
 		return err
 	}
-	g.nativeOIDC = &nativeMCPConfig{delivery: delivery, printPreview: env("WEBUI_MCP_PRINT_PREVIEW") == "true", auth: &nativeInference{userJWTSecret: jwtSecret, admissionToken: admission, client: g.client}, workers: map[string]nativeMCPPrincipal{}, connections: map[string]nativeConnectionPending{}, credentials: map[string]nativeCredentialPending{}}
+	g.nativeOIDC = &nativeMCPConfig{weeklyRead: weekly == "true", delivery: delivery, printPreview: env("WEBUI_MCP_PRINT_PREVIEW") == "true", auth: &nativeInference{userJWTSecret: jwtSecret, admissionToken: admission, client: g.client}, workers: map[string]nativeMCPPrincipal{}, connections: map[string]nativeConnectionPending{}, credentials: map[string]nativeCredentialPending{}}
 	return nil
 }
 

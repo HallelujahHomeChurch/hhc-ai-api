@@ -985,6 +985,7 @@ func (g *accessGate) nativeMCP(w http.ResponseWriter, r *http.Request) {
 	g.nativeNASRWTools(server, p)
 	g.nativeBackendTools(server, p)
 	g.nativeWorkerTools(server, p)
+	g.nativeWeeklyTools(server, p)
 	if !p.present() {
 		denyUI(w)
 		return

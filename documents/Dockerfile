@@ -4,6 +4,6 @@ RUN apt-get -o APT::Update::Error-Mode=any update && DEBIAN_FRONTEND=noninteract
 WORKDIR /worker
 COPY requirements.txt .
 RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt
-COPY serve.py convert.py ./
+COPY serve.py convert.py weekly_snapshot.py ./
 USER 65532:65532
 ENTRYPOINT ["python", "-IB", "serve.py"]

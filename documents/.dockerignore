@@ -2,3 +2,4 @@
 !requirements.txt
 !serve.py
 !convert.py
+!weekly_snapshot.py

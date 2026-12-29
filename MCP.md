@@ -57,6 +57,26 @@
 
 離線 `go test -race -count=1 -run '^TestNASRW|^TestNativeNASRW' .` 搭配一次性 PostgreSQL、fixture HHC OIDC 及 mTLS 合成中繼，驗證權限、原生表單、加密備份、重播、版本衝突、撤權、部分寫入及 DB 中斷。測試無正式 NAS、SMB ACL 或正式資料庫連線。
 
+## 原 Telegram `weekly-reader` 已發布週報查詢
+
+沿用 Laptop-audio 原始 `weekly-reader/SKILL.md`（SHA-256 `9d3c10fc4517d5d2b9a404d7cf366c20e61d5b355e9c04c5f21b6ad1af54905b`）。原 Skill 透過 `church_weekly` 查目前正式資料，來源期數、PDF 頁碼、引文和 `candidate`／`verified` 狀態一起回傳。原文可直接匯入 Open WebUI 原生 Skills；查詢工具名稱為 `church_weekly_query`。user 與 admin 都由 HHC 原生 OIDC 授權，無需舊 Telegram 登入；抽取、發布、校訂、legacy sayings 索引等功能未接入這個查詢。
+
+在原資料擁有者核准的環境中，以 [weekly_snapshot.py](documents/weekly_snapshot.py) 匯出。它執行原 `issues JOIN current_issues` 的 SQL，唯讀、單一一致交易選出每期目前發布版本；尚未發布、被取代的版本、草稿、原始 PDF 內容、舊權限資料和個人工作區不在匯出範圍。原始來源的 PDF 檔名、SHA-256 和頁數保留，來源機器的完整路徑或 URL 已截除。已發布的 payload 及其原發布證據保留，匯出本身不重新讀取 PDF。無效頁碼、狀態或不完整指標會停止，不覆蓋上次有效快照。
+
+```powershell
+python -B weekly_snapshot.py --database <existing-original-db> --output <approved-export-dir>\published.json
+```
+
+正式啟用前的獨立發布預覽須先確認可重複更新的已發布資料交付位置，並將該單一檔案以唯讀方式交給既有 Linux `document-worker` 的 `/run/hhc-weekly/published.json`。每次更新採原子替換，讀者只讀一份完整快照。沒有已核准來源時維持停用；快照未掛載或無效時拒絕查詢。`HHC_WEEKLY_READ_ENABLED=true` 只在原生 OIDC 的 account 容器開啟工具，回復時移除這個 flag。既有 account、document-worker 程式先以合併後的固定映像個別預覽；資料交付及 flag 啟用另看預覽，無需新的資料庫或服務容器。
+
+查詢僅接受 `{"issue":"latest"}` 或 `{"issue":"1753"}` 一個固定參數。回傳快照時間及該期目前版本，無紀錄時 `record:null`；latest 指該份快照內的最新資料，不能當成網站即時發布狀態。每次查詢前後重新查驗本人 HHC 授權，不把帳號、Token 或角色傳給文件容器。合成測試涵蓋原 SQLite WAL 交易、舊版及草稿隔離、更新失敗保留前版、兩角色、跨角色錯誤輸入、期間撤權、來源和狀態、缺少或損毀的快照及 Linux 離線唯讀 worker。未讀取真實週報資料、未建立正式快照。
+
+## 其他原 Gateway Skills 的接續條件
+
+- `split-sunday-video-to-mp3` 現行 Windows Worker 已能領受 HHC admin 確認的 `sourceId`，直接執行原 `media_pipeline.py export`／`validate`，需先在本機用原分檔流程產生已批准的 manifest，再 `worker.py prepare`。原 Skill 的錄影選擇、ASR 切點、分配表、輪值快照及正式套件發布仍由原安裝流程負責；將這些前後步驟納入 ai-chat 時，沿用既有派工識別碼和原始工具，實測原生 Windows 的兩個工作區及中斷恢復。分檔完成不等於輪值已登記或 OneDrive 已發布。
+- `weekly-report-draft` 沿用本機分檔與 `transcribe-weekly-report` 的文字審查及 Word 工具，原始 Skill 的 Gemini 暫時對話需取得發起人專用瀏覽器的本人登入授權與 HHC 身分對應。共用 Google Drive 的唯讀 OAuth 不授予 Gemini 網頁登入或上傳 MP3。正式 OneDrive 套件發布仍需原 `publish_bundle.py` 的 hash、輪值及收據查驗。原 Skill 的去識別設定待逐一補上已核准來源。
+- `church-lyrics-ppt` 原 `scripts/build_lyrics.py` 可在 Linux 執行，不依賴 Windows Office；固定原版範本、合法標楷體字型及逐頁渲染驗收仍需要實際交付。沿用 `document-worker` 產檔，復用 #33 已測的同名衝突、短效確認、來源雜湊與不確定結果邏輯，但現行 OneDrive 使用本人 `Files.Read`，`Files.ReadWrite` 對目標的委派同意需另行交付，原連結及範圍維持。文件容器僅產檔，既有 OAuth broker 持本人憑證並固定已核准雲端資料夾；建立組織檢視分享連結、更新既有檔案及 eTag 比對應依原 Skill 另驗收。
+
 ## 身分與協定
 
 使用專用唯讀服務憑證。服務只可在驗證該憑證和來源後採信下表，並依其政策再次驗權。瀏覽器及模型均不可指定這些欄位。
