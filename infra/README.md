@@ -247,7 +247,7 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 ### P3A 瀏覽器 Python 預備驗收
 
-使用受保護流程 `dispatch-native-python-webui` 及 `dispatch-native-python-webui-rollback`。P2B 驗收後，以同一份 api 收據核對 account 和 inference 的正式摘要，填入 `VISION_IMAGE`。將已驗證的 #47 完整版 chat 摘要填入 `PYTHON_RUNTIME`，並與 `AI_WEBUI_RUNTIME_BASE` 核對。`AI_NATIVE_BASE` 保留 #42，供先前階段回復。待填值會阻擋 P3A。發布及回復使用同一份 P3A main 收據，逐次核對預覽摘要後才執行。後續預覽只允許更新 account 映像及下列 chat 設定。沿用 P2B 的影像、檔案、儲存、工具、權限、記憶與搜尋設定，不新增密鑰。
+使用受保護流程 `dispatch-native-python-webui` 及 `dispatch-native-python-webui-rollback`。P2B 驗收後，以同一份 api 收據核對 account 和 inference 的正式摘要，填入 `VISION_IMAGE`。將已驗證的 #47 完整版 chat 摘要填入 `PYTHON_RUNTIME`，並與 `AI_WEBUI_RUNTIME_BASE` 核對。`AI_NATIVE_BASE` 保留 #42，供先前階段回復。待填值會阻擋 P3A。發布及回復使用同一份 P3A main 收據，逐次核對預覽摘要後才執行。本次預覽只允許換成該收據的 api（account）與 webui（chat）兩個映像，並調整下列 chat 設定。完整 chat 映像沿用固定版 Open WebUI，在原有系統套件升級中加入 libmariadb-dev、libmariadb3、mariadb-common。先確認 CI 映像掃描及完整 WebUI 驗收通過。沿用 P2B 的影像、檔案、儲存、工具、權限、記憶與搜尋設定，不新增密鑰。
 
 | chat 設定 | P2B | P3A |
 | --- | --- | --- |
@@ -257,6 +257,10 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 | DEFAULT_MODEL_METADATA.capabilities.code_interpreter | 未設定 | true |
 | DEFAULT_MODEL_METADATA.builtinTools.code_interpreter | false | true |
 
-兩端均維持 ENABLE_CODE_EXECUTION=false、defaultFeatureIds=["web_search"]。回復先核對 P3A 完整設定，再依表反向還原、移除新增欄位、切回 P2B account，既有 Blob 和 PostgreSQL 不變。離線執行 `python3 -B infra/test_usage_release.py` 檢查 P2B 正向和反向設定及漂移拒絕。MCP 設定變更須保留相同的 P3A 功能與 P2B 推論版本。
+兩端均維持 ENABLE_CODE_EXECUTION=false、defaultFeatureIds=["web_search"]。推論固定為 P2B，文件處理器、Blob 和 PostgreSQL 不變。離線執行 `python3 -B infra/test_usage_release.py` 檢查正向和反向設定及漂移拒絕。
+
+- 發布前，`AI_WEBUI_RUNTIME_BASE` 和正式 chat 都須為 #47 的 `PYTHON_RUNTIME`。以同一份 P3A 收據核對新 account 與 chat 摘要，確認新修訂健康並接手 100% 流量。驗收後依受保護環境變更流程將 `AI_WEBUI_RUNTIME_BASE` 更新為該收據的新 webui 摘要。保留程式中的 #47 常數。
+- 後續 MCP 設定、清理及回復階段均以同份 P3A 收據驗證現行 account 與 chat，並要求 `AI_WEBUI_RUNTIME_BASE` 與新 chat 相符，保留瀏覽器 Python 功能和 P2B 推論版本。
+- 回復前，現場 account、chat 及 Python 設定必須完整符合 P3A。若剛切換且尚未更新受保護變數，也可在變數仍為 #47 時預覽回復。核准後依表反向還原，切回 P2B account 與 #47 chat。回復也會撤回此次套件修正。驗收完成後將 `AI_WEBUI_RUNTIME_BASE` 核回 #47。
 
 兩種 HHC 身分均可手動勾選。Python 在目前頁的 Pyodide iframe 執行，頁內不同對話可能共用 /mnt/uploads，處理新任務前可先下載成品再重新整理。工具輸出仍會交給模型。測試指向已驗證的 v0.14.2 原始碼和離線套件目錄，用 HHC_PYODIDE_UPSTREAM、HHC_PYODIDE_ASSETS、MCP_TEST_ESBUILD、MCP_TEST_PLAYWRIGHT 及選用的 HHC_PYODIDE_CHROMIUM 執行 `go test -count=1 -v -run TestNativePythonBrowser`。確認 TXT、CSV、XLSX 計算、圖表、Office 產製和下載、另一身分登入清空舊 iframe 及登出。iframe 限制腳本和連線至本站 /pyodide/，需在瀏覽器驗證跨來源 fetch 被擋。測試無法證明瀏覽器完全斷網，也未覆蓋導覽或所有側通道。每次更新上游需重驗 srcdoc 及正式 Gateway 路徑。

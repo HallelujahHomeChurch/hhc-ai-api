@@ -183,7 +183,6 @@ def main():
     require(az("account", "show")["id"] == sub and Path("receipt/revision").read_text().strip() == sha)
     publication = b.images(Path("receipt/images").read_text().splitlines())
     target = publication["api"]
-    runtime_target = publication["webui"] if stage in mcp.FULL_WEB_SEARCH else ""
     raw = env.pop("WORKER_BINDING", "")
     require(bool(raw) == (stage in worker.STATES))
     mcp_pins = env.pop("MCP_VERSION_PINS", "")
@@ -192,6 +191,8 @@ def main():
     native_base = env.pop("NATIVE_BASE", "")
     mcp_desired = env.pop("MCP_CONFIG_DESIRED", "")
     runtime_base = env.pop("WEBUI_RUNTIME_BASE", "")
+    use_runtime = stage in mcp.FULL_WEB_SEARCH or worker.python_profile(stage, target, runtime_base)
+    runtime_target = publication["webui"] if use_runtime else ""
     require(bool(dispatch_pin) == (stage in mcp.DISPATCH and stage not in mcp.NATIVE_UI))
     require(bool(native_base) == (stage in mcp.NATIVE_UI))
     require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
@@ -283,7 +284,7 @@ def main():
                       "chat pinned", change.chat_before, flush=True)
             elif stage in mcp.PYTHON_UI:
                 print("Browser Python opt-in, pyodide only, server execution disabled. Interpreter",
-                      "disabled" if rollback else "enabled", "chat pinned", change.chat_before,
+                      "disabled" if rollback else "enabled", "chat", change.chat_before, "->", change.chat_after,
                       "inference pinned", change.api, flush=True)
             elif stage in mcp.VISION_UI:
                 print("Vision account image, DEFAULT_MODEL_METADATA vision and ALLOWED_FILE_EXTENSIONS png,jpg,jpeg",

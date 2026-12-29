@@ -212,6 +212,14 @@ def browser_python_env(chat, enabled, destination):
     reviewed_env(chat, profile if enabled else base, profile if destination else base, profile)
 
 
+def python_profile(stage, target, runtime_base):
+    # P3 config-only changes must match the same receipt for both containers.
+    # P2A and P2B kept the earlier full WebUI image.
+    return stage in mcp.PYTHON_UI or (
+        stage in mcp.CONFIG_STAGES and bool(runtime_base) and bool(re.fullmatch("[0-9a-f]{64}", VISION_IMAGE))
+        and target not in (FULL_ACCOUNT_BASE, FILES_ACCOUNT_BASE, VISION_IMAGE))
+
+
 class Transition:
     def __init__(self, stage, sub, target, raw, mcp_pins="", dispatch_pin="", native_base="", mcp_desired="",
                  runtime_target="", runtime_base=""):
@@ -226,14 +234,13 @@ class Transition:
         require(bool(dispatch_pin) == (stage in mcp.DISPATCH and stage not in mcp.NATIVE_UI))
         require(bool(native_base) == (stage in mcp.NATIVE_UI))
         require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
-        require(bool(runtime_target) == (stage in mcp.FULL_WEB_SEARCH))
+        self.python_profile = python_profile(stage, target, runtime_base)
+        require(bool(runtime_target) == (stage in mcp.FULL_WEB_SEARCH or self.python_profile))
         require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI))
         require(stage not in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI) or runtime_base)
         self.file_profile = stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI) or (
             stage in mcp.CONFIG_STAGES and bool(runtime_base) and target != FULL_ACCOUNT_BASE)
         self.vision_config = stage in mcp.CONFIG_STAGES and self.file_profile and target != FILES_ACCOUNT_BASE
-        self.python_profile = stage in mcp.PYTHON_UI or (
-            self.vision_config and bool(re.fullmatch("[0-9a-f]{64}", VISION_IMAGE)) and target != VISION_IMAGE)
         self.caller = files.identity(sub, "caller-webui").lower()
         for pin in (runtime_target, runtime_base):
             if pin:
@@ -311,8 +318,21 @@ class Transition:
                     # verify both running images against the P2B receipt.
                     self.api = self.before if api_step else target
                 if self.python_profile:
-                    require(re.fullmatch("[0-9a-f]{64}", VISION_IMAGE) and runtime_base == PYTHON_RUNTIME)
-                    require(VISION_IMAGE not in pins | prior)
+                    require(re.fullmatch("[0-9a-f]{64}", VISION_IMAGE))
+                    require(re.fullmatch("[0-9a-f]{64}", PYTHON_RUNTIME) and PYTHON_RUNTIME != ui.BASELINE["chat"])
+                    images = {FILES_ACCOUNT_BASE, native_base, PYTHON_RUNTIME, VISION_IMAGE, target, runtime_target}
+                    require(len(images) == 6 and prior.isdisjoint(images))
+                    if stage in mcp.CONFIG_STAGES:
+                        require(runtime_base == runtime_target)
+                        self.chat_before = self.chat_after = runtime_target
+                    elif stage.endswith("-rollback"):
+                        # Also allow recovery before the protected variable has
+                        # been advanced. The live source must match the receipt.
+                        require(runtime_base in (PYTHON_RUNTIME, runtime_target))
+                        self.chat_before, self.chat_after = runtime_target, PYTHON_RUNTIME
+                    else:
+                        require(runtime_base == PYTHON_RUNTIME)
+                        self.chat_before, self.chat_after = PYTHON_RUNTIME, runtime_target
                     self.account_base = self.api = VISION_IMAGE
                     self.before, self.after = ((target, VISION_IMAGE) if stage.endswith("-rollback")
                                                else (VISION_IMAGE, target))
@@ -435,7 +455,9 @@ class Transition:
                 personal_files_env(app, self.caller, rollback, not rollback)
             if self.stage in mcp.PYTHON_UI:
                 rollback = self.stage.endswith("-rollback")
-                browser_python_env(files.index(template["containers"])["chat"], rollback, not rollback)
+                chat = files.index(template["containers"])["chat"]
+                chat["image"] = ui.image("chat", self.chat_after)
+                browser_python_env(chat, rollback, not rollback)
             if self.stage in mcp.VISION_UI:
                 rollback = self.stage.endswith("-rollback")
                 vision_env(files.index(template["containers"])["chat"], rollback, not rollback)

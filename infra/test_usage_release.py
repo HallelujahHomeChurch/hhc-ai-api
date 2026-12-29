@@ -1040,9 +1040,9 @@ class Usage(unittest.TestCase):
         web = self.apps["webui"]["properties"]
         target, runtime = "6"*64, "f"*64
 
-        def plan(stage, digest=target, pin="3"*64, base=runtime, secrets=env["MCP_VERSION_PINS"]):
+        def plan(stage, digest=target, pin="3"*64, base=runtime, secrets=env["MCP_VERSION_PINS"], published=""):
             transition = u.worker.Transition(stage, SUB, digest, env["WORKER_BINDING"], secrets,
-                                             native_base=pin, runtime_base=base)
+                                             native_base=pin, runtime_base=base, runtime_target=published)
             return u.preview(self.apps, SUB, stage, SHA, digest, self.bindings, None, transition)[1]
 
         for stage, kind in ((api, "inference"), (ui, "webui"), (undo_ui, "webui"), (undo_api, "inference")):
@@ -1095,9 +1095,20 @@ class Usage(unittest.TestCase):
                 self.config_roundtrip(env, account_target=target, runtime_base=runtime)
                 self.browser_python_roundtrip(web["template"])
                 prior = deepcopy(self.apps)
+                patched = "b4"*32
                 for operation in u.mcp.PYTHON_UI:
-                    def preview():
-                        return plan(operation, digest="b3"*32)
+                    undo = operation.endswith("-rollback")
+                    def preview(base=runtime, published=patched):
+                        return plan(operation, digest="b3"*32, base=base, published=published)
+                    for bad in ("", "latest", u.ui.BASELINE["chat"], runtime, target, "b3"*32):
+                        with self.assertRaises(ValueError):
+                            preview(published=bad)
+                    for bad in ("", "latest", "af"*32):
+                        with self.assertRaises(ValueError):
+                            preview(base=bad)
+                    if not undo:
+                        with self.assertRaises(ValueError):
+                            preview(base=patched)
                     for key, bad in (("VISION_IMAGE", "pending"), ("VISION_IMAGE", "b3"*32),
                                      ("VISION_IMAGE", "8"*64), ("PYTHON_RUNTIME", "pending"),
                                      ("PYTHON_RUNTIME", "8"*64)):
@@ -1111,16 +1122,20 @@ class Usage(unittest.TestCase):
                     with patch.dict(backend, value="duckduckgo"), self.assertRaises(ValueError):
                         preview()
                     expected = deepcopy(web["template"])
-                    undo = operation.endswith("-rollback")
                     expected["containers"][0]["image"] = u.ui.image("account", ("6"*64 if undo else "b3"*32))
+                    expected["containers"][1]["image"] = u.ui.image("chat", runtime if undo else patched)
                     u.worker.browser_python_env(expected["containers"][1], undo, not undo)
                     delta = preview()
+                    if undo:
+                        self.assertEqual(preview(base=patched), delta)
+                        with self.assertRaises(ValueError):
+                            preview(base=patched, published="b5"*32)
                     self.assertEqual(delta, {"properties": {"template": expected}})
                     web.update(delta["properties"])
                     with self.assertRaises(ValueError):
                         preview()
                     if not undo:
-                        self.config_roundtrip(env, account_target="b3"*32, runtime_base=runtime)
+                        self.config_roundtrip(env, account_target="b3"*32, runtime_base=patched, published=patched)
                 self.assertEqual(self.apps, prior)
         self.assertEqual(self.apps, original)
 
@@ -1178,10 +1193,12 @@ class Usage(unittest.TestCase):
                     if stage == ui:
                         with patch.dict(env, STAGE=u.mcp.CONFIG, REVIEWED="", MCP_CONFIG_DESIRED=desired):
                             self.assertTrue(invoke())
-                        python_receipt = receipt.replace("6"*64, "b3"*32)
+                        patched = "b4"*32
+                        python_receipt = receipt.replace("6"*64, "b3"*32).replace("8"*64, patched)
                         with patch.object(Path, "read_text", lambda path: SHA if path.name == "revision" else python_receipt):
                             for operation in u.mcp.PYTHON_UI:
-                                with patch.dict(env, STAGE=operation, REVIEWED=""):
+                                undo = operation.endswith("-rollback")
+                                with patch.dict(env, STAGE=operation, REVIEWED="", WEBUI_RUNTIME_BASE=patched if undo else "f"*64):
                                     prior = change.call_count
                                     for bad in ({"WEBUI_RUNTIME_BASE": ""}, {"NATIVE_BASE": ""},
                                                 {"MCP_CONFIG_DESIRED": desired}, {"REVIEWED": "stale"}):
@@ -1191,12 +1208,20 @@ class Usage(unittest.TestCase):
                                     self.assertEqual(change.call_count, prior)
                                     invoke()
                                     self.assertEqual(change.call_count, prior+1)
+                                    chat = u.files.index(self.apps["webui"]["properties"]["template"]["containers"])["chat"]
+                                    self.assertEqual(chat["image"], u.ui.image("chat", "f"*64 if undo else patched))
+                                    if not undo:
+                                        with patch.dict(env, STAGE=u.mcp.CONFIG, REVIEWED="", MCP_CONFIG_DESIRED=desired):
+                                            with self.assertRaises(ValueError):
+                                                invoke()
+                                            with patch.dict(env, WEBUI_RUNTIME_BASE=patched):
+                                                self.assertTrue(invoke())
         for kind in ("inference", "webui"):
             for key in ("latestRevisionName", "latestReadyRevisionName"):
                 self.apps[kind]["properties"][key] = original[kind]["properties"][key]
         self.assertEqual(self.apps, original)
 
-    def config_roundtrip(self, env, account_target="2"*64, runtime_base=""):
+    def config_roundtrip(self, env, account_target="2"*64, runtime_base="", published=""):
         original = deepcopy(self.apps)
         web = self.apps["webui"]["properties"]
         current_pins = json.loads(env["MCP_VERSION_PINS"])
@@ -1207,7 +1232,8 @@ class Usage(unittest.TestCase):
 
         def plan(stage, desired_pins=desired, active_pins=current_pins, runtime=runtime_base):
             transition = u.worker.Transition(stage, SUB, account_target, env["WORKER_BINDING"], json.dumps(active_pins),
-                                             native_base="3"*64, mcp_desired=json.dumps(desired_pins), runtime_base=runtime)
+                                             native_base="3"*64, mcp_desired=json.dumps(desired_pins),
+                                             runtime_base=runtime, runtime_target=published)
             return u.preview(self.apps, SUB, stage, SHA, account_target, self.bindings, None, transition)[1]
 
         def apply(body):
