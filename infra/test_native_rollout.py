@@ -818,6 +818,31 @@ class Native(unittest.TestCase):
             config = self.official_update("mcp-config",**bindings,
                 MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16})).preview(enabled)[2]
             self.assertEqual(release.nas_rw.state(config["webui"]),"active")
+            # Print rollout and its receipt-bound rollback keep the NAS grant.
+            proof = self.official_update("print-preview", **bindings).preview(enabled)[2]
+            self.assertEqual(self.official_update("print-preview-rollback", **bindings).preview(proof)[2], enabled)
+            # A newer weekly release moves both sidecar and document images.
+            # Undoing either reader setting or the writer mount cannot put an
+            # older image back, remove proofing or expose a physical printer.
+            pins = dict(json.loads(pin), account="d2"*32, documents="d4"*32)
+            options = dict(bindings, OFFICIAL_RELEASE_BASE=json.dumps(pins),
+                           WEEKLY_NAS_PATH="/文字事工/fixture-weekly/published.json")
+            weekly = n.OfficialUpdate(dict(self.protected, **options, STAGE="native-official-weekly"),
+                                      {"api":"f2"*32, "webui":"f3"*32, "documents":"f4"*32})
+            combined = weekly.preview(proof)[2]
+            self.assertEqual(release.nas_rw.state(combined["webui"]), "active")
+            options["OFFICIAL_RELEASE_BASE"] = json.dumps(dict(pins, account="f2"*32, documents="f4"*32))
+            def project(stage, current):
+                return self.official_update(stage, **options).preview(current)[2]
+            restored = project("nas-rw-cleanup", project("nas-rw-rollback", project("weekly-rollback", combined)))
+            self.assertEqual(project("weekly-rollback", project("nas-rw-cleanup", project("nas-rw-rollback", combined))), restored)
+            expected = deepcopy(original)
+            container(expected,"webui","account")["env"].append(n.PRINT_ENV)
+            container(expected,"webui","account")["image"] = n.ui.image("account", "f2"*32)
+            container(expected,"webui","document-worker")["image"] = n.ui.image("document-worker", "f4"*32)
+            self.assertEqual(restored, expected)
+            with self.assertRaises(ValueError):
+                self.official_update("print-preview-rollback", **bindings).preview(combined)
             rollback = self.official_update("nas-rw-rollback",**bindings)
             _, undo, detached = rollback.preview(enabled)
             self.assertEqual(set(undo["properties"]),{"template"})
