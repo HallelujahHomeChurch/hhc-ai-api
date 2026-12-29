@@ -31,8 +31,8 @@ FILES_ACCOUNT_BASE = "2dae1540af15643c69c84d5cc94c42f3acfb742b9bb9f4066a57bc62b9
 VISION_IMAGE = "356cc8cadd7f0857f8813fddf000127021c76fc647ba2db1f04d4e53bf71654e"
 PYTHON_RUNTIME = "1458e5ca5e2ee8410e0e9e26b5cdb77017239b233a5510254f60f75a4c8fd325"
 # P4A changes account + chat together after P3A has been verified.
-PYTHON_ACCOUNT_BASE = "pending-verified-python-account-receipt"
-PYTHON_CHAT_BASE = "pending-verified-python-chat-receipt"
+PYTHON_ACCOUNT_BASE = "d85eb57de39a0647d3fc6744b57274c256adc3f10466878bafe37805d874e981"
+PYTHON_CHAT_BASE = "a80eea6f64281b8ab79a1228d4e1e1a45620a847a984b9196b546d5fa03ada78"
 MODE = "DEFAULT_MODEL_PARAMS"
 INTERFACE = "DEFAULT_INTERFACE_SETTINGS"
 MEMORY_OFF, MEMORY_ON = '{"memory":false}', '{"memory":true}'
