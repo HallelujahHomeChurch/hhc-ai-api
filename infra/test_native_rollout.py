@@ -132,6 +132,160 @@ class Native(unittest.TestCase):
         with patch.dict(cfg["secrets"][-1],identity="wrong"),self.assertRaises(ValueError):
             r.preview(self.apps)
 
+    def official_update(self, stage, **overrides):
+        pins = {"inference": IMAGES["api"], "account": IMAGES["api"], "chat": IMAGES["webui"]}
+        env = {**self.protected, "STAGE": "native-official-" + stage,
+               "OFFICIAL_RELEASE_BASE": json.dumps(pins), **overrides}
+        return n.OfficialUpdate(env, {"api": "d2"*32, "webui": "d3"*32, "documents": "d4"*32})
+
+    def test_official_account_only(self):
+        self.advance("inference")
+        self.advance("webui")
+        original = deepcopy(self.apps)
+        forward = self.official_update("account")
+        digest, body, installed = forward.preview(self.apps)
+        self.assertEqual(self.apps, original)
+        self.assertEqual(digest, forward.preview(self.apps)[0])
+        expected = deepcopy(original)
+        container(expected, "webui", "account")["image"] = n.ui.image("account", "d2"*32)
+        self.assertEqual(installed, expected)
+        self.assertEqual(body, {"properties":{"template":expected["webui"]["properties"]["template"]}})
+        with self.assertRaises(ValueError):
+            forward.preview(installed)
+        back = self.official_update("account-rollback")
+        self.assertEqual(back.preview(installed)[2], original)
+        # An immutable sidecar-only release does not accept model/runtime,
+        # identity, secret-version or official auth-settings drift.
+        for kind, name, key in [
+            ("inference", "inference", "AI_AZURE_MONTHLY_MICROS"),
+            ("webui", "chat", "TOOL_SERVER_CONNECTIONS"),
+            ("webui", "account", "WEBUI_MCP_NATIVE_OIDC"),
+        ]:
+            item = n.files.index(container(self.apps, kind, name)["env"])[key]
+            with patch.dict(item, value="unreviewed"), self.assertRaises(ValueError):
+                forward.preview(self.apps)
+        with patch.dict(container(self.apps,"webui","chat"),image=n.ui.image("chat","d3"*32)), self.assertRaises(ValueError):
+            forward.preview(self.apps)
+
+    def test_official_provider_config_and_cleanup(self):
+        self.advance("inference")
+        self.advance("webui")
+        self.apps = self.official_update("account").preview(self.apps)[2]
+        # The provider change can reuse the known-good publication even
+        # when the inference and account sidecar now use different images.
+        pins = {"inference": IMAGES["api"], "account": "d2"*32, "chat": IMAGES["webui"]}
+        desired = {"catalog": "e1"*16, "canva-client-secret": "e2"*16}
+        params = dict(OFFICIAL_RELEASE_BASE=json.dumps(pins), MCP_CONFIG_DESIRED=json.dumps(desired))
+        original = deepcopy(self.apps)
+        apply = self.official_update("mcp-config", **params)
+        digest, body, installed = apply.preview(self.apps)
+        self.assertEqual(digest, apply.preview(self.apps)[0])
+        self.assertEqual(self.apps, original)
+        self.assertEqual(installed["inference"], original["inference"])
+        self.assertEqual(installed["webui"]["identity"], original["webui"]["identity"])
+        for name in ("account", "chat", "document-worker"):
+            self.assertEqual(container(installed, "webui", name), container(original, "webui", name))
+        cfg = installed["webui"]["properties"]["configuration"]
+        refs = n.files.index(cfg["secrets"])
+        self.assertIn("mcp-catalog", refs)
+        self.assertIn("mcp-cat-" + desired["catalog"][:12], refs)
+        self.assertIn("mcp-cva-" + desired["canva-client-secret"][:12], refs)
+        mounts = n.files.index(installed["webui"]["properties"]["template"]["volumes"])["hhc-mcp"]["secrets"]
+        self.assertIn(dict(secretRef="mcp-cva-"+desired["canva-client-secret"][:12],path="canva-client-secret"),mounts)
+        self.assertNotIn(dict(secretRef="mcp-catalog",path="catalog.json"),mounts)
+        cleanup = self.official_update("mcp-config-cleanup", **params)
+        _, clean_body, clean = cleanup.preview(installed)
+        self.assertEqual(set(clean_body["properties"]), {"configuration"})
+        self.assertEqual(installed["webui"]["properties"]["template"], clean["webui"]["properties"]["template"])
+        self.assertNotIn("mcp-catalog",n.files.index(clean["webui"]["properties"]["configuration"]["secrets"]))
+        rollback = self.official_update("mcp-config-rollback", **params)
+        rollback_cleanup = self.official_update("mcp-config-rollback-cleanup", **params)
+        for current in (installed,clean):
+            reverted=rollback.preview(current)[2]
+            final=rollback_cleanup.preview(reverted)[2]
+            self.assertEqual(n.snapshot(final["webui"]),n.snapshot(original["webui"]))
+            self.assertEqual(final["inference"],original["inference"])
+        with patch.dict(n.files.index(cfg["secrets"])["mcp-cat-"+desired["catalog"][:12]],identity="unexpected"), self.assertRaises(ValueError):
+            cleanup.preview(installed)
+        with self.assertRaises(ValueError):
+            apply.preview(installed)
+
+    def test_official_cleanup_waits_for_exact_config(self):
+        self.advance("inference")
+        self.advance("webui")
+        params = dict(MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16}))
+        installed = self.official_update("mcp-config", **params).preview(self.apps)[2]
+        cleanup = self.official_update("mcp-config-cleanup", **params)
+        projected = cleanup.preview(installed)[2]
+        cleanup.previous = {k:n.snapshot(installed[k]) for k in n.ROLES}
+        observed = deepcopy(installed)
+
+        def read(sub, kind, path=""):
+            app = observed[kind]
+            if path == "/revisions":
+                return {"value":[{"name":app["properties"]["latestReadyRevisionName"],"properties":{"active":True}}]}
+            if path:
+                return {"properties":{"active":True,"trafficWeight":100,"healthState":"Healthy",
+                    "template":deepcopy(app["properties"]["template"])}}
+            return deepcopy(app)
+
+        with patch.object(n,"read",read):
+            self.assertFalse(cleanup.ready(projected))
+            observed=deepcopy(projected)
+            self.assertTrue(cleanup.ready(projected))
+            with patch.dict(observed["inference"]["properties"]["configuration"],activeRevisionsMode="Multiple"), self.assertRaises(ValueError):
+                cleanup.ready(projected)
+
+    def test_official_account_review_receipt(self):
+        self.advance("inference")
+        self.advance("webui")
+        publication = {"api":"d2"*32,"webui":"d3"*32,"documents":"d4"*32}
+        new_pin = json.dumps({"inference":IMAGES["api"],"account":IMAGES["api"],"chat":IMAGES["webui"]})
+
+        def read(sub,kind,path=""):
+            app=self.apps[kind]
+            if path:
+                return {"properties":{"active":True,"healthState":"Healthy","trafficWeight":100,
+                    "template":deepcopy(app["properties"]["template"])}}
+            return deepcopy(app)
+
+        def az(*args):
+            if args[0]=="account":
+                return {"id":SUB}
+            self.assertEqual(args[0],"identity")
+            role=args[args.index("--name")+1].removeprefix("hhc-ai-api-")
+            ids={"runtime":prior.MCP_IDS,"caller-webui":prior.CALLER_IDS,"webui-mcp":prior.MCP_IDS,
+                 "nas-files":json.loads(self.protected["NAS_BINDING"])}[role]
+            return dict(id=n.files.identity(SUB,role),**ids)
+
+        original=deepcopy(self.apps)
+
+        def apply(url,body):
+            self.assertEqual(url,n.url(SUB,"webui"))
+            self.assertEqual(set(body["properties"]),{"template"})
+            p=self.apps["webui"]["properties"]
+            p["template"]=deepcopy(body["properties"]["template"])
+            p["latestReadyRevisionName"]=p["latestRevisionName"]="hhc-webui--next"
+            self.assertEqual(self.apps["inference"],original["inference"])
+            self.assertEqual(container(self.apps,"webui","chat"),container(original,"webui","chat"))
+
+        receipt="\n".join(n.ui.image(k,publication[n.ui.KINDS[k]]) for k in ("account","document-worker","chat"))
+        with patch.dict(os.environ,dict(self.protected,STAGE="native-official-account",REVIEWED="",OFFICIAL_RELEASE_BASE=new_pin)), \
+             patch.object(n,"read",read), patch.object(n.b,"az",az), patch.object(n.files,"patch",side_effect=apply) as write, \
+             patch.object(n.Path,"read_text",lambda p:prior.SHA if p.name=="revision" else receipt), \
+             redirect_stdout(io.StringIO()) as out:
+            n.main()
+            digest=out.getvalue().strip().split()[-1]
+            self.assertRegex(digest,"^[0-9a-f]{64}$")
+            os.environ["REVIEWED"]="0"*64
+            with self.assertRaises(ValueError):
+                n.main()
+            write.assert_not_called()
+            os.environ["REVIEWED"]=digest
+            n.main()
+            write.assert_called_once()
+        self.assertEqual(container(self.apps,"webui","account")["image"],n.ui.image("account",publication["api"]))
+
     def test_review_receipt(self):
         def read(sub,kind,path=""):
             app = self.apps[kind]

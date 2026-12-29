@@ -65,6 +65,28 @@ func (s *mcpSelection) render(w http.ResponseWriter) {
 	workerJSON(w, map[string]any{"revision": s.revision, "items": items})
 }
 
+// Persist a reviewed effective selection using the same CAS for both the
+// previous management page and native MCP. The protected catalog is the
+// upper bound, and a concurrent catalog or registry change invalidates it.
+func (reg *mcpRegistry) commitSelection(ctx context.Context, selection *mcpSelection, actor []byte) int {
+	if agentHash(reg.catalog()) != agentHash(selection.profiles) {
+		return http.StatusConflict
+	}
+	raw, err := json.Marshal(selection.roles)
+	if err != nil {
+		return http.StatusInternalServerError
+	}
+	res, err := reg.links.db.ExecContext(ctx, `UPDATE ai_mcp_registry SET revision=revision+1, enabled=$1, changed_by=$2, changed_at=now()
+ WHERE singleton AND revision=$3`, raw, actor, selection.version)
+	if err != nil {
+		return http.StatusServiceUnavailable
+	}
+	if n, e := res.RowsAffected(); e != nil || n != 1 {
+		return http.StatusConflict
+	}
+	return 0
+}
+
 func (g *accessGate) manageMCP(w http.ResponseWriter, r *http.Request, v accessSession, d map[string]json.RawMessage) {
 	if v.role != "admin" {
 		denyUI(w)
@@ -142,23 +164,8 @@ func (g *accessGate) manageMCP(w http.ResponseWriter, r *http.Request, v accessS
 		denyUI(w)
 		return
 	}
-	if agentHash(reg.catalog()) != agentHash(s.profiles) {
-		w.WriteHeader(409)
-		return
-	}
-	raw, err := json.Marshal(s.roles)
-	if err != nil {
-		w.WriteHeader(500)
-		return
-	}
-	res, err := reg.links.db.ExecContext(ctx, `UPDATE ai_mcp_registry SET revision=revision+1, enabled=$1, changed_by=$2, changed_at=now()
- WHERE singleton AND revision=$3`, raw, g.desk.key(v.user, "mcp-admin"), s.version)
-	if err != nil {
-		w.WriteHeader(503)
-		return
-	}
-	if n, e := res.RowsAffected(); e != nil || n != 1 {
-		w.WriteHeader(409)
+	if status := reg.commitSelection(ctx, s, g.desk.key(v.user, "mcp-admin")); status != 0 {
+		w.WriteHeader(status)
 		return
 	}
 	next := reg.selection(ctx)

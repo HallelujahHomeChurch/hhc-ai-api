@@ -30,24 +30,25 @@ type mcpBinding struct {
 	Choices                                       []map[string]string
 }
 type mcpRegistry struct {
-	links     *linkStore
-	read      func(string) ([]byte, error)
-	transport http.RoundTripper
-	approvals agentProposals
+	nativeMode bool
+	links      *linkStore
+	read       func(string) ([]byte, error)
+	transport  http.RoundTripper
+	approvals  agentProposals
 }
 
 var mcpURL = regexp.MustCompile(`^https://[a-z0-9][a-z0-9.-]{1,220}\.[a-z]{2,24}/(?:[a-zA-Z0-9_-]+/)*mcp/?$`)
 var mcpName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,80}$`)
 var mcpAlias = regexp.MustCompile(`^[\pL\pN_-]{1,64}$`)
 
-func loadMCP() (*mcpRegistry, error) {
+func loadMCP(nativeMode bool) (*mcpRegistry, error) {
 	if _, err := os.Stat(mcpFile); os.IsNotExist(err) {
 		return nil, nil
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	tr.DisableKeepAlives = true
-	reg := &mcpRegistry{read: os.ReadFile, transport: tr}
+	reg := &mcpRegistry{nativeMode: nativeMode, read: os.ReadFile, transport: tr}
 	entries := reg.catalog()
 	if entries == nil {
 		return nil, ErrUnavailable
@@ -73,7 +74,7 @@ func (reg *mcpRegistry) catalog() []mcpBinding {
 	}
 	seen := map[string]bool{}
 	for _, b := range entries {
-		if b.Revision != "" || seen[b.ID] || !skillSlug.MatchString(b.ID) || !mcpAlias.MatchString(b.Label) || !sharedID.MatchString(b.Skill) ||
+		if b.Revision != "" || seen[b.ID] || !skillSlug.MatchString(b.ID) || !mcpAlias.MatchString(b.Label) || !(reg.nativeMode && b.Skill == "" || sharedID.MatchString(b.Skill)) ||
 			!mcpName.MatchString(b.Tool) ||
 			(b.Role != "admin" && b.Role != "user") {
 			return nil

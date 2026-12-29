@@ -38,6 +38,12 @@ STAGES = {
     "native-official-webui-rollback": ("webui", NATIVE, BRIDGE),
     "native-official-inference-rollback": ("inference", BRIDGE, OLD),
 }
+ACCOUNT_UPDATES = ("native-official-account", "native-official-account-rollback")
+MCP_UPDATES = dict(zip((
+    "native-official-mcp-config", "native-official-mcp-config-cleanup",
+    "native-official-mcp-config-rollback", "native-official-mcp-config-rollback-cleanup",
+), mcp.CONFIG_STAGES))
+OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *MCP_UPDATES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
 ALIASES = ["hhc-chat", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
 CALLER_ENV = {"AI_WEBUI_NATIVE_JWT_SECRET": "native-identity", "AI_WEBUI_ACCOUNT_ADMISSION_TOKEN": ADMISSION}
@@ -199,7 +205,7 @@ class Release:
         return [dict(name=k, identity=files.identity(self.sub, ROLES[kind]),
                      keyVaultUrl=SECRETS[k] + "/" + self.pins[k]) for k in sorted(names)]
 
-    def project(self, app, kind, enabled, dest, strip=False):
+    def project(self, app, kind, enabled, dest, strip=False, account_digest=None):
         """Only the new bindings, exact environment delta and two release images can change."""
         p = app["properties"]
         cfg = p["configuration"]
@@ -208,7 +214,8 @@ class Release:
         require(identity in assigned and app["identity"]["type"] == "UserAssigned")
         if kind == "inference":
             require(set(assigned) == {identity} and cfg["ingress"]["fqdn"] == HOST)
-        ui.check(p, self.images["api"] if enabled else (API if kind == "inference" else ACCOUNT),
+        target = self.images["api"] if kind == "inference" else (account_digest or self.images["api"])
+        ui.check(p, target if enabled else (API if kind == "inference" else ACCOUNT),
                  kind == "inference", self.images["webui"] if enabled else CHAT)
         existing = files.index(files.normalized_config(cfg)["secrets"])
         expected = files.index([dict(s, identity=identity) for s in self.refs(kind)])
@@ -233,14 +240,28 @@ class Release:
             if c["name"] == "chat":
                 c["image"] = ui.image("chat", self.images["webui"] if dest else CHAT)
             else:
-                c["image"] = ui.image(c["name"], self.images["api"] if dest else (API if kind == "inference" else ACCOUNT))
+                c["image"] = ui.image(c["name"], target if dest else (API if kind == "inference" else ACCOUNT))
 
-    def verify(self, apps, state):
+    def verify(self, apps, state, account_digest=None, config=None, after=False):
         baseline = deepcopy(apps)
         for kind, enabled in zip(ROLES, state):
-            self.project(baseline[kind], kind, enabled, False, strip=True)
+            self.project(baseline[kind], kind, enabled, False, strip=True, account_digest=account_digest)
+            change = self.change
+            if kind == "webui" and config:
+                # Verify the precise old/new MCP projection, including any
+                # retained references. Then hand the unchanged pre-native
+                # verifier only its expected active mount and bindings.
+                config.project(deepcopy(baseline[kind]), after)
+                active = config.active(after)
+                change = deepcopy(self.change)
+                change.mcp = active
+                secrets = baseline[kind]["properties"]["configuration"]["secrets"]
+                observed = files.index(secrets)
+                for ref in config.stale(active):
+                    if ref["name"] in observed:
+                        mcp.remove_ref(secrets, observed, ref)
             usage.verify_app(baseline[kind], self.sub, kind, API if kind == "inference" else ACCOUNT,
-                             kind == "webui", self.bindings, self.change, after=True)
+                             kind == "webui", self.bindings, change, after=True)
         ai = baseline["inference"]["properties"]["configuration"]
         web = baseline["webui"]["properties"]
         account = files.index(files.index(web["template"]["containers"])["account"]["env"])
@@ -263,11 +284,12 @@ class Release:
         digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         return digest, body, projected
 
-    def active(self, apps, state, reverting=False):
+    def active(self, apps, state, reverting=False, account_digest=None):
         for name, enabled in zip(ROLES, state):
             p = apps[name]["properties"]
             rev = read(self.sub, name, "/revisions/" + p["latestReadyRevisionName"])
-            digest = self.images["api"] if enabled else (API if name == "inference" else ACCOUNT)
+            target = self.images["api"] if name == "inference" else (account_digest or self.images["api"])
+            digest = target if enabled else (API if name == "inference" else ACCOUNT)
             rollback = reverting and self.kind == name
             if name == "webui":
                 files.verify_active(rev, p["template"], digest, rollback,
@@ -279,15 +301,18 @@ class Release:
                 for k in ("args", "command", "env", "volumeMounts"):
                     require(live["containers"][0].get(k) == p["template"]["containers"][0].get(k))
 
-    def prepare(self):
-        apps = {k: read(self.sub, k) for k in ROLES}
-        plan = self.preview(apps)
+    def verify_roles(self, apps):
         for role, expected in [("nas-files", self.bindings[0]), (mcp.ROLE, self.change.mcp.ids)] + [
                 (role, files.normalized_identity(apps[k]["identity"])["userAssignedIdentities"][
                     files.identity(self.sub, role).lower()]) for k, role in ROLES.items()]:
             actual = b.az("identity", "show", "--name", "hhc-ai-api-" + role, "--resource-group", b.GROUP)
             require(actual["id"].lower() == files.identity(self.sub, role).lower()
                     and all(expected.get(k) and actual[k] == expected[k] for k in mcp.IDS))
+
+    def prepare(self):
+        apps = {k: read(self.sub, k) for k in ROLES}
+        plan = self.preview(apps)
+        self.verify_roles(apps)
         self.active(apps, self.source, self.rollback)
         return plan
 
@@ -308,6 +333,85 @@ class Release:
         return True
 
 
+class OfficialUpdate(Release):
+    """One reviewed account-image or MCP-config delta on the official runtime."""
+
+    def __init__(self, env, publication):
+        stage = env["STAGE"]
+        require(stage in OFFICIAL_UPDATES)
+        self.base = mcp.pin_json(env["OFFICIAL_RELEASE_BASE"])
+        require(self.base.keys() == {"inference", "account", "chat"} and all(
+            isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin) for pin in self.base.values()))
+        runtime = {"api": self.base["inference"], "webui": self.base["chat"], "documents": publication["documents"]}
+        super().__init__(dict(env, STAGE="native-official-webui"), runtime)
+        self.stage = stage
+        self.source = self.destination = NATIVE
+        self.rollback = stage.endswith("-rollback")
+        self.publication = publication
+        self.config = None
+        self.before = self.after = self.base["account"]
+        self.cleanup = False
+        desired = env.get("MCP_CONFIG_DESIRED", "")
+        require(bool(desired) == (stage in MCP_UPDATES))
+        if stage in MCP_UPDATES:
+            config_stage = MCP_UPDATES[stage]
+            self.config = mcp.ConfigChange(config_stage, self.sub, ACCOUNT, env["MCP_VERSION_PINS"], desired)
+            self.cleanup = config_stage in mcp.CONFIG_CLEANUPS
+        else:
+            target = publication["api"]
+            require(target != self.base["account"] and re.fullmatch("[0-9a-f]{64}", target))
+            self.after = target
+            if self.rollback:
+                self.before, self.after = self.after, self.before
+
+    def preview(self, apps):
+        self.verify(apps, NATIVE, self.before, self.config)
+        projected = deepcopy(apps)
+        if self.config:
+            body = self.config.patch(projected["webui"])
+        else:
+            template = projected["webui"]["properties"]["template"]
+            files.index(template["containers"])["account"]["image"] = ui.image("account", self.after)
+            body = {"properties": {"template": template}}
+        self.verify(projected, NATIVE, self.after, self.config, after=True)
+        evidence = [self.sha, self.stage, self.publication, self.base, self.pins, body,
+                    self.config.current.pins if self.config else None,
+                    self.config.desired.pins if self.config else None] + [snapshot(apps[k]) for k in ROLES]
+        digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return digest, body, projected
+
+    def prepare(self):
+        apps = {k: read(self.sub, k) for k in ROLES}
+        plan = self.preview(apps)
+        self.verify_roles(apps)
+        self.active(apps, NATIVE, self.rollback, self.before)
+        if self.cleanup:
+            mcp.only_current(read(self.sub, "webui", "/revisions"),
+                             apps["webui"]["properties"]["latestReadyRevisionName"])
+        self.previous = {k: snapshot(apps[k]) for k in ROLES}
+        return plan
+
+    def ready(self, projected):
+        current = {k: read(self.sub, k) for k in ROLES}
+        p = current["webui"]["properties"]
+        same = p["latestReadyRevisionName"] == projected["webui"]["properties"]["latestReadyRevisionName"]
+        if (not self.cleanup and same or p["latestRevisionName"] != p["latestReadyRevisionName"] or
+                p["provisioningState"] != "Succeeded" or p["runningStatus"] != "Running"):
+            return False
+        if self.cleanup and all(snapshot(current[k]) == self.previous[k] for k in ROLES):
+            return False  # App-level changes may not create a new revision.
+        for k in ROLES:
+            expected = snapshot(projected[k])
+            if k == "webui":
+                expected[2] = p["latestReadyRevisionName"]
+            require(snapshot(current[k]) == expected)
+        self.verify(current, NATIVE, self.after, self.config, after=True)
+        self.active(current, NATIVE, account_digest=self.after)
+        if self.cleanup:
+            mcp.only_current(read(self.sub, "webui", "/revisions"), p["latestReadyRevisionName"])
+        return True
+
+
 def url(sub, kind, path=""):
     return "https://management.azure.com" + b.resource_id(sub, kind) + path + "?api-version=" + b.API
 
@@ -320,13 +424,22 @@ def main():
     env = os.environ
     require(b.az("account", "show")["id"] == env["SUBSCRIPTION"])
     require(Path("receipt/revision").read_text().strip() == env["GITHUB_SHA"])
-    release = Release(env, b.images(Path("receipt/images").read_text().splitlines()))
+    publication = b.images(Path("receipt/images").read_text().splitlines())
+    release = OfficialUpdate(env, publication) if env["STAGE"] in OFFICIAL_UPDATES else Release(env, publication)
     digest, body, projected = release.prepare()
     for kind, app in projected.items():
         p = app["properties"]
         print(kind, p["latestReadyRevisionName"], "target", [(c["name"], c["image"]) for c in p["template"]["containers"]])
     print(release.stage, "pinned references", [(ref["name"], release.pins[ref["name"]]) for ref in release.refs(release.kind)])
-    print("No identity, ingress, DB, quota, route or mount change. Rollback retains pinned references.")
+    if isinstance(release, OfficialUpdate) and release.config:
+        for label, binding in (("Current baseline", release.config.current), ("Desired", release.config.desired)):
+            print(label, [(ref["name"], ref["keyVaultUrl"].rsplit("/", 1)[1]) for ref in binding.refs
+                          if ref["name"] in {binding.names.get("catalog"), binding.names.get(mcp.CANVA)}])
+        print("MCP config only; account, inference, chat, identities and all other runtime settings pinned.")
+    elif isinstance(release, OfficialUpdate):
+        print("Account sidecar image only; inference, chat, identities and all bindings pinned.")
+    else:
+        print("No identity, ingress, DB, quota, route or mount change. Rollback retains pinned references.")
     print("Review SHA256", digest, flush=True)
     if not env["REVIEWED"]:
         return

@@ -968,6 +968,7 @@ func (g *accessGate) nativeMCP(w http.ResponseWriter, r *http.Request) {
 		if p.direct != nil {
 			g.nativeCloudTools(server, p)
 			g.nativePersonalManagement(server, p)
+			g.nativeCatalogTools(server, p)
 		}
 	}
 	g.nativeNASTools(r.Context(), server, p)

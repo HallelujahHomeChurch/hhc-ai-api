@@ -289,3 +289,20 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 本機可用 `python3 -B infra/test_native_subagents_patch.py <v0.14.2 原始碼>/backend/open_webui` 驗證 upstream 修補與合成 child JWT、事件及 header 契約；CI 另對實際建置出的 runtime 執行相同 fixture。 `python3 -B infra/test_usage_release.py` 驗證正反向精確差異、MCP config-only、錯誤 pins 與環境漂移拒絕。正式切換後，以 admin 與 user 兩種已授權身分，使用合成文字和共用額度檢查同一聊天兩個不同模型的子代理、狀態與回傳、分頁、額度歸戶、登出與取消、唯讀工具、父聊天異動確認及既有搜尋、檔案、圖片、Python。不由離線 fixture 推定已完成正式端到端驗收。
 
 背景自動化保留待辦。需要 Account API 新增專用、最小的服務身分 admission 契約，在排程執行與工具呼叫當下確認持久化的本人授權版本及當前角色；現行 WebUI 登入用戶端和其他服務的 Account 私有憑證均無該契約。
+
+### 官方 OIDC 模式的後續 sidecar 和 MCP 設定發布
+
+官方 OIDC 模式完成初次切換後，優先沿用已驗收的官方 WebUI 及推論映像。新的 `AI_NATIVE_OFFICIAL_BASE` 受保護變數記錄目前三個已驗收映像的完整 64 位摘要，使用 JSON 鍵 `inference`、`account`、`chat`。沿用原 `AI_NATIVE_OFFICIAL_PINS` 和完整 `AI_MCP_VERSION_PINS`；固定 Key Vault 版本，不讀取實際秘密。
+
+| 階段 | 唯一核准變更 |
+|---|---|
+| `native-official-account` | 以 main 的不可變收據更新 account sidecar 映像，保留 inference、官方 chat、文件容器、所有設定和綁定。 |
+| `native-official-account-rollback` | 沿用該收據及更新前的 baseline 還原 account 映像。 |
+| `native-official-mcp-config` | 更新固定 catalog 及選用的 Canva 憑證掛載，完整保留既有程式映像。 |
+| `native-official-mcp-config-cleanup` | 新版獨自健康承接流量後移除舊 App secret 參照。 |
+| `native-official-mcp-config-rollback` | 以原 catalog 與舊掛載回復。 |
+| `native-official-mcp-config-rollback-cleanup` | 回復版獨自健康承接流量後移除不再使用的新參照。 |
+
+MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 Canva](#共用-mcp-設定更新及-canva) 的固定版本和更新順序。新的設定可重用同一份成功的目前 main 發布收據，無須再次發布程式映像。各階段先唯讀預覽，核准精確 SHA-256 後由受保護的發布流程執行，核對兩個 App、有效修訂版、所有未變更的設定及預期變更。
+
+Account 新版本驗收後更新 `AI_NATIVE_OFFICIAL_BASE.account`；回復時先恢復更新前的基準值。MCP 設定驗收及清理完成後更新 `AI_MCP_VERSION_PINS`；回復時沿用原始和欲切換兩份版本清單。Canva 需先收到本人完成 MFA 後產生的應用程式憑證，確認獨立 Key Vault 版本及既有 MCP 身分的單項讀權。未完成此步維持 Google Drive、OneDrive 的 catalog 和現行授權。新原生目錄項可省略 Skill；如需退回初次 OIDC 切換前的舊模式，先回復相容的舊 catalog 和程式版本。

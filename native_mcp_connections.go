@@ -146,12 +146,21 @@ func (g *accessGate) nativeConnectionCallback(w http.ResponseWriter, r *http.Req
 	http.Redirect(w, r, "/hhc/connections/done", http.StatusSeeOther)
 }
 
-func nativeCloudBinding(selection *mcpSelection, userRole, id string) (mcpBinding, bool) {
+func nativeCloudBinding(selection *mcpSelection, userRole, id string, disconnectOnly bool) (mcpBinding, bool) {
 	if selection != nil {
 		for _, b := range selection.profiles {
 			role, enabled := selection.roles[fingerprint(b)]
-			if b.ID == id && b.OAuth != nil && enabled && (userRole == "admin" || userRole == role) {
+			if b.ID != id || b.OAuth == nil {
+				continue
+			}
+			if enabled && (userRole == "admin" || userRole == role) {
 				b.Role, b.Revision = role, selection.revision
+				return b, true
+			}
+			if disconnectOnly {
+				// A disabled tool can retain a personal grant. Return only
+				// its binding so the owner can clear the existing connection.
+				b.Revision = selection.revision
 				return b, true
 			}
 		}
@@ -161,7 +170,7 @@ func nativeCloudBinding(selection *mcpSelection, userRole, id string) (mcpBindin
 
 func (g *accessGate) nativeCloudTools(server *mcp.Server, p nativeMCPPrincipal) {
 	s := g.mcp.links
-	server.AddTool(&mcp.Tool{Name: "hhc_cloud_connections", Title: "我的雲端連結", Description: "列出平台已開放的 OAuth 服務與本人連結狀態。", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	server.AddTool(&mcp.Tool{Name: "hhc_cloud_connections", Title: "我的雲端連結", Description: "列出平台已開放的 OAuth 服務，以及本人現有連結（停用的工具只可解除連結）。", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if req.Params == nil || !p.active(ctx) {
 			return nativeMCPUnavailable()
 		}
@@ -171,15 +180,17 @@ func (g *accessGate) nativeCloudTools(server *mcp.Server, p nativeMCPPrincipal) 
 		}
 		items := []map[string]any{}
 		for _, item := range selection.profiles {
-			b, ok := nativeCloudBinding(selection, p.session.role, item.ID)
-			if !ok {
+			if item.OAuth == nil {
 				continue
 			}
-			_, linked, err := s.status(ctx, s.owner(p.session.user, b, b.OAuth.provider()))
+			_, enabled := nativeCloudBinding(selection, p.session.role, item.ID, false)
+			_, linked, err := s.status(ctx, s.owner(p.session.user, item, item.OAuth.provider()))
 			if err != nil {
 				return nativeMCPUnavailable()
 			}
-			items = append(items, map[string]any{"id": b.ID, "name": b.Label, "linked": linked})
+			if enabled || linked {
+				items = append(items, map[string]any{"id": item.ID, "name": item.Label, "linked": linked, "enabled": enabled})
+			}
 		}
 		return nativeBackendResult(map[string]any{"connections": items})
 	})
@@ -191,9 +202,16 @@ func (g *accessGate) nativeCloudTools(server *mcp.Server, p nativeMCPPrincipal) 
 		if !ok {
 			return nativeMCPUnavailable()
 		}
-		b, ok := nativeCloudBinding(g.mcp.selection(ctx), p.session.role, args["id"])
-		if !ok {
-			return nativeMCPUnavailable()
+		selection := g.mcp.selection(ctx)
+		b, enabled := nativeCloudBinding(selection, p.session.role, args["id"], false)
+		if !enabled {
+			if args["action"] != "disconnect" {
+				return nativeMCPUnavailable()
+			}
+			b, ok = nativeCloudBinding(selection, p.session.role, args["id"], true)
+			if !ok {
+				return nativeMCPUnavailable()
+			}
 		}
 		provider := b.OAuth.provider()
 		key := s.owner(p.session.user, b, provider)
@@ -221,6 +239,9 @@ func (g *accessGate) nativeCloudTools(server *mcp.Server, p nativeMCPPrincipal) 
 			cfg := provider.config(b.OAuth.ClientID, b.OAuth.ClientSecret)
 			return nativeConnectionURL(pending, provider.authURL(cfg, grant), "請使用自己的 "+b.Label+" 帳號完成授權，完成後返回對話。")
 		case "disconnect":
+			if !linked && !enabled {
+				return nativeMCPUnavailable()
+			}
 			if !linked {
 				return nativeBackendResult(map[string]any{"name": b.Label, "linked": false})
 			}
