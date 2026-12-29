@@ -108,6 +108,7 @@ jobs:
               docker cp infra/test_native_personal_files.py "$webui_container":/tmp/test_native_personal_files.py
               docker run --rm --network none --entrypoint python hhc-ai-documents:check -c 'from convert import render; import json; print(json.dumps({kind:render(text,kind)["data"] for kind,text in [("docx","PublicFixture DOCX"),("pptx","PublicFixture PPTX"),("xlsx","Marker,Count\nPublicFixture XLSX,7")]}))' | docker exec -i "$webui_container" python /tmp/test_native_personal_files.py
               docker exec "$PG_FIXTURE" psql -v ON_ERROR_STOP=1 -U webui_fixture -d webui_test -tAc "SELECT text || ':' || vector_dims(vector) FROM document_chunk WHERE id='existing-memory-fixture'" | grep -Fx 'synthetic existing preference:1536'
+              docker exec -i -e ENABLE_DB_MIGRATIONS=false "$webui_container" python -B - < infra/test_hhc_automations.py
               docker stats --no-stream --format '{{.MemUsage}}' "$webui_container"
               exit 0
             fi

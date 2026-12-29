@@ -37,6 +37,7 @@ type accessSession struct {
 }
 type accessGate struct {
 	uploading      atomic.Bool
+	admissionToken string
 	subagents      bool
 	nativeRuns     map[string]*nativeRunGrant
 	worker         *workerQueue
@@ -291,6 +292,8 @@ func nativeToolRead(r *http.Request) bool {
 
 func denyUI(w http.ResponseWriter) { http.Error(w, "Access denied", 403) }
 func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r.Header.Del(grantHeader)
+	r.Header.Del(stageHeader)
 	r.Header.Del(nativeRunHeader)
 	r.Header.Del(nativeChildHeader)
 	if strings.HasPrefix(r.URL.Path, "/api/v1/subagents/") {
@@ -460,6 +463,11 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			denyUI(w)
 			return
 		}
+	} else if strings.HasPrefix(r.URL.Path, automationPrefix) {
+		if !bound || !historyEnabled || !g.automationRoute(r, v) {
+			denyUI(w)
+			return
+		}
 	} else if nativeToolRead(r) {
 		if !bound {
 			denyUI(w)
@@ -554,7 +562,14 @@ func webuiAccess() error {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	local, _ := url.Parse(webuiLocal)
-	g := &accessGate{subagents: os.Getenv("WEBUI_NATIVE_SUBAGENTS") == "true", origin: origin, secret: secret, initial: phase == "bootstrap", client: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, sessions: map[string]accessSession{}}
+	admission := ""
+	if os.Getenv("WEBUI_NATIVE_AUTOMATIONS") == "true" {
+		admission = os.Getenv("HHC_ACCOUNT_ADMISSION_TOKEN")
+		if phase != "staff" || os.Getenv("HHC_ACCOUNT_ADMISSION_ORIGIN") != admissionOrigin || !automationToken.MatchString(admission) || admission == token {
+			return ErrUnavailable
+		}
+	}
+	g := &accessGate{admissionToken: admission, subagents: os.Getenv("WEBUI_NATIVE_SUBAGENTS") == "true", origin: origin, secret: secret, initial: phase == "bootstrap", client: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, sessions: map[string]accessSession{}}
 	proxy := &httputil.ReverseProxy{Transport: tr, ModifyResponse: func(res *http.Response) error {
 		if pyodideAsset(res.Request) {
 			return pyodideResponse(res)

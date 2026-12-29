@@ -289,3 +289,44 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 本機可用 `python3 -B infra/test_native_subagents_patch.py <v0.14.2 原始碼>/backend/open_webui` 驗證 upstream 修補與合成 child JWT、事件及 header 契約；CI 另對實際建置出的 runtime 執行相同 fixture。 `python3 -B infra/test_usage_release.py` 驗證正反向精確差異、MCP config-only、錯誤 pins 與環境漂移拒絕。正式切換後，以 admin 與 user 兩種已授權身分，使用合成文字和共用額度檢查同一聊天兩個不同模型的子代理、狀態與回傳、分頁、額度歸戶、登出與取消、唯讀工具、父聊天異動確認及既有搜尋、檔案、圖片、Python。不由離線 fixture 推定已完成正式端到端驗收。
 
 背景自動化保留待辦。需要 Account API 新增專用、最小的服務身分 admission 契約，在排程執行與工具呼叫當下確認持久化的本人授權版本及當前角色；現行 WebUI 登入用戶端和其他服務的 Account 私有憑證均無該契約。
+
+### Native scheduled prompts (inactive until a separate reviewed release)
+
+Use the pinned adapter, one replica and one WebUI process. The Go account
+container requires staff admission, `WEBUI_NATIVE_AUTOMATIONS=true`,
+`HHC_ACCOUNT_ADMISSION_ORIGIN` matching the private Account HTTPS origin in
+`native_automations.go`, and the dedicated fixed-version
+`HHC_ACCOUNT_ADMISSION_TOKEN` shared only with Account. The chat container
+requires `ENABLE_AUTOMATIONS=true`, `HHC_NATIVE_AUTOMATIONS=true`,
+`USER_PERMISSIONS_FEATURES_AUTOMATIONS=true`, `ENABLE_AUTOMATION_WEBHOOKS=false`
+and `USER_PERMISSIONS_AUTOMATIONS_ALLOW_SHARING=false`. Keep server code
+execution off. Existing release guards deliberately still require disabled
+automations. Verify a future protected stage and rollback against a disposable
+environment before enabling either container.
+
+Both HHC roles use a normal WebUI user. Create and edit always pause the
+schedule, even when upstream shows an active switch. Only an explicit owner
+toggle on the current revision can enable it, with a separate opt-in for one
+public DuckDuckGo search via the native provider. The native schedule editor
+accepts one schedule and a natural-language prompt. It can read explicitly
+referenced native Skills with live access checks. It cannot execute Skill
+scripts, webhooks, machine actions, NAS, MCP, memory, subagents or sharing.
+Manual runs and tool-based creation are blocked. Some upstream controls may
+still be visible. A successful run writes a new private owner chat.
+
+The existing automation and automation_run tables store schedules, grants
+(owner, role, auth version, random generation and search preference) and
+pending run state. No human token or cookie survives in them. Ordinary logout
+does not stop an enabled schedule. The local one-use tickets bind a stage to
+its live run, revision, route and request body. Every model call, search and
+Skill read requires a fresh Account admission. The model bridge applies the
+shared instructions, actor and normal monthly ledger. A revoked grant pauses
+the schedule. A temporary failure records a generic error and advances to the
+next occurrence. The single worker has a 140 second execution timeout and a
+180 second lease. An abandoned lease pauses the schedule without replay.
+Pausing or editing blocks future stages and result commits but cannot undo a
+provider request already in flight.
+
+To roll back, stop scheduling and disable new grants first. Verify no active
+or pending rows remain before reverting to an unrestricted upstream scheduler.
+Never run the stock scheduler against enabled HHC grants.

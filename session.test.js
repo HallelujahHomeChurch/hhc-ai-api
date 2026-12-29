@@ -44,3 +44,38 @@ test("bind Engine.IO handshakes on both browser transports", () => {
   assert.equal(xhr.headers.has("X-Document-Session"), false);
   assert.equal(window.fetch(path).init.headers.get("X-Document-Session"), session);
 });
+
+test("schedule toggle requires explicit owner consent, optional web, and the current revision", async () => {
+  const path = "/api/v1/automations/11111111-1111-4111-8111-111111111111/toggle";
+  for (const [active, choices, mode, web] of [
+    [false, [false], null, null], [false, [true, false], "enable", null],
+    [false, [true, true], "enable", "yes"], [true, [], "pause", null]
+  ]) {
+    const calls = [];
+    const browser = {
+      confirm() { assert.ok(choices.length); return choices.shift(); },
+      async fetch(url, options) {
+        calls.push({url, headers:options.headers});
+        return Response.json({name:"Test", is_active:active, revision:"rev", data:{
+          action:{model_id:"hhc-chat",prompt:"test"}, triggers:[{rrule:"FREQ=DAILY"}]
+        }});
+      }
+    };
+    vm.runInNewContext(fs.readFileSync("session.js", "utf8"), {
+      window:browser, XMLHttpRequest:class extends XMLHttpRequest {}, location:{origin},
+      document, URL, Request, Headers, Response
+    });
+    const res = await browser.fetch(path, {method:"POST"});
+    assert.equal(calls[0].url, origin+path.slice(0,-7));
+    assert.equal(choices.length, 0);
+    assert.equal(res.status, mode ? 200 : 409);
+    assert.equal(calls.length, mode ? 2 : 1);
+    if (mode) {
+      const {headers} = calls[1];
+      assert.equal(headers.get("X-Document-Session"),session);
+      assert.equal(headers.get("X-HHC-Automation-Mode"),mode);
+      assert.equal(headers.get("X-HHC-Automation-Web"),web);
+      assert.equal(headers.get("X-HHC-Automation-Version"),"rev");
+    }
+  }
+});

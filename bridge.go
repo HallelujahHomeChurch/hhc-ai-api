@@ -20,12 +20,20 @@ func (g *accessGate) chatBridge(origin, token string, transport http.RoundTrippe
 			g.nativeMCP(w, r)
 			return
 		}
-		if r.Host != "127.0.0.1:8082" || r.URL.IsAbs() || r.URL.RawQuery != "" || r.URL.ForceQuery || !(r.Method == "GET" && path == "/models" || r.Method == "POST" && (path == "/chat/completions" || path == "/embeddings")) {
+		if r.Host != "127.0.0.1:8082" || r.URL.IsAbs() || r.URL.RawQuery != "" || r.URL.ForceQuery || !(r.Method == "GET" && path == "/models" || r.Method == "POST" && (path == "/chat/completions" || path == "/embeddings" || path == "/automation/check" || path == "/automation/model")) {
 			denyUI(w)
 			return
 		}
 		var actor string
-		if nativeChildHeaders(r) {
+		var scheduled []byte
+		if path == "/automation/check" || path == "/automation/model" {
+			var ok bool
+			actor, scheduled, ok = g.automationBridge(w, r)
+			if !ok {
+				return
+			}
+			path = "/chat/completions"
+		} else if nativeChildHeaders(r) {
 			p, ok := g.nativeChildPrincipal(r)
 			if !ok {
 				denyUI(w)
@@ -40,7 +48,9 @@ func (g *accessGate) chatBridge(origin, token string, transport http.RoundTrippe
 			actor = users[0]
 		}
 		var body io.Reader
-		if r.Method == "POST" {
+		if scheduled != nil {
+			body = bytes.NewReader(scheduled)
+		} else if r.Method == "POST" {
 			var raw []byte
 			if path == "/chat/completions" {
 				var ok bool
