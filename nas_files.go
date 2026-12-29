@@ -364,6 +364,11 @@ func (s *nasSession) read(ctx context.Context, owner, handle string) (job, error
 		return job{}, ErrUnavailable
 	}
 	delete(s.files, handle)
+	return s.download(ctx, f)
+}
+
+// Caller holds the session lock returned by begin.
+func (s *nasSession) download(ctx context.Context, f nasFile) (job, error) {
 	if !s.unchanged(ctx, f) || !s.allowed(ctx) {
 		return job{}, ErrUnavailable
 	}

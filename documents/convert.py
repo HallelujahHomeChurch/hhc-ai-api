@@ -87,7 +87,55 @@ def table(rows):
         for col, (n, total) in sums.items())
 
 
+def print_pdf(raw, plain):
+    """Preflight a four-face proof or impose eight A4 pages. No driver or spooler."""
+    from pypdf import PdfReader, PdfWriter
+    check(raw.startswith(b"%PDF-"))
+    doc = PdfReader(io.BytesIO(raw), strict=True)
+    check(not doc.is_encrypted)
+    check(1 <= len(doc.pages) <= 80 if plain else len(doc.pages) in (4, 8))
+    check(not {"/OpenAction", "/AA", "/Names", "/AcroForm"} & doc.root_object.keys())
+    imposed = not plain and len(doc.pages) == 4
+    width, height = (420 if imposed else 210) * 72 / 25.4, 297 * 72 / 25.4
+
+    def embedded(resources, depth=0):
+        check(depth < 12)
+        for font in resources.get("/Font", {}).values():
+            font = font.get_object()
+            for face in font.get("/DescendantFonts", [font]):
+                descriptor = face.get_object()["/FontDescriptor"]
+                check(any(k in descriptor and descriptor[k].get_data() for k in ("/FontFile", "/FontFile2", "/FontFile3")))
+        for ref in resources.get("/XObject", {}).values():
+            obj = ref.get_object()
+            if obj["/Subtype"] == "/Form":
+                embedded(obj.get("/Resources", {}), depth + 1)
+
+    for page in doc.pages:
+        check(not page.rotation and page.user_unit == 1 and not page.get("/Annots") and "/AA" not in page)
+        box = page.mediabox
+        check(page.cropbox == box == page.trimbox and box.left == box.bottom == 0)
+        check(abs(box.width - width) < 1 and abs(box.height - height) < 1)
+        embedded(page["/Resources"])
+        text = page.extract_text()
+        check(text.strip() and not any(c in text for c in ("\ufffd", "\x00")))
+    if plain:
+        return {"kind": "a4", "text": str(len(doc.pages)), "data": base64.b64encode(raw).decode()}
+    if not imposed:
+        writer = PdfWriter()
+        for left, right in ((8, 1), (2, 7), (6, 3), (4, 5)):
+            face = writer.add_blank_page(width * 2, height)
+            for number, offset in ((left, 0), (right, width)):
+                face.merge_translated_page(doc.pages[number - 1], offset, 0)
+        output = io.BytesIO()
+        writer.write(output)
+        raw = output.getvalue()
+    check(len(raw) <= 8 << 20)
+    return {"kind": "preimposed" if imposed else "booklet", "data": base64.b64encode(raw).decode()}
+
+
 def extract(raw, kind):
+    if kind in ("print-pdf", "print-a4"):
+        return print_pdf(raw, kind == "print-a4")
     src = io.BytesIO(raw)
     if kind in ("docx", "xlsx", "pptx"):
         office(raw, kind)
@@ -210,6 +258,7 @@ def preload():
     import encodings.utf_16_le
     import encodings.latin_1
     import encodings.cp1252
+    import encodings.charmap
     import xlsxwriter
     import openpyxl
     import pypdf.filters

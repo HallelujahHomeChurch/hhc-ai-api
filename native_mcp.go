@@ -458,46 +458,17 @@ func (g *accessGate) nativeNASTools(ctx context.Context, server *mcp.Server, p n
 		if !ok || !nasTab.MatchString(args["search_id"]) || !nasToken.MatchString(args["handle"]) || !p.active(ctx) {
 			return nativeMCPUnavailable()
 		}
-		select {
-		case n.slots <- struct{}{}:
-			defer func() { <-n.slots }()
-		default:
-			return nativeMCPUnavailable()
-		}
-		release, ok := g.nativeMCPSlot()
-		if !ok {
-			return nativeMCPUnavailable()
-		}
-		defer release()
-		k := nativeNASKey(p.cookie, args["search_id"])
-		n.mu.Lock()
-		entry := n.entries[k]
-		if entry == nil || entry.user != p.session.user || entry.session == nil || !entry.session.service || !slices.Contains(n.ro.roots, entry.session.root) ||
-			entry.busy || entry.life.Err() != nil || entry.session.life.Err() != nil {
-			n.mu.Unlock()
-			return nativeMCPUnavailable()
-		}
-		entry.busy = true
-		session := entry.session
-		n.mu.Unlock()
-		defer func() {
-			n.mu.Lock()
-			defer n.mu.Unlock()
-			entry.busy = false
-			if entry.life.Err() != nil || session.life.Err() != nil {
-				n.remove(k, entry)
+		return g.withNativeNAS(ctx, p, args["search_id"], func(ctx context.Context, session *nasSession, owner string) (*mcp.CallToolResult, error) {
+			text, err := session.readText(ctx, g.desk, owner, args["handle"])
+			if err != nil || !session.allowed(ctx) || ctx.Err() != nil {
+				return nativeMCPUnavailable()
 			}
-		}()
-		ctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		stop := context.AfterFunc(entry.life, cancel)
-		defer stop()
-		text, err := session.readText(ctx, g.desk, p.session.user+"|native-mcp|"+args["search_id"], args["handle"])
-		if err != nil || !session.allowed(ctx) || entry.life.Err() != nil {
-			return nativeMCPUnavailable()
-		}
-		return nativeMCPText(text), nil
+			return nativeMCPText(text), nil
+		})
 	})
+	if p.direct != nil && g.nativeOIDC.printPreview && !p.childReadOnly() {
+		g.nativePrintTool(server, p)
+	}
 	server.AddTool(&mcp.Tool{Name: "nas_close_search", Title: "結束 NAS 搜尋", Description: "閱讀完成後釋放搜尋工作階段，避免占用 NAS 連線。",
 		InputSchema: nativeMCPStringSchema(map[string]string{"search_id": "nas_search 的搜尋識別碼"}), Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -518,6 +489,45 @@ func (g *accessGate) nativeNASTools(ctx context.Context, server *mcp.Server, p n
 		n.remove(k, entry)
 		return nativeMCPText("已結束此搜尋。"), nil
 	})
+}
+
+func (g *accessGate) withNativeNAS(ctx context.Context, p nativeMCPPrincipal, search string, use func(context.Context, *nasSession, string) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
+	n := g.nas
+	select {
+	case n.slots <- struct{}{}:
+		defer func() { <-n.slots }()
+	default:
+		return nativeMCPUnavailable()
+	}
+	release, ok := g.nativeMCPSlot()
+	if !ok {
+		return nativeMCPUnavailable()
+	}
+	defer release()
+	k := nativeNASKey(p.cookie, search)
+	n.mu.Lock()
+	entry := n.entries[k]
+	if entry == nil || entry.user != p.session.user || entry.session == nil || !entry.session.service || !slices.Contains(n.ro.roots, entry.session.root) ||
+		entry.busy || entry.life.Err() != nil || entry.session.life.Err() != nil {
+		n.mu.Unlock()
+		return nativeMCPUnavailable()
+	}
+	entry.busy = true
+	session := entry.session
+	n.mu.Unlock()
+	defer func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		entry.busy = false
+		if entry.life.Err() != nil || session.life.Err() != nil {
+			n.remove(k, entry)
+		}
+	}()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(entry.life, cancel)
+	defer stop()
+	return use(ctx, session, p.session.user+"|native-mcp|"+search)
 }
 
 // Backend tools preserve the existing fixed operation, validation and

@@ -330,3 +330,20 @@ Skill 分享階段使用同一份目前 main 發布收據及 `AI_NATIVE_OFFICIAL
 MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 Canva](#共用-mcp-設定更新及-canva) 的固定版本和更新順序。新的設定可重用同一份成功的目前 main 發布收據，無須再次發布程式映像。各階段先唯讀預覽，核准精確 SHA-256 後由受保護的發布流程執行，核對兩個 App、有效修訂版、所有未變更的設定及預期變更。
 
 純映像發布先預覽並驗收 `native-official-inference-refresh`，更新 `AI_NATIVE_OFFICIAL_BASE.inference` 至已核對的新摘要，再預覽與驗收 `native-official-account`。不切換功能開關。Account 新版本驗收後更新 `AI_NATIVE_OFFICIAL_BASE.account`；回復時先恢復更新前的基準值。MCP 設定驗收及清理完成後更新 `AI_MCP_VERSION_PINS`；回復時沿用原始和欲切換兩份版本清單。Canva 需先收到本人完成 MFA 後產生的應用程式憑證，確認獨立 Key Vault 版本及既有 MCP 身分的單項讀權。未完成此步維持 Google Drive、OneDrive 的 catalog 和現行授權。新原生目錄項可省略 Skill；如需退回初次 OIDC 切換前的舊模式，先回復相容的舊 catalog 和程式版本。
+
+### 原生列印校樣
+
+使用 native-official-print-preview 審核同次發布的 account、document-worker 及 WEBUI_MCP_PRINT_PREVIEW=true。預覽與核准時保持相同 AI_NATIVE_OFFICIAL_BASE，inference、account、chat 為必填，已換過文件映像時另填 documents。此摘要與列印開關彼此獨立。此階段拒絕送印中繼設定。套用後若需其他獨立更新，保留已核對的 account、inference、chat 並以 documents 指定已啟用的文件映像摘要。回復用原始基準及同一份發布收據執行 native-official-print-preview-rollback，先預覽。無資料庫、網路、Windows 派工或正式 Skill 變更。
+
+### 正式送印的獨立審核
+
+預設停用。實物、紙盤、四面頁序與對折、專用通道、原生 Linux 驗收都完成後，才可另案審查 render_c.py 的 ACCEPTED。未核准時中繼拒絕啟動，受保護流程也拒絕套用送印啟用。禁止拿既有實測收據補送。
+
+1. 提供獨立 UAMI `hhc-ai-api-webui-print`，資源群組 hhc-ai-api。僅對 hhc-ai-nas-kv 內 hhc-print-relay-server-ca、hhc-print-relay-client-cert 與 hhc-print-relay-client-key 各授 Key Vault Secrets User。部署身分僅需核准的身分指派權。私鑰不經 Git、工作流程或日誌。
+2. 受保護的 AI_PRINT_RELAY_BINDING 只含 clientId、principalId、versions、relay、profile。versions 限 server-ca、client-cert、client-key 各自固定的 32 位小寫十六進位版本。relay 是審核過的 Bastion 私網 IPv4。profile 為 64 位小寫十六進位的轉換器與固定設備摘要。此值、位址與金鑰不寫入版本庫。
+3. 以目前四鍵 AI_NATIVE_OFFICIAL_BASE、已啟用校樣與上述綁定預覽 native-official-print-delivery。只在既有 WebUI 增加專用 identity（lifecycle None）及三個版本參照。只有 account 掛載 /run/secrets/print-relay，增加 PRINT_RELAY_IP 和 PRINT_C_PROFILE。既有映像、NAS、worker 和其他設定不變。檢視摘要後才准個別套用。其他更新保留有效綁定。
+4. 回復先預覽 native-official-print-delivery-rollback，移除列印環境與掛載，保留校樣。確認舊版已退場後，以 native-official-print-delivery-cleanup 另行預覽並清理專用參照和身分指派。兩步都要審核，保留收據資料庫。校樣回復排在清理之後。
+
+[四層轉送範本](../printing/stream.conf.in) 限私有來源，禁止重試和 TLS 終止。Bastion 經 Tailscale 只到指定 HHC-Drive 15446。伺服器 SAN print-relay.internal，account 專用 client CN hhc-print，掛載 server-ca.pem、client.pem、client.key。中繼另驗 client DER SHA-256 與 Bastion 來源。僅允許固定印表機 TCP 80 的匿名狀態 GET 及 TCP 9100 的一次性傳送。15445 與既有 NAS 路徑不變。
+
+[原生服務範本](../printing/hhc-print.service) 不會由上述流程安裝。先核實主機支援 systemd、Tailscale 本機介面、Python 3.11+、libseccomp 與 x86_64 Ghostscript 10.02.1，缺一即停。以不可由服務寫入的 /usr/local/libexec/hhc-print 放置 relay.py 和 render_c.py。/etc/hhc-print 只供服務讀取 client-ca.pem、server.pem、server.key 及受保護 relay.env。PRINT_BIND 與 PRINT_BASTION 分別是兩端 Tailscale IPv4，PRINT_DEVICE 固定單機區網 IPv4，PRINT_CLIENT_SHA256 與 PRINT_C_PROFILE 必須符合核准摘要。收據只留在 /var/lib/hhc-print。不得掛載 NAS 資料夾或共用其他服務的身分。預覽及合成測試一律不用真實設備。
