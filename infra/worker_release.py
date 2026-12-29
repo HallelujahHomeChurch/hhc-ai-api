@@ -28,8 +28,8 @@ FULL_ACCOUNT_BASE = "45e3cceb11a2f15a75dbd88d19e5ff478e3391a7e3504847064b53c771f
 # Replace only with the verified #48 account image from its production receipt.
 FILES_ACCOUNT_BASE = "2dae1540af15643c69c84d5cc94c42f3acfb742b9bb9f4066a57bc62b926b1b3"
 # P2B uses one immutable api artifact for both account and inference.
-VISION_IMAGE = "pending-verified-vision-account-and-inference"
-PYTHON_RUNTIME = "pending-verified-full-chat"
+VISION_IMAGE = "356cc8cadd7f0857f8813fddf000127021c76fc647ba2db1f04d4e53bf71654e"
+PYTHON_RUNTIME = "1458e5ca5e2ee8410e0e9e26b5cdb77017239b233a5510254f60f75a4c8fd325"
 MODE = "DEFAULT_MODEL_PARAMS"
 INTERFACE = "DEFAULT_INTERFACE_SETTINGS"
 MEMORY_OFF, MEMORY_ON = '{"memory":false}', '{"memory":true}'
