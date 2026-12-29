@@ -30,6 +30,9 @@ FILES_ACCOUNT_BASE = "2dae1540af15643c69c84d5cc94c42f3acfb742b9bb9f4066a57bc62b9
 # P2B uses one immutable api artifact for both account and inference.
 VISION_IMAGE = "356cc8cadd7f0857f8813fddf000127021c76fc647ba2db1f04d4e53bf71654e"
 PYTHON_RUNTIME = "1458e5ca5e2ee8410e0e9e26b5cdb77017239b233a5510254f60f75a4c8fd325"
+# P4A changes account + chat together after P3A has been verified.
+PYTHON_ACCOUNT_BASE = "d85eb57de39a0647d3fc6744b57274c256adc3f10466878bafe37805d874e981"
+PYTHON_CHAT_BASE = "a80eea6f64281b8ab79a1228d4e1e1a45620a847a984b9196b546d5fa03ada78"
 MODE = "DEFAULT_MODEL_PARAMS"
 INTERFACE = "DEFAULT_INTERFACE_SETTINGS"
 MEMORY_OFF, MEMORY_ON = '{"memory":false}', '{"memory":true}'
@@ -197,8 +200,8 @@ def vision_env(chat, enabled, destination):
     reviewed_env(chat, vision if enabled else base, vision if destination else base, base)
 
 
-def browser_python_env(chat, enabled, destination):
-    """Overlay on the exact P2B profile. Preserve the default feature list."""
+def browser_python_settings():
+    """The P3A overlay on the exact P2B profile."""
     base = {**attachment_settings(True), "ENABLE_CODE_EXECUTION": "false",
             "ENABLE_CODE_INTERPRETER": "false", "USER_PERMISSIONS_FEATURES_CODE_INTERPRETER": "false"}
     meta = json.loads(base["DEFAULT_MODEL_METADATA"])
@@ -206,16 +209,49 @@ def browser_python_env(chat, enabled, destination):
     meta["builtinTools"]["code_interpreter"] = True
     profile = {**base, "DEFAULT_MODEL_METADATA": compact(meta), "ENABLE_CODE_INTERPRETER": "true",
                "USER_PERMISSIONS_FEATURES_CODE_INTERPRETER": "true", "CODE_INTERPRETER_ENGINE": "pyodide"}
+    return base, profile
+
+
+def browser_python_env(chat, enabled, destination):
+    base, profile = browser_python_settings()
     for key in files.index(chat["env"]):
         if key.upper().startswith(("CODE_INTERPRETER_", "CODE_EXECUTION_", "JUPYTER_", "PYODIDE_")):
             require(key in profile)
     reviewed_env(chat, profile if enabled else base, profile if destination else base, profile)
 
 
+def subagent_env(app, enabled, destination):
+    """Overlay only foreground Subagent on the exact P3A profile."""
+    containers = files.index(app["properties"]["template"]["containers"])
+    account, chat = containers["account"], containers["chat"]
+    _, python = browser_python_settings()
+    base = {"DEFAULT_MODEL_METADATA": python["DEFAULT_MODEL_METADATA"]}
+    meta = json.loads(base["DEFAULT_MODEL_METADATA"])
+    meta["builtinTools"]["subagents"] = True
+    profile = {
+        "DEFAULT_MODEL_METADATA": compact(meta),
+        "ENABLE_SUBAGENTS": "true", "USER_PERMISSIONS_FEATURES_SUBAGENTS": "true",
+        "SUBAGENTS_MAX_CONCURRENT": "2", "SUBAGENTS_MAX_ITERATIONS": "6",
+        "SUBAGENTS_MAX_OUTPUT": "6000",
+        "SUBAGENTS_MODEL_IDS": "hhc-chat,gpt-6.1-terra,gpt-6.2-sol,gpt-6.3-astra",
+    }
+    require(files.index(chat["env"]).get("ENABLE_AUTOMATIONS") == dict(name="ENABLE_AUTOMATIONS", value="false"))
+    flag = "WEBUI_NATIVE_SUBAGENTS"
+    for name, container in containers.items():
+        for key in files.index(container.get("env") or []):
+            if key == flag:
+                require(name == "account")
+            elif key.upper().startswith("SUBAGENTS_") or key in ("ENABLE_SUBAGENTS", "USER_PERMISSIONS_FEATURES_SUBAGENTS"):
+                require(name == "chat" and key in profile)
+    account_on = {flag: "true"}
+    reviewed_env(account, account_on if enabled else {}, account_on if destination else {}, account_on)
+    reviewed_env(chat, profile if enabled else base, profile if destination else base, profile)
+
+
 def python_profile(stage, target, runtime_base):
-    # P3 config-only changes must match the same receipt for both containers.
+    # P3 and P4 config-only changes must match the same receipt for both containers.
     # P2A and P2B kept the earlier full WebUI image.
-    return stage in mcp.PYTHON_UI or (
+    return stage in (*mcp.PYTHON_UI, *mcp.SUBAGENT_UI) or (
         stage in mcp.CONFIG_STAGES and bool(runtime_base) and bool(re.fullmatch("[0-9a-f]{64}", VISION_IMAGE))
         and target not in (FULL_ACCOUNT_BASE, FILES_ACCOUNT_BASE, VISION_IMAGE))
 
@@ -236,11 +272,13 @@ class Transition:
         require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
         self.python_profile = python_profile(stage, target, runtime_base)
         require(bool(runtime_target) == (stage in mcp.FULL_WEB_SEARCH or self.python_profile))
-        require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI))
-        require(stage not in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI) or runtime_base)
-        self.file_profile = stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI) or (
+        require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI))
+        require(stage not in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI) or runtime_base)
+        self.file_profile = stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI) or (
             stage in mcp.CONFIG_STAGES and bool(runtime_base) and target != FULL_ACCOUNT_BASE)
         self.vision_config = stage in mcp.CONFIG_STAGES and self.file_profile and target != FILES_ACCOUNT_BASE
+        self.subagent_profile = stage in mcp.SUBAGENT_UI or (
+            stage in mcp.CONFIG_STAGES and self.python_profile and target != PYTHON_ACCOUNT_BASE)
         self.caller = files.identity(sub, "caller-webui").lower()
         for pin in (runtime_target, runtime_base):
             if pin:
@@ -322,20 +360,31 @@ class Transition:
                     require(re.fullmatch("[0-9a-f]{64}", PYTHON_RUNTIME) and PYTHON_RUNTIME != ui.BASELINE["chat"])
                     images = {FILES_ACCOUNT_BASE, native_base, PYTHON_RUNTIME, VISION_IMAGE, target, runtime_target}
                     require(len(images) == 6 and prior.isdisjoint(images))
+                    self.api = VISION_IMAGE
+                    self.account_base, chat_base = VISION_IMAGE, PYTHON_RUNTIME
+                    if self.subagent_profile:
+                        # #51 deployed both account and patched full chat. P4
+                        # must never restore the historical #47 runtime.
+                        require(re.fullmatch("[0-9a-f]{64}", PYTHON_ACCOUNT_BASE))
+                        require(re.fullmatch("[0-9a-f]{64}", PYTHON_CHAT_BASE) and PYTHON_CHAT_BASE != ui.BASELINE["chat"])
+                        sources = {PYTHON_ACCOUNT_BASE, PYTHON_CHAT_BASE}
+                        require(len(sources) == 2 and sources.isdisjoint(images | prior))
+                        self.account_base, chat_base = PYTHON_ACCOUNT_BASE, PYTHON_CHAT_BASE
                     if stage in mcp.CONFIG_STAGES:
                         require(runtime_base == runtime_target)
+                        if not self.subagent_profile:
+                            require((target, runtime_target) == (PYTHON_ACCOUNT_BASE, PYTHON_CHAT_BASE))
                         self.chat_before = self.chat_after = runtime_target
                     elif stage.endswith("-rollback"):
-                        # Also allow recovery before the protected variable has
-                        # been advanced. The live source must match the receipt.
-                        require(runtime_base in (PYTHON_RUNTIME, runtime_target))
-                        self.chat_before, self.chat_after = runtime_target, PYTHON_RUNTIME
+                        # Permit recovery before the protected pin is advanced.
+                        # The live source must still match the full receipt.
+                        require(runtime_base in (chat_base, runtime_target))
+                        self.chat_before, self.chat_after = runtime_target, chat_base
                     else:
-                        require(runtime_base == PYTHON_RUNTIME)
-                        self.chat_before, self.chat_after = PYTHON_RUNTIME, runtime_target
-                    self.account_base = self.api = VISION_IMAGE
-                    self.before, self.after = ((target, VISION_IMAGE) if stage.endswith("-rollback")
-                                               else (VISION_IMAGE, target))
+                        require(runtime_base == chat_base)
+                        self.chat_before, self.chat_after = chat_base, runtime_target
+                    self.before, self.after = ((target, self.account_base) if stage.endswith("-rollback")
+                                               else (self.account_base, target))
                 if stage in mcp.CONFIG_STAGES:
                     self.before = self.after = target
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
@@ -378,17 +427,23 @@ class Transition:
             if self.stage in mcp.FULL_WEB_SEARCH:
                 full_search_env(chat, after != self.stage.endswith("-rollback"), False)
                 native_env(chat, True, False, memory_default=True)
-            if self.stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI):
+            if self.stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI):
                 forward = after != self.stage.endswith("-rollback")
+                if self.stage in mcp.SUBAGENT_UI:
+                    subagent_env(projected, forward, False)
+                    browser_python_env(chat, True, False)
+                    vision_env(chat, True, False)
                 if self.stage in mcp.PYTHON_UI:
                     browser_python_env(chat, forward, False)
                     vision_env(chat, True, False)
                 if self.stage in mcp.VISION:
                     vision_env(chat, self.stage in mcp.VISION_UI and forward, False)
-                personal_files_env(projected, self.caller, self.stage in (*mcp.VISION, *mcp.PYTHON_UI) or forward, False)
+                personal_files_env(projected, self.caller, self.stage in (*mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI) or forward, False)
                 full_search_env(chat, True, False)
                 native_env(chat, True, False, memory_default=True)
             if self.stage in mcp.CONFIG_STAGES:
+                if self.subagent_profile:
+                    subagent_env(projected, True, False)
                 if self.python_profile:
                     browser_python_env(chat, True, False)
                 if self.vision_config:
@@ -453,11 +508,14 @@ class Transition:
             if self.stage in mcp.PERSONAL_FILES:
                 rollback = self.stage.endswith("-rollback")
                 personal_files_env(app, self.caller, rollback, not rollback)
-            if self.stage in mcp.PYTHON_UI:
+            if self.stage in (*mcp.PYTHON_UI, *mcp.SUBAGENT_UI):
                 rollback = self.stage.endswith("-rollback")
                 chat = files.index(template["containers"])["chat"]
                 chat["image"] = ui.image("chat", self.chat_after)
-                browser_python_env(chat, rollback, not rollback)
+                if self.stage in mcp.SUBAGENT_UI:
+                    subagent_env(app, rollback, not rollback)
+                else:
+                    browser_python_env(chat, rollback, not rollback)
             if self.stage in mcp.VISION_UI:
                 rollback = self.stage.endswith("-rollback")
                 vision_env(files.index(template["containers"])["chat"], rollback, not rollback)

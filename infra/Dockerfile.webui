@@ -13,5 +13,7 @@ RUN python -m pip install --disable-pip-version-check --no-cache-dir --only-bina
     && python -m pip check \
     && python -c 'import torch, torchvision, torchaudio, pyarrow, datasets; from sentence_transformers import SentenceTransformer, CrossEncoder; from transformers import AutoModel, AutoTokenizer, PreTrainedModel; from pypdf import PdfReader; assert torch.version.cuda is None and datasets.Dataset.from_dict({"value":[1]})[0]["value"] == 1; assert torchvision.ops.nms(torch.zeros((1,4)), torch.ones(1), 0.5).numel() == 1' \
     && rm /tmp/webui-full-patches.txt
+COPY patch_native_subagents.py /tmp/patch_native_subagents.py
+RUN python /tmp/patch_native_subagents.py /app/backend/open_webui && rm /tmp/patch_native_subagents.py
 ENV HOME=/app/backend/data PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001

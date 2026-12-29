@@ -62,6 +62,7 @@ const nativeToolID = "server:mcp:hhc"
 
 type nativeFeatures struct {
 	files         *nativeFiles
+	subagentGrant func(parent, turn string)
 	tools         bool
 	memory        bool
 	webSearch     bool
@@ -215,6 +216,10 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 	b, err := json.Marshal(out)
 	if err != nil {
 		return false
+	}
+	if saved && enabled.subagentGrant != nil {
+		response, _ := out["id"].(string)
+		enabled.subagentGrant(chat, response)
 	}
 	r.Body = io.NopCloser(bytes.NewReader(b))
 	r.ContentLength = int64(len(b))

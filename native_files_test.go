@@ -80,10 +80,16 @@ func TestNativePersonalUpload(t *testing.T) {
 }
 
 func TestNativePersonalFiles(t *testing.T) {
-	for _, role := range []string{"admin", "user"} {
-		t.Run(role, func(t *testing.T) {
+	for _, mode := range []struct {
+		role      string
+		subagents bool
+	}{
+		{"admin", false}, {"user", false}, {"admin", true}, {"user", true},
+	} {
+		role := mode.role
+		t.Run(fmt.Sprintf("%s/subagents-%t", role, mode.subagents), func(t *testing.T) {
 			v := accessSession{access: "account", user: savedID + "@staff.invalid", role: role, localToken: "local-token", expiry: time.Now().Add(time.Minute)}
-			g := &accessGate{origin: uiOrigin, sessions: map[string]accessSession{"a": v}}
+			g := &accessGate{origin: uiOrigin, subagents: mode.subagents, sessions: map[string]accessSession{"a": v}}
 			active, upload, revoked := true, true, false
 			row, stored := personalRow, "test"
 			writes, deletes := 0, 0
@@ -140,8 +146,12 @@ func TestNativePersonalFiles(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
-			var output string
+			var output, runKey string
 			g.backend = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				runKey = r.Header.Get(nativeRunHeader)
+				if r.Header.Get(nativeChildHeader) != "" {
+					t.Fatal("client-provided child token forwarded")
+				}
 				data, _ := io.ReadAll(r.Body)
 				output = string(data)
 				if r.Header.Get("Authorization") != "Bearer local-token" || r.Header.Get(trustedRole) != "user" || strings.Contains(output, "injected") {
@@ -212,7 +222,14 @@ func TestNativePersonalFiles(t *testing.T) {
 			if w := send(file("GET", personalID+"/content"), 200); w.Body.String() != "test" || w.Header().Get("Content-Type") != "application/octet-stream" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") {
 				t.Error("unsafe download")
 			}
-			send(post(chat, first), 204)
+			firstRequest := post(chat, first)
+			fakeRun := strings.Repeat("z", 43)
+			firstRequest.Header.Set(nativeRunHeader, fakeRun)
+			firstRequest.Header.Set(nativeChildHeader, "forged")
+			send(firstRequest, 204)
+			if runKey == fakeRun || (runKey != "") != mode.subagents {
+				t.Fatal("parent delegation grant lost or browser capability forwarded")
+			}
 			var result struct {
 				Files []map[string]any
 				User  struct{ Files []map[string]any } `json:"user_message"`

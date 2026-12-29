@@ -46,8 +46,10 @@ func (g *accessGate) historyAccess(r *http.Request, v accessSession, id string) 
 	}
 }
 
-func historyRequest(r *http.Request, owns historyAccess) bool { return historyWithFiles(r, owns, nil) }
-func historyWithFiles(r *http.Request, owns historyAccess, files *nativeFiles) bool {
+func historyRequest(r *http.Request, owns historyAccess, childAccess ...func(parent, child string) bool) bool {
+	return historyWithFiles(r, owns, nil, childAccess...)
+}
+func historyWithFiles(r *http.Request, owns historyAccess, files *nativeFiles, childAccess ...func(parent, child string) bool) bool {
 	if owns == nil || r.Header.Get("Content-Encoding") != "" {
 		return false
 	}
@@ -63,7 +65,7 @@ func historyWithFiles(r *http.Request, owns historyAccess, files *nativeFiles) b
 		return false
 	}
 	if r.Method == "GET" {
-		return (action == "" || action == "pinned" || action == "tags" || action == "search/snippet" || action == "view") && owns(id)
+		return (action == "" || action == "pinned" || action == "tags" || action == "search/snippet" || action == "view" || action == "children" && len(childAccess) == 1) && owns(id)
 	}
 	if r.URL.RawQuery != "" || r.URL.ForceQuery {
 		return false
@@ -76,7 +78,13 @@ func historyWithFiles(r *http.Request, owns historyAccess, files *nativeFiles) b
 	}
 	switch action {
 	case "view":
-		return privateChatView(r) && owns(id)
+		if !owns(id) {
+			return false
+		}
+		if len(childAccess) == 1 {
+			return privateChatView(r, func(child string) bool { return childAccess[0](id, child) })
+		}
+		return privateChatView(r)
 	case "pin", "archive", "runs/cancel", "runs/resume":
 		return r.ContentLength == 0 && owns(id)
 	case "":
@@ -131,7 +139,7 @@ func historyWithFiles(r *http.Request, owns historyAccess, files *nativeFiles) b
 // Open WebUI validates the split tree and tab references. Restrict the
 // capability to the main chat and the browser-only Python files panel, without
 // machine, remote path or other chat tabs.
-func privateChatView(r *http.Request) bool {
+func privateChatView(r *http.Request, ownsChild ...historyAccess) bool {
 	const limit = 1 << 20 // Open WebUI read_bounded_view
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 || r.Body == nil || r.ContentLength > limit {
@@ -147,7 +155,7 @@ func privateChatView(r *http.Request) bool {
 			SchemaVersion     int
 			SelectedMachineID *string
 			Panels            struct {
-				Tabs                    []struct{ ID, Kind, Label string }
+				Tabs                    []struct{ ID, Kind, Label, Href, ChatID, InitialDraft string }
 				ActiveID, ActiveGroupID string
 				History                 []string
 				Groups, Layout          json.RawMessage
@@ -160,13 +168,26 @@ func privateChatView(r *http.Request) bool {
 		return false
 	}
 	tabs := form.State.Panels.Tabs
-	if tabs == nil || len(tabs) > 2 {
+	limitTabs := 2
+	if len(ownsChild) == 1 {
+		limitTabs = 4
+	}
+	if tabs == nil || len(tabs) > limitTabs {
 		return false
 	}
 	seen := map[string]bool{}
+	children := map[string]bool{}
 	for _, tab := range tabs {
-		if seen[tab.Kind] || tab.Kind != "chat" && tab.Kind != "files" ||
-			tab.Kind == "chat" && tab.ID != "main-chat" ||
+		if tab.Kind == "chat" && tab.ID != "main-chat" {
+			if len(ownsChild) != 1 || !strings.HasPrefix(tab.ID, "chat:") || !chatKey.MatchString(strings.TrimPrefix(tab.ID, "chat:")) ||
+				!chatKey.MatchString(tab.ChatID) || tab.Href != "/c/"+tab.ChatID || tab.InitialDraft != "" ||
+				strings.TrimSpace(tab.Label) == "" || len(tab.Label) > 128 || seen[tab.ID] || children[tab.ChatID] || !ownsChild[0](tab.ChatID) {
+				return false
+			}
+			children[tab.ChatID], seen[tab.ID] = true, true
+			continue
+		}
+		if seen[tab.Kind] || tab.Kind != "chat" && tab.Kind != "files" || tab.Href != "" || tab.ChatID != "" || tab.InitialDraft != "" ||
 			tab.Kind == "files" && (!chatKey.MatchString(tab.ID) || strings.TrimSpace(tab.Label) == "" || len(tab.Label) > 128) {
 			return false
 		}

@@ -196,7 +196,7 @@ def main():
     require(bool(dispatch_pin) == (stage in mcp.DISPATCH and stage not in mcp.NATIVE_UI))
     require(bool(native_base) == (stage in mcp.NATIVE_UI))
     require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
-    require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI))
+    require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI, *mcp.SUBAGENT_UI))
     change = worker.Transition(stage, sub, target, raw, mcp_pins, dispatch_pin, native_base, mcp_desired,
                                runtime_target, runtime_base) if raw else None
     dispatch_pin = native_base or dispatch_pin
@@ -285,6 +285,10 @@ def main():
             elif stage in mcp.PYTHON_UI:
                 print("Browser Python opt-in, pyodide only, server execution disabled. Interpreter",
                       "disabled" if rollback else "enabled", "chat", change.chat_before, "->", change.chat_after,
+                      "inference pinned", change.api, flush=True)
+            elif stage in mcp.SUBAGENT_UI:
+                print("Foreground subagents", "disabled" if rollback else "enabled",
+                      "account + chat image, reviewed environment only; chat", change.chat_before, "->", change.chat_after,
                       "inference pinned", change.api, flush=True)
             elif stage in mcp.VISION_UI:
                 print("Vision account image, DEFAULT_MODEL_METADATA vision and ALLOWED_FILE_EXTENSIONS png,jpg,jpeg",
