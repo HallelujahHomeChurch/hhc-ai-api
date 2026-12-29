@@ -68,6 +68,16 @@ func TestNativeAutomation(t *testing.T) {
 			if !g.automationRoute(r, v) || r.Header.Get(grantHeader) != role+":3" {
 				t.Fatal("owner enable")
 			}
+			manual := httptest.NewRequest("POST", automationPrefix+parentChat+"/run", nil)
+			manual.Header.Set("X-HHC-Automation-Mode", "run")
+			manual.Header.Set("X-HHC-Automation-Version", strings.Repeat("c", 64))
+			if !g.automationRoute(manual, v) {
+				t.Fatal("native run not available")
+			}
+			manual.ContentLength = 1
+			if g.automationRoute(manual, v) {
+				t.Fatal("manual variables accepted")
+			}
 			for _, bad := range []string{"create", parentChat + "/run", parentChat + "/access/update", parentChat + "/token/regenerate", "hooks/123", "hhc-validate"} {
 				if g.automationRoute(httptest.NewRequest("POST", automationPrefix+bad, nil), v) {
 					t.Fatal(bad)

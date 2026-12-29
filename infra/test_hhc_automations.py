@@ -53,13 +53,21 @@ async def test():
             except ValueError:
                 continue
             await denied(a.create(None,bad,user,db))
-        async def enable(item):
+        app = NS(state=NS())
+        async def manual(item, owner=user, body=b''):
+            request = NS(app=app, body=AsyncMock(return_value=body), headers={
+                'X-HHC-Automation-Version':item['revision'], 'X-HHC-Automation-Mode':'run'})
+            return await a.run_now(id, request, owner, db)
+        await denied(manual(item))
+
+        async def enable(item, due=True):
             req=NS(headers={'X-HHC-Automation-Version':item['revision'],'X-HHC-Automation-Mode':'enable',
                            'X-HHC-Automation-Grant':'user:3','X-HHC-Automation-Web':'yes'})
             updated=await a.toggle(id,req,user,db)
             assert updated['is_active'] and 'authVersion' not in str(updated)
             await denied(a.toggle(id,req,user,db))
-            await db.execute(a.update(a.Automation).where(a.Automation.id==id).values(next_run_at=1))
+            if due:
+                await db.execute(a.update(a.Automation).where(a.Automation.id==id).values(next_run_at=1))
             await db.commit()
             return updated
         await enable(item)
@@ -86,7 +94,8 @@ async def test():
         assert not item['is_active']
         await enable(item)
         job=await a.claim()
-        await db.execute(a.update(a.Automation).where(a.Automation.id==id).values(next_run_at=1))
+        lease_row=await db.get(a.Automation,id,populate_existing=True)
+        lease_row.meta=lease_row.meta | {'lease':1}
         await db.commit()
         assert await a.claim() is None
         db.expire_all()
@@ -115,6 +124,30 @@ async def test():
         assert len(messages)==2 and all(m.user_id==user.id for m in messages)
         assert next(m.content for m in messages if m.role=='assistant')=='ok'
         assert (await a.get_item(id,user,db))['last_run'].status=='success'
+        current=await a.get_item(id,user,db)
+        due=current['next_run_at']
+        await denied(manual(current, foreign))
+        await denied(manual(current, body=b'{}'))
+        await denied(manual(current | {'revision':'stale'}))
+        async def blocked(app,job):
+            await release.wait()
+            return 'manual'
+        release=asyncio.Event()
+        with patch.object(a,'evaluate',blocked), patch.object(a.Chats,'require_chat_creation_permission',AsyncMock()):
+            assert (await manual(current))['next_run_at']==due
+            await denied(manual(current))
+            assert await a.claim() is None
+            await db.commit()
+            release.set()
+            await app.state.hhc_schedule_task
+        db.expire_all()
+        item=await a.get_item(id,user,db)
+        assert item['last_run'].status=='success' and item['next_run_at']==due
+        with patch.object(a,'evaluate',AsyncMock(side_effect=a.Revoked())):
+            await manual(item)
+            await app.state.hhc_schedule_task
+        db.expire_all()
+        assert not (await a.get_item(id,user,db))['is_active']
         await a.remove(id,user,db)
     print('Native scheduler PG: paused write, isolation, replay, concurrent claim, edit, revocation, crash, search and output OK')
 

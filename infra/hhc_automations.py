@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import delete, select, update
+from sqlalchemy import BigInteger, delete, func, select, update
 from open_webui.internal.db import get_async_db, get_async_session
 from open_webui.models.automations import Automation, AutomationForm, AutomationRun, AutomationRunModel
 from open_webui.models.chats import Chats, ChatForm
@@ -79,7 +79,6 @@ async def listing(query: str = '', status: str = '', page: int = 1, view: str = 
         q = q.where(Automation.name.icontains(query[:128], autoescape=True))
     if status in ('active', 'paused'):
         q = q.where(Automation.is_active == (status == 'active'))
-    from sqlalchemy import func
     total = await db.scalar(select(func.count()).select_from(q.subquery()))
     rows = await db.scalars(q.order_by(Automation.updated_at.desc()).limit(30).offset(max(page-1, 0)*30))
     return {'items': [await detail(db, user, r) for r in rows], 'total': total}
@@ -229,11 +228,45 @@ async def stage(job, prompt=None, search=False):
         TICKETS.pop(key, None)
 
 
+async def reserve(db, row, now, manual=False):
+    run = str(uuid4())
+    row.meta = row.meta | {'pending': run, 'lease': now + LEASE, 'manual': manual}
+    db.add(AutomationRun(id=run, automation_id=row.id, status='pending', created_at=now))
+    await db.commit()
+    return row.id, run, row.meta['generation']
+
+
+@router.post('/{id}/run')
+async def run_now(id: str, request: Request, user=Depends(owner), db=Depends(get_async_session)):
+    require(not await request.body() and request.headers.get('X-HHC-Automation-Mode') == 'run')
+    row = await owned(db, user, id, True)
+    now = time.time_ns()
+    require(row.is_active and row.meta.get('grant') and not row.meta.get('pending')
+            and row.meta.get('generation') == request.headers.get('X-HHC-Automation-Version')
+            and row.next_run_at and row.next_run_at > now and (not row.expires_at or row.expires_at > now), 409)
+    require(row.meta['grant']['userId']+'@staff.invalid' == user.email)
+    validate(row.data)
+    # Reserve this process before the commit yields. The row lock and durable
+    # pending marker serialize this with scheduled claims and cancellation.
+    state = request.app.state
+    last = getattr(state, 'hhc_schedule_task', None)
+    require(not last or last.done(), 409)
+    state.hhc_schedule_task = asyncio.current_task()
+    try:
+        job = await reserve(db, row, now, manual=True)
+    except BaseException:
+        state.hhc_schedule_task = None
+        raise
+    state.hhc_schedule_task = asyncio.create_task(run_tick(request.app, job))
+    return public(row)
+
+
 async def claim():
     now = time.time_ns()
     async with get_async_db() as db:
+        due = func.coalesce(Automation.meta['lease'].as_string().cast(BigInteger), Automation.next_run_at)
         row = await db.scalar(select(Automation).where(ours(), Automation.is_active.is_(True),
-                Automation.next_run_at <= now).order_by(Automation.next_run_at)
+                due <= now).order_by(due)
                 .limit(1).with_for_update(skip_locked=True))
         if row is None:
             return None
@@ -246,12 +279,7 @@ async def claim():
             await invalidate(db, row)
             await db.commit()
             return None
-        run = str(uuid4())
-        row.meta = row.meta | {'pending': run}
-        row.next_run_at = now + LEASE
-        db.add(AutomationRun(id=run, automation_id=row.id, status='pending', created_at=now))
-        await db.commit()
-        return row.id, run, row.meta['generation']
+        return await reserve(db, row, now)
 
 
 async def evaluate(app, job):
@@ -309,9 +337,10 @@ async def finish(job, output=None, revoked=False):
             await invalidate(db, row)
             await db.commit()
             return
-        row.next_run_at = await schedule_next_run(row.data, tz=user.timezone)
+        if not row.meta.get('manual'):
+            row.next_run_at = await schedule_next_run(row.data, tz=user.timezone)
         row.last_run_at = now
-        row.meta = {k:v for k,v in row.meta.items() if k != 'pending'}
+        row.meta = {k:v for k,v in row.meta.items() if k not in ('pending', 'lease', 'manual')}
         if not row.next_run_at or row.expires_at and row.next_run_at >= row.expires_at:
             row.next_run_at, row.is_active = None, False
             row.meta = {'kind': MARKER, 'generation':secrets.token_hex(32)}
@@ -334,10 +363,10 @@ async def finish(job, output=None, revoked=False):
             db=db, internal_meta={'automation_id':row.id})
 
 
-async def tick(app):
+async def tick(app, job=None):
     if not enabled():
         return
-    job = await claim()
+    job = job or await claim()
     if not job:
         return
     try:
@@ -357,9 +386,9 @@ def poll(app):
         app.state.hhc_schedule_task = asyncio.create_task(run_tick(app))
 
 
-async def run_tick(app):
+async def run_tick(app, job=None):
     try:
-        await tick(app)
+        await tick(app, job)
     except Exception:
         # Never log prompts, SQL bindings or completions. A pending lease
         # left by a failed commit is paused on the next claim.

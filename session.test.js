@@ -79,3 +79,26 @@ test("schedule toggle requires explicit owner consent, optional web, and the cur
     }
   }
 });
+
+test("manual schedule trigger sends only a revision-bound active run", async () => {
+  const path = "/api/v1/automations/11111111-1111-4111-8111-111111111111/run";
+  for (const [active, body, allowed] of [[false, undefined, false], [true, "{}", false], [true, undefined, true]]) {
+    const calls = [];
+    const browser = { async fetch(url, options) {
+      calls.push({url, headers: options.headers});
+      return Response.json({is_active:active, revision:"rev"});
+    }};
+    vm.runInNewContext(fs.readFileSync("session.js", "utf8"), {
+      window:browser, XMLHttpRequest:class extends XMLHttpRequest {}, location:{origin},
+      document, URL, Request, Headers, Response
+    });
+    const res = await browser.fetch(path, {method:"POST",body});
+    assert.equal(calls[0].url,origin+path.slice(0,-4));
+    assert.equal(calls.length,allowed ? 2 : 1);
+    assert.equal(res.status,allowed ? 200 : 409);
+    if (allowed) {
+      assert.equal(calls[1].headers.get("X-HHC-Automation-Mode"),"run");
+      assert.equal(calls[1].headers.get("X-HHC-Automation-Version"),"rev");
+    }
+  }
+});

@@ -24,7 +24,7 @@ const stageHeader = "X-HHC-Automation-Stage"
 
 var automationToken = regexp.MustCompile("^[a-f0-9]{64}$")
 var automationRead = regexp.MustCompile("^(" + chatUUID + ")(/runs(/" + chatUUID + ")?)?$")
-var automationWrite = regexp.MustCompile("^" + chatUUID + "/(update|toggle)$")
+var automationWrite = regexp.MustCompile("^" + chatUUID + "/(update|toggle|run)$")
 var automationDelete = regexp.MustCompile("^" + chatUUID + "/delete$")
 
 type automationGrant struct {
@@ -85,12 +85,15 @@ func (g *accessGate) automationRoute(r *http.Request, v accessSession) bool {
 		if p == "create" || strings.HasSuffix(p, "/update") && automationWrite.MatchString(p) {
 			return r.ContentLength > 0
 		}
-		if !automationWrite.MatchString(p) || !strings.HasSuffix(p, "/toggle") || r.ContentLength != 0 {
+		if !automationWrite.MatchString(p) || r.ContentLength != 0 {
 			return false
 		}
 		mode := r.Header.Get("X-HHC-Automation-Mode")
 		if !automationToken.MatchString(r.Header.Get("X-HHC-Automation-Version")) {
 			return false
+		}
+		if strings.HasSuffix(p, "/run") {
+			return mode == "run"
 		}
 		if mode == "pause" {
 			return true

@@ -43,11 +43,18 @@
       url.pathname = url.pathname.replaceAll("%3A", ":");
     const headers = new Headers(init?.headers ?? (request ? input.headers : undefined));
     headers.set("X-Document-Session", tab);
-    if (/^\/api\/v1\/automations\/[a-f0-9-]{36}\/toggle$/.test(url.pathname) && init?.method === "POST") {
+    if (/^\/api\/v1\/automations\/[a-f0-9-]{36}\/(toggle|run)$/.test(url.pathname) && init?.method === "POST") {
       return (async () => {
-        const current = await window.fetch(url.pathname.slice(0, -7));
+        const manual = url.pathname.endsWith("/run");
+        const current = await window.fetch(url.pathname.slice(0, manual ? -4 : -7));
         if (!current.ok) return current;
         const item = await current.json();
+        if (manual) {
+          if (!item.is_active || init.body) return Response.json({detail: "請先啟用排程，立即執行僅支援已儲存的提示詞。"}, {status:409});
+          headers.set("X-HHC-Automation-Mode", "run");
+          headers.set("X-HHC-Automation-Version", item.revision);
+          return send(url.href, {...init, headers, credentials:"same-origin", redirect:"error"});
+        }
         if (!item.is_active && !window.confirm("啟用「" + item.name + "」？登出後仍會按排程執行，使用教會共用額度。每次產生新的私人聊天。\n" +
           item.data.action.model_id + " · " + item.data.triggers[0].rrule + "\n" + item.data.action.prompt))
           return Response.json({detail: "已取消啟用"}, {status:409});
