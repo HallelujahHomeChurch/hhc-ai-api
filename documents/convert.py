@@ -87,8 +87,8 @@ def table(rows):
         for col, (n, total) in sums.items())
 
 
-def print_pdf(raw, plain):
-    """Preflight a four-face proof or impose eight A4 pages. No driver or spooler."""
+def print_pdf(raw, kind):
+    plain = kind != "print-pdf"
     from pypdf import PdfReader, PdfWriter
     check(raw.startswith(b"%PDF-"))
     doc = PdfReader(io.BytesIO(raw), strict=True)
@@ -96,7 +96,7 @@ def print_pdf(raw, plain):
     check(1 <= len(doc.pages) <= 80 if plain else len(doc.pages) in (4, 8))
     check(not {"/OpenAction", "/AA", "/Names", "/AcroForm"} & doc.root_object.keys())
     imposed = not plain and len(doc.pages) == 4
-    width, height = (420 if imposed else 210) * 72 / 25.4, 297 * 72 / 25.4
+    width, height = (420 if imposed or kind == "print-a3" else 210) * 72 / 25.4, 297 * 72 / 25.4
 
     def embedded(resources, depth=0):
         check(depth < 12)
@@ -119,7 +119,7 @@ def print_pdf(raw, plain):
         text = page.extract_text()
         check(text.strip() and not any(c in text for c in ("\ufffd", "\x00")))
     if plain:
-        return {"kind": "a4", "text": str(len(doc.pages)), "data": base64.b64encode(raw).decode()}
+        return {"kind": kind.removeprefix("print-"), "text": str(len(doc.pages)), "data": base64.b64encode(raw).decode()}
     if not imposed:
         writer = PdfWriter()
         for left, right in ((8, 1), (2, 7), (6, 3), (4, 5)):
@@ -134,8 +134,8 @@ def print_pdf(raw, plain):
 
 
 def extract(raw, kind):
-    if kind in ("print-pdf", "print-a4"):
-        return print_pdf(raw, kind == "print-a4")
+    if kind in ("print-pdf", "print-a4", "print-a3"):
+        return print_pdf(raw, kind)
     src = io.BytesIO(raw)
     if kind in ("docx", "xlsx", "pptx"):
         office(raw, kind)

@@ -1,6 +1,6 @@
-# Laptop-audio 主日錄影音訊分檔
+# Laptop-audio 單次派工
 
-第一版只接 `split-sunday-video-to-mp3`。現場先依既有流程選定素材及分段，管理員才可在 ai-chat 確認執行。Worker 不探索資料夾、不做 ASR，不呼叫模型、Telegram 或上傳服務。工作成功只代表本機分檔並驗證，未發布到網站。
+預設只接 `split-sunday-video-to-mp3`。現場先依既有流程選定素材及分段，管理員才可在 ai-chat 確認執行。Worker 不探索資料夾、不做 ASR，不呼叫模型、Telegram 或上傳服務。工作成功只代表本機分檔並驗證，未發布到網站。
 
 ## 先核對主機
 
@@ -76,3 +76,20 @@ python -B prepare_weekly_publisher.py --source <original-bridge-workflows-church
 匯出從原發布 Connection 的 `PRAGMA database_list` 確定本機 SQLite 來源，在原私有資料庫目錄以單一跨程序檔案鎖序列化，再以新唯讀交易讀 `issues JOIN current_issues`。Windows 以 `msvcrt` 單一 byte-range lock，Linux 合成驗收使用 `flock`。鎖檔無資料內容，禁止在運行時刪除。每次在目標相同目錄完成暫存檔寫入及 fsync 後才原子替換；若失敗保留上一份快照，不撤回 SQLite 已發布修訂，只記分類。一次暫時性失敗可再次從鎖內重新讀取當前資料；冪等重送、下次發布或已核准的 [匯出指令](../MCP.md#原-telegram-weekly-reader-已發布週報查詢) 也可補送最新版本。這個 hook 未使用持久 outbox，故工作機若於 commit 後、匯出前停止，須由上述方式補匯出。
 
 發布紀錄原本只向已啟用的 Telegram Gateway 成員提供查詢，可能含教會見證、人名及非公開文字，即使是目前正式修訂也不代表公開網路資料。資料擁有者需先確認目前正式 payload 可開放給此 AI 同工範圍。預覽的候選 NAS 路徑 `/文字事工/AI週報索引/published.json` 須確認實際存在位置、繼承／例外 ACL、publisher 本人可建立暫存及重新命名／替換檔案、唯讀服務帳號只讀檔，以及其他未獲准身分不能直接取得資料。先用隔離的合成 SQLite、空白專屬測試目錄及本人原生 Windows 驗證並行鎖、重送、異常和 SMB 替換；成功及權限核對後才啟用真實資料同步。沒有新的通用資料夾寫權、雲端秘密或 Telegram 依賴。
+
+## 原生 Windows A3 平張，預設關閉
+
+共用既有低權限登入身分、每分鐘排程、HTTPS Bearer、工作根目錄和 SQLite。不要改成服務帳戶。維持音訊限全域管理員，列印則開放已授權的 user 和 admin。每輪最多一件。工作機只使用 claim、report。無檔案伺服器、Telegram 依賴、額外工作台或常駐程式。
+
+1. 使用者透過 NAS 搜尋、原生工具與兩分鐘內的本人表單確認，核對版本、內容、色彩、單雙面、份數及工作號。共用資料表只記識別摘要、期限及狀態。原工作階段與來源選擇僅暫存於原 account 副本。搜尋關閉、撤權、重啟、送至不同副本、文件或期限變更就無法取件。
+2. 舊 claim 仍送空物件。新工作機僅在設定 HHC_WORKER_PRINT_PROFILE 時附加 print 摘要，相符才可領取 print-a3-v1。claim 上限 1 KiB，沒有 URL、檔名、密碼或命令。領取後先將工作號及本人文件識別摘要寫入 SQLite。report 的 running 另附 print 欄位，值為本件 sourceId。伺服器重驗原始檔案與帳戶，只允許 claimed 轉 running 一次。成功回傳原 PDF、Content-Length 和 X-Job。工作機核對 8 MiB 上限與 SHA-256。
+3. Windows PowerShell 5.1 由本機已核對的 print_a3.ps1 讀取私有 stdin，Windows.Data.Pdf 在記憶體逐頁渲染為約 150 dpi，最多 12 頁控制記憶體。固定 A3 橫向等倍輸出，邊緣可能被裁切。以全新 PrintTicket 驗證七項需求、指定佇列及 TCP/IP 目的地、原廠驅動、設備、唯一可用 A3 白色薄紙盤與期限。拒絕省電、紙盤異常、票據改值，絕不改用預設印表機。僅一次 Write，沒有自動重試、改盤或 Linux 備援。Windows 列印系統接手後可能自行管理佇列，不能保證實際出紙次數。
+4. 內部 completed/1 對外為 spooled，須另核對實體成品。成功後可另做全新確認。中斷只補報收據。unknown 以本人和同一 PDF 阻擋新工作，換顏色、雙面、handle 或工作號仍阻擋。帳本保留供人工查核，沒有自動解鎖。
+
+### 啟用前的必要證據
+
+不得把公開 PrintTicket 通過當作完成機械驗收。應先人工驗證同一工作機登入身分允許代理列印、既有佇列與驅動版本配對、指定 3 號盤缺紙不換盤、尺寸替換停止提示、紙種不符停止、無折無釘無打孔、Windows 自動管理預設印表機不造成異動。任何現值不明、異動或失效都維持關閉。設備公開狀態無法證明這些政策，每件執行時也無法偵測所有設定漂移。現場驗收必須另行核准。舊測試授權不得重用。
+
+核准後才在受保護的安裝目錄備妥 print-a3.json，禁止提交實機值。HHC_WORKER_PRINT_PROFILE 為該檔精確位元組 SHA-256 小寫十六進位，兩端須一致。欄位為 host（電腦名）、queue（核准的本機佇列名）、ip、mac（小寫連字號分隔）、driver（DriverPath 檔案 SHA-256）、script（已審 PowerShell 檔 SHA-256）、acceptance（含上述人工核對的驗收紀錄 SHA-256）、validUntil（UTC 秒）及 modes（已逐項驗收的 a3:color、a3:mono、a3_short:color、a3_short:mono 子集）。不放帳密。未提供此檔及摘要時不可自動建立。先驗證啟動器與 worker.py 原 SHA-256 及無視窗旗標，保留原音訊工具、工作帳本、目錄 ACL 與執行身分。回復移除列印能力前先停止接單及核對未結工作，保留原帳本。
+
+離線只執行 Python unittest 和 pwsh -NoProfile -NonInteractive -File worker/test_print.ps1。後者只測合成紙盤與 XML，不呼叫 Windows 佇列、Writer 或網路。正式發布順序見 [受保護發布](../infra/README.md#原生-windows-列印工作機)。

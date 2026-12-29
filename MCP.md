@@ -156,5 +156,6 @@ Google Drive 是第一個個人 OAuth 來源。沿用相同目錄、共用 Skill
 [原生文字 Skill](printing/SKILL.md) 經審核後另行匯入。預設不登錄列印工具，不更動官方前端。先支援現有 NAS 唯讀 PDF。一般使用者和全域管理員均能選擇黑白或彩色，工作綁定本人。原生附件與 AI 成品尚未接入，不能用路徑或 URL 代替檔案權限。
 
 - 校樣由 account 的 WEBUI_MCP_PRINT_PREVIEW=true 啟用。hhc_print_preview 要求 search_id、handle、color、fold。共用 NAS 容量與文件轉換器。瀏覽器表單顯示文件、預期頁序、選項和摘要，確認後重讀來源再核對雜湊。這是文字校樣，未做實機色彩或機械驗收。
-- 送印與校樣分開。僅在完成指定設備實測、專用 mTLS 和固定轉換器驗收後，才可另行配置 PRINT_RELAY_IP、PRINT_C_PROFILE 及專用憑證。未配置時不提供 hhc_print_submit 或 hhc_print_status。送印只接受 color + set，一份，不提供裝訂或自訂設備。確認前可取消，兩分鐘到期。沒有背景等待佇列。
+- Windows Worker 使用 a3 橫向單面與 a3_short 橫向短邊雙面。原頁序、原始 PDF 校樣上限 80 頁。實際交付限 1–12 頁、一份，保留 3 號盤、薄紙、不折、不裝訂、不打孔。原生本人確認後僅在 [Worker 約定](worker/README.md) 的 profile 和原授權期限內取件。每個工作號只執行一次，未知結果保留阻擋，完成後本人可另確認新工作。
+- Windows 與 Linux 路徑互斥。都未配置時不提供 hhc_print_submit 或 hhc_print_status。Linux 僅在完成指定設備實測、專用 mTLS 和固定轉換器驗收後，才可另行配置 PRINT_RELAY_IP、PRINT_C_PROFILE 及專用憑證。Linux 送印只接受 color + set，一份，不提供裝訂或自訂設備。確認前可取消，兩分鐘到期。沒有背景等待佇列。
 - [中繼](printing/relay.py) 只接固定 PDF 請求。專用身分、目的地及固定紙盤的轉換器均由主機提供。需預先安裝已驗收的離線 render_c.py 與核准的固定紙盤設定，未提供時不能啟動。不得直接使用一般 PDF 解譯器作為轉換器。先持久記錄 unknown 再嘗試一次，重播只讀原收據。sent 不代表出紙。維護與回復保留私有帳本。禁止自動重送。

@@ -21,17 +21,19 @@ const splitTool = "split-sunday-video-to-mp3"
 
 type workerQueue struct {
 	token string
+	print *workerPrinter
 }
 type splitJob struct {
-	ID      string `json:"jobId"`
-	Source  string `json:"sourceId"`
-	State   string `json:"state"`
-	Count   int    `json:"count"`
-	Created int64  `json:"created"`
-	Started int64  `json:"started"`
-	Updated int64  `json:"updated"`
-	Actor   string `json:"actor,omitempty"`
-	Session string `json:"session,omitempty"`
+	ID         string `json:"jobId"`
+	Source     string `json:"sourceId"`
+	State      string `json:"state"`
+	Count      int    `json:"count"`
+	Created    int64  `json:"created"`
+	Started    int64  `json:"started"`
+	Updated    int64  `json:"updated"`
+	PrintUntil int64  `json:"printUntil,omitempty"`
+	Actor      string `json:"actor,omitempty"`
+	Session    string `json:"session,omitempty"`
 }
 
 func (g *accessGate) initWorker() error {
@@ -126,7 +128,10 @@ func (g *accessGate) workerDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	d, ok := workerBody(r)
 	claim := r.URL.Path == workerPath+"claim"
-	if !ok || (claim && len(d) != 0) || (!claim && (r.URL.Path != workerPath+"report" || len(d) != 3)) {
+	binding := workerString(d, "print")
+	printing := ownerPrefix.MatchString(binding)
+	if !ok || (claim && len(d) != 0 && !(printing && len(d) == 1)) ||
+		(!claim && (r.URL.Path != workerPath+"report" || len(d) != 3 && !(printing && len(d) == 4 && workerString(d, "state") == "running"))) {
 		w.WriteHeader(400)
 		return
 	}
@@ -158,6 +163,14 @@ func (g *accessGate) workerDevice(w http.ResponseWriter, r *http.Request) {
 		j := result.Job
 		if !claim && (j.ID != c.ID || (j.State != "claimed" && j.State != "running")) {
 			w.WriteHeader(409)
+			return
+		}
+		if j.PrintUntil != 0 {
+			g.printDevice(ctx, w, j, claim, binding)
+			return
+		}
+		if !claim && printing {
+			w.WriteHeader(400)
 			return
 		}
 		if (claim || j.State == "claimed") && !g.workerAdmin(ctx, j) {

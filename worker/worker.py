@@ -2,6 +2,7 @@
 from contextlib import closing, ExitStack
 from datetime import datetime
 import hashlib
+import ipaddress
 import http.client
 import json
 import os
@@ -15,6 +16,7 @@ import sys
 import time
 
 TOOL = "split-sunday-video-to-mp3"
+PRINT = "print-a3-v1"
 PIPELINE = "fe17841406f73b5b52cfd927f4879c31cb19b2d3400b6a4feb4fd2d090880c36"
 JOB = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 SOURCE = re.compile(r"[0-9a-f]{64}")
@@ -70,31 +72,50 @@ def unique(pairs):
     return fields
 
 
-def validate(job):
-    require(isinstance(job, dict) and set(job) == {"jobId", "sourceId", "tool", "expiresAt"})
-    require(job["tool"] == TOOL and isinstance(job["jobId"], str) and JOB.fullmatch(job["jobId"]))
+def validate(job, profile=None):
+    require(isinstance(job, dict))
+    fields = {"jobId", "sourceId", "tool", "expiresAt"}
+    printing = job.get("tool") == PRINT
+    if printing:
+        fields.update(("guard", "profile", "color", "mode", "pages", "sha256"))
+        require(profile and SOURCE.fullmatch(profile) and job["profile"] == profile)
+        require(job["color"] in ("color", "mono") and job["mode"] in ("a3", "a3_short"))
+        require(type(job["pages"]) is int and 1 <= job["pages"] <= 12)
+        require(SOURCE.fullmatch(job["sha256"]) and SOURCE.fullmatch(job["guard"]))
+    require(set(job) == fields and (printing or job["tool"] == TOOL))
+    require(isinstance(job["jobId"], str) and JOB.fullmatch(job["jobId"]))
     require(isinstance(job["sourceId"], str) and SOURCE.fullmatch(job["sourceId"]))
-    require(type(job["expiresAt"]) is int and time.time() < job["expiresAt"] <= time.time() + 960)
+    require(type(job["expiresAt"]) is int and time.time() < job["expiresAt"] <= time.time() + (120 if printing else 960))
 
 
-def exchange(token, report=None):
+def exchange(token, report=None, profile=None):
     """No caller-provided URLs, proxies, redirects, cookies or diagnostic bodies."""
     require(isinstance(token, str) and re.fullmatch(r"[a-zA-Z0-9_-]{43}", token))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_default_certs()
     with closing(http.client.HTTPSConnection("ai.alive.org.tw", timeout=10, context=context)) as conn:
         path = "/hhc/worker/v1/" + ("report" if report is not None else "claim")
-        conn.request("POST", path, json.dumps(report or {}), {
+        body = report if report is not None else ({"print": profile} if profile else {})
+        conn.request("POST", path, json.dumps(body), {
             "Content-Type": "application/json", "Authorization": "Bearer " + token})
         response = conn.getresponse()
         if response.status == 204:
             return None
+        if report and "print" in report:
+            require(response.status == 200 and response.headers.get("X-Job") == report["jobId"])
+            require(response.headers.get_content_type() == "application/pdf" and
+                    not response.headers.get("Content-Encoding") and not response.headers.get("Transfer-Encoding"))
+            size = int(response.headers["Content-Length"])
+            require(5 <= size <= 8 << 20)
+            data = response.read(size + 1)
+            require(len(data) == size and data.startswith(b"%PDF-"))
+            return data
         require(report is None and response.status == 200)
         require(response.headers.get_content_type() == "application/json")
         raw = response.read(1025)
         require(len(raw) <= 1024)
         job = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
-        validate(job)
+        validate(job, profile)
         return job
 
 
@@ -118,7 +139,7 @@ def journal(root):
         raise
 
 
-def poll(root, call, execute):
+def poll(root, call, execute, profile=None):
     with closing(journal(root)) as db:
         def send(job_id, state, count):
             require(JOB.fullmatch(job_id) and type(count) is int)
@@ -133,8 +154,8 @@ def poll(root, call, execute):
         job = call()
         if job is None:
             return
-        validate(job)
-        job_id, source = job["jobId"], job["sourceId"]
+        validate(job, profile)
+        job_id, source = job["jobId"], job.get("guard", job["sourceId"])
         previous = db.execute("SELECT source,state,count FROM receipt WHERE id=?", (job_id,)).fetchone()
         if previous:
             require(previous[0] == source)
@@ -156,8 +177,21 @@ def poll(root, call, execute):
                 last = now
 
         try:
-            pulse(True)
-            count = execute(root, job, pulse)
+            if job["tool"] == PRINT:
+                if db.execute("SELECT 1 FROM receipt WHERE source=? AND id<>? AND state='unknown'",
+                              (source, job_id)).fetchone():
+                    raise Rejected()
+                device = print_profile(job)
+                try:
+                    pdf = call({"jobId": job_id, "state": "running", "count": 0, "print": job["sourceId"]})
+                    require(pdf and hashlib.sha256(pdf).hexdigest() == job["sha256"] and time.time() < job["expiresAt"])
+                except Exception:
+                    raise Rejected() from None  # No Windows operation has started.
+                print_a3(job, device, pdf)
+                count = 1
+            else:
+                pulse(True)
+                count = execute(root, job, pulse)
             require(type(count) is int and 1 <= count <= 200)
             state = "completed"
         except Rejected:
@@ -346,6 +380,52 @@ def split(root, job, pulse):
         return len(files)
 
 
+def print_profile(job):
+    # Only the locally reviewed profile may bind a queue and binary. No data
+    # from the model or document becomes a command line, filename or URL.
+    home = Path(__file__).resolve().parent
+    try:
+        with locked_file(home / "print-a3.json") as f:
+            raw = f.read(4097)
+        require(len(raw) <= 4096 and hashlib.sha256(raw).hexdigest() == job["profile"])
+        device = json.loads(raw, object_pairs_hook=unique)
+        require(set(device) == {"ip", "mac", "script", "driver", "acceptance", "validUntil", "queue", "host", "modes"})
+        require(device["host"] == os.environ["COMPUTERNAME"] and re.fullmatch(r"[A-Za-z0-9 -]{1,100}", device["queue"]))
+        modes = device["modes"]
+        require(isinstance(modes, list) and set(modes) <= {"a3:color", "a3:mono", "a3_short:color", "a3_short:mono"})
+        require(job["mode"] + ":" + job["color"] in modes)
+        ip = ipaddress.IPv4Address(device["ip"])
+        require(ip.is_private and not ip.is_loopback and not ip.is_link_local and not ip.is_unspecified)
+        require(re.fullmatch(r"(?:[0-9a-f]{2}-){5}[0-9a-f]{2}", device["mac"]))
+        require(all(SOURCE.fullmatch(device[key]) for key in ("driver", "acceptance")))
+        require(type(device["validUntil"]) is int and job["expiresAt"] <= device["validUntil"])
+        return device
+    except (KeyError, ValueError, TypeError, OSError):
+        raise Rejected() from None
+
+
+def print_a3(job, device, pdf):
+    home = Path(__file__).resolve().parent
+    script = home / "print_a3.ps1"
+    try:
+        command = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        with locked_file(script) as f:
+            require(digest(f, lambda: None) == device["script"])
+            require(time.time() < job["expiresAt"])
+            payload = encode({"job": job, "device": device}) + b"\n" + pdf
+            try:
+                result = subprocess.run([str(command), "-NoProfile", "-NonInteractive", "-STA", "-File", str(script)],
+                                        input=payload, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        cwd=home, creationflags=subprocess.CREATE_NO_WINDOW, timeout=115)
+            except Exception:
+                raise RuntimeError("uncertain print delivery") from None
+    except (KeyError, ValueError, TypeError, OSError):
+        raise Rejected() from None
+    if result.returncode == 20:
+        raise Rejected()
+    require(result.returncode == 0)
+
+
 def main():
     require(os.name == "nt" and sys.version_info[:2] == (3, 13) and sys.flags.isolated)
     root = local(Path(os.environ["HHC_WORKER_ROOT"]))
@@ -355,7 +435,10 @@ def main():
         print(prepare(root, Path(sys.argv[2])))
     elif sys.argv[1:] == ["run"]:
         contain_process_tree()
-        poll(root, lambda data=None: exchange(token, data), split)
+        profile = os.environ.pop("HHC_WORKER_PRINT_PROFILE", None) or None
+        if profile:
+            profile = profile if SOURCE.fullmatch(profile) else None
+        poll(root, lambda data=None: exchange(token, data, profile), split, profile)
     else:
         raise ValueError()
 

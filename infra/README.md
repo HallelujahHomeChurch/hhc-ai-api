@@ -356,3 +356,12 @@ MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 C
 [四層轉送範本](../printing/stream.conf.in) 限私有來源，禁止重試和 TLS 終止。Bastion 經 Tailscale 只到指定 HHC-Drive 15446。伺服器 SAN print-relay.internal，account 專用 client CN hhc-print，掛載 server-ca.pem、client.pem、client.key。中繼另驗 client DER SHA-256 與 Bastion 來源。僅允許固定印表機 TCP 80 的匿名狀態 GET 及 TCP 9100 的一次性傳送。15445 與既有 NAS 路徑不變。
 
 [原生服務範本](../printing/hhc-print.service) 不會由上述流程安裝。先核實主機支援 systemd、Tailscale 本機介面、Python 3.11+、libseccomp 與 x86_64 Ghostscript 10.02.1，缺一即停。以不可由服務寫入的 /usr/local/libexec/hhc-print 放置 relay.py 和 render_c.py。/etc/hhc-print 只供服務讀取 client-ca.pem、server.pem、server.key 及受保護 relay.env。PRINT_BIND 與 PRINT_BASTION 分別是兩端 Tailscale IPv4，PRINT_DEVICE 固定單機區網 IPv4，PRINT_CLIENT_SHA256 與 PRINT_C_PROFILE 必須符合核准摘要。收據只留在 /var/lib/hhc-print。不得掛載 NAS 資料夾或共用其他服務的身分。預覽及合成測試一律不用真實設備。
+
+## 原生 Windows 列印工作機
+
+各階段均用已合併 main 的同一份 publication 收據。使用四個已驗收映像摘要 inference、account、chat、documents 作為 AI_NATIVE_OFFICIAL_BASE，保留 NAS、週報、模型及既有校樣。每階段先留空 reviewed 預覽，檢閱完整差異並取得該範圍核准，再以完全相同輸入和摘要套用。更新基準前保存原四鍵，回復用該階段舊基準及同一收據。
+
+1. native-official-print-worker-migrate 重用 usage_release.migration 及既有手動 Job，僅覆寫一次執行，拒絕重播。先核對當前 schema 與原版一致。新增 ai_worker_job.print_until bigint NOT NULL DEFAULT 0，舊音訊值為零，不增權、不改舊索引。保留相容欄位，回復時不刪資料。
+2. native-official-print-worker-inference 必須帶前項成功的 migration_execution 並驗證相同映像及 Job。僅更新 inference。新版 readyz 要求新欄位，切勿跳過遷移。驗收健康與原音訊派工，再更新 inference 基準。回復用 native-official-inference-refresh-rollback。
+3. native-official-print-worker 僅更新 account 和 document-worker 映像，要求先前已啟用 WEBUI_MCP_PRINT_PREVIEW，拒絕已掛載的 Linux 中繼。核對舊校樣、A3 單雙面、User/Admin、無送印工具、音訊仍限 admin，更新 account 和 documents 基準。回復用 native-official-print-worker-rollback。
+4. 到此保持關閉。另行核准 Windows 安裝及實機驗收後，依 [工作機說明](../worker/README.md) 核對兩端摘要。只有額外審查 native-official-print-worker-enable 才能將保護變數 AI_WORKER_PRINT_PROFILE 注入 account 的 HHC_WORKER_PRINT_PROFILE。此階段只改該一項，不更新映像。啟用前確認實機僅有一個可取件的 account 副本、正確排程和既有身分。停用先做 native-official-print-worker-enable-rollback，停收新工作、確認未結工作及本機收據後再依序回復 Windows、應用與推論。保留資料表、未知收據和原校樣。

@@ -173,6 +173,25 @@ def preview(apps, sub, stage, sha, target, bindings, proof, change=None):
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(), body
 
 
+def run_migration(sub, url, read, target, pin, body):
+    kind = "migrate"
+    run = az("rest", "--method", "post", "--url", url(kind, "/start"),
+             "--body", json.dumps(body))["name"]
+    require(re.fullmatch("hhc-ai-api-migrate-[a-z0-9-]+", run))
+    print("Migration requested. Do not replay:", run, flush=True)
+
+    def completed():
+        runs = read(kind, "/executions")
+        match = [r for r in runs["value"] if r["name"] == run]
+        if not match or not match[0]["properties"].get("endTime"):
+            return False
+        migration(sub, read(kind), runs, target, pin, run)
+        return True
+
+    b.wait(completed)
+    print("Verified migration execution", run)
+
+
 def main():
     env = os.environ
     stage, sub, sha = env["STAGE"], env["SUBSCRIPTION"], env["GITHUB_SHA"]
@@ -326,21 +345,7 @@ def main():
         return
     require(env["REVIEWED"] == digest and prepare()[0] == digest)
     if kind == "migrate":
-        run = az("rest", "--method", "post", "--url", url(kind, "/start"),
-                 "--body", json.dumps(body))["name"]
-        require(re.fullmatch("hhc-ai-api-migrate-[a-z0-9-]+", run))
-        print("Migration requested. Do not replay:", run, flush=True)
-
-        def completed():
-            runs = read(kind, "/executions")
-            match = [r for r in runs["value"] if r["name"] == run]
-            if not match or not match[0]["properties"].get("endTime"):
-                return False
-            migration(sub, read(kind), runs, target, pins["migrate"], run)
-            return True
-
-        b.wait(completed)
-        print("Verified migration execution", run)
+        run_migration(sub, url, read, target, pins["migrate"], body)
         return
 
     previous = apps[kind]

@@ -94,6 +94,11 @@ class Documents(unittest.TestCase):
         pages = PdfReader(io.BytesIO(proof)).pages
         self.assertEqual(["".join(p.extract_text().split()) for p in pages], ["81", "27", "63", "45"])
         self.assertEqual(isolated_extract(proof, "print-pdf"), dict(result, kind="preimposed"))
+        with self.assertRaises(ValueError):
+            extract(raw, "print-a3")
+        plain_a3 = isolated_extract(proof, "print-a3")
+        self.assertEqual((plain_a3["kind"], plain_a3["text"], base64.b64decode(plain_a3["data"])),
+                         ("a3", "4", proof))
         page.rotate(90)
         with self.assertRaises(ValueError):
             extract(source(), "print-pdf")

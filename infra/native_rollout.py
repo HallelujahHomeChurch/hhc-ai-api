@@ -40,6 +40,11 @@ STAGES = {
     "native-official-webui-rollback": ("webui", NATIVE, BRIDGE),
     "native-official-inference-rollback": ("inference", BRIDGE, OLD),
 }
+PRINT_MIGRATE = "native-official-print-worker-migrate"
+PRINT_INFERENCE = "native-official-print-worker-inference"
+PRINT_IMAGES = ("native-official-print-worker", "native-official-print-worker-rollback")
+PRINT_ENABLE = ("native-official-print-worker-enable", "native-official-print-worker-enable-rollback")
+PRINT_PROFILE = "HHC_WORKER_PRINT_PROFILE"
 PRINT_UPDATES = ("native-official-print-preview", "native-official-print-preview-rollback")
 PRINT_ENV = dict(name="WEBUI_MCP_PRINT_PREVIEW", value="true")
 ACCOUNT_UPDATES = ("native-official-account", "native-official-account-rollback")
@@ -85,7 +90,7 @@ PERSONAL_PRODUCTIVITY_TOOLS = ("notes", "canvas", "calendar", "artifacts", "todo
 PERSONAL_PRODUCTIVITY_ENV = dict(name="ENABLE_TASKS", value="true")
 WEEKLY_UPDATES = ("native-official-weekly", "native-official-weekly-rollback")
 WEEKLY_ENV_NAMES = ("HHC_WEEKLY_READ_ENABLED", "HHC_WEEKLY_NAS_PATH")
-OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *INFERENCE_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
+OFFICIAL_UPDATES = (PRINT_MIGRATE, PRINT_INFERENCE, *PRINT_IMAGES, *PRINT_ENABLE, *ACCOUNT_UPDATES, *INFERENCE_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
                     *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
                     *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES, *WEEKLY_UPDATES, *nas_rw.STAGES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
@@ -420,20 +425,35 @@ class OfficialUpdate(Release):
             isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin) for pin in self.base.values()))
         document_base = self.base.get("documents", ui.BASELINE["document-worker"])
         runtime = {"api": self.base["inference"], "webui": self.base["chat"], "documents": document_base}
-        super().__init__(dict(env, STAGE="native-official-webui"), runtime)
+        self.execution = env.get("MIGRATION_EXECUTION", "")
+        require(bool(self.execution) == (stage == PRINT_INFERENCE))
+        self.migrating = stage == PRINT_MIGRATE
+        if self.migrating or self.execution:
+            pins = mcp.pin_json(env["PINS"])
+            b.parameters("migrate", pins, {}, publication)
+            self.migration_pin = pins["migrate"]
+        self.worker_images = stage in PRINT_IMAGES
+        self.worker_enable = stage in PRINT_ENABLE
+        self.profile = env.get("WORKER_PRINT_PROFILE", "")
+        if self.worker_enable or self.worker_images:
+            require("documents" in self.base and self.base["inference"] == publication["api"])
+        if self.worker_enable:
+            require(re.fullmatch("[0-9a-f]{64}",self.profile) and
+                    self.base["account"] == publication["api"] and self.base["documents"] == publication["documents"])
+        super().__init__(dict(env, STAGE="native-official-webui", MIGRATION_EXECUTION=""), runtime)
         self.stage = stage
         self.source = self.destination = NATIVE
         self.rollback = stage.endswith("-rollback")
         self.publication = publication
         self.print_preview = stage in PRINT_UPDATES
-        if self.print_preview:
+        if self.print_preview or self.worker_images:
             require(re.fullmatch("[0-9a-f]{64}", publication["documents"]))
         self.config = None
         self.skill_sharing = stage in SKILL_SHARING_UPDATES
         self.background_tasks = stage in BACKGROUND_TASK_UPDATES
         self.attachment_capacity = stage in ATTACHMENT_CAPACITY_UPDATES
         self.image_inference = stage in IMAGE_INFERENCE_UPDATES
-        self.inference_refresh = stage in INFERENCE_REFRESH
+        self.inference_refresh = stage in INFERENCE_REFRESH or stage == PRINT_INFERENCE
         self.image_webui = stage in IMAGE_WEBUI_UPDATES
         self.personal_productivity = stage in PERSONAL_PRODUCTIVITY_UPDATES
         self.nas_rw_update = stage in nas_rw.STAGES
@@ -457,11 +477,11 @@ class OfficialUpdate(Release):
             config_stage = MCP_UPDATES[stage]
             self.config = mcp.ConfigChange(config_stage, self.sub, ACCOUNT, env["MCP_VERSION_PINS"], desired)
             self.cleanup = config_stage in mcp.CONFIG_CLEANUPS
-        elif stage in ACCOUNT_UPDATES or self.print_preview:
+        elif stage in ACCOUNT_UPDATES or self.print_preview or self.worker_images:
             target = publication["api"]
             require(target != self.base["account"] and re.fullmatch("[0-9a-f]{64}", target))
             self.after = target
-            if self.print_preview:
+            if self.print_preview or self.worker_images:
                 self.documents_after = publication["documents"]
             if self.rollback:
                 self.documents_before, self.documents_after = self.documents_after, self.documents_before
@@ -519,6 +539,17 @@ class OfficialUpdate(Release):
         require(print_observed in (None, PRINT_ENV))
         if self.print_preview:
             require(bool(print_observed) == (after != self.rollback))
+        profile = account_entries.get(PRINT_PROFILE)
+        if self.worker_images or self.worker_enable:
+            require(print_observed and not attached and "HHC_WORKER_TOKEN" in account_entries)
+        if self.worker_enable:
+            require(bool(profile) == (after != self.rollback))
+        if profile:
+            require(print_observed and not (self.worker_images or self.delivery or attached or self.print_preview)
+                    and re.fullmatch("[0-9a-f]{64}",self.profile)
+                    and profile == dict(name=PRINT_PROFILE, value=self.profile))
+            account["env"].remove(profile)
+        require(PRINT_PROFILE.lower() not in json.dumps(baseline).lower())
         account["env"] = [entry for entry in account["env"] if entry["name"] not in WEEKLY_ENV_NAMES
                           and entry["name"] != PRINT_ENV["name"]]
         observed = {k: v for k, v in files.index(chat["env"]).items() if k in SKILL_SHARING_ENV}
@@ -583,7 +614,16 @@ class OfficialUpdate(Release):
     def preview(self, apps):
         self.verify(apps, NATIVE, self.before, self.config, inference_digest=self.inference_before)
         projected = deepcopy(apps)
-        if self.delivery:
+        if self.worker_enable:
+            template = projected["webui"]["properties"]["template"]
+            env = files.index(template["containers"])["account"]["env"]
+            entry = dict(name=PRINT_PROFILE, value=self.profile)
+            if self.rollback:
+                env.remove(entry)
+            else:
+                env.append(entry)
+            body = {"properties": {"template":template}}
+        elif self.delivery:
             body = self.print_binding.patch(projected["webui"])
         elif self.config:
             body = self.config.patch(projected["webui"])
@@ -666,6 +706,7 @@ class OfficialUpdate(Release):
                     containers["account"]["env"].remove(PRINT_ENV)
                 else:
                     containers["account"]["env"].append(deepcopy(PRINT_ENV))
+            if self.print_preview or self.worker_images:
                 containers["document-worker"]["image"] = ui.image("document-worker", self.documents_after)
             body = {"properties": {"template": template}}
         self.verify(projected, NATIVE, self.after, self.config, after=True, inference_digest=self.inference_after)
@@ -695,7 +736,18 @@ class OfficialUpdate(Release):
             mcp.only_current(read(self.sub, "webui", "/revisions"),
                              apps["webui"]["properties"]["latestReadyRevisionName"])
         self.previous = {k: snapshot(apps[k]) for k in ROLES}
+        if self.migrating or self.execution:
+            return self.migration_plan(plan, read(self.sub, "migrate"), read(self.sub, "migrate", "/executions"))
         return plan
+
+    def migration_plan(self, plan, job, runs):
+        digest, body, projected = plan
+        override = usage.migration(self.sub, job, runs, self.publication["api"], self.migration_pin, self.execution)
+        evidence = [digest, self.migration_pin, self.execution, override, job["identity"],
+                    job["properties"]["configuration"], job["properties"]["template"],
+                    sorted(r["name"] for r in runs["value"])]
+        digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+        return digest, override if self.migrating else body, projected
 
     def ready(self, projected):
         current = {k: read(self.sub, k) for k in ROLES}
@@ -745,6 +797,12 @@ def main():
             print(label, [(ref["name"], ref["keyVaultUrl"].rsplit("/", 1)[1]) for ref in binding.refs
                           if ref["name"] in {binding.names.get("catalog"), binding.names.get(mcp.CANVA)}])
         print("MCP config only; account, inference, chat, identities and all other runtime settings pinned.")
+    elif release.stage == PRINT_MIGRATE:
+        print("Worker schema migration, one execution override only", publication["api"])
+    elif release.stage in PRINT_IMAGES:
+        print("Account and documents images only. Preserve preview, no print dispatch.")
+    elif release.stage in PRINT_ENABLE:
+        print("Windows physical dispatch profile", "remove" if release.rollback else "enable", release.profile)
     elif isinstance(release, OfficialUpdate) and release.print_preview:
         print("Account and document-worker images with proof-only MCP flag", "removed" if release.rollback else "enabled")
         print("No print relay binding, job submission, network or credential changes.")
@@ -786,6 +844,10 @@ def main():
     if not env["REVIEWED"]:
         return
     require(env["REVIEWED"] == digest and release.prepare()[0] == digest)
+    if release.stage == PRINT_MIGRATE:
+        usage.run_migration(release.sub, lambda *args: url(release.sub, *args),
+                            lambda *args: read(release.sub, *args), publication["api"], release.migration_pin, body)
+        return
     files.patch(url(release.sub, release.kind), body)
     b.wait(lambda: release.ready(projected))
     print("Verified official rollout stage", release.stage)
