@@ -206,3 +206,11 @@ Ezra（以斯拉）是 Open WebUI 的共用人格，直接在聊天使用。四�
 - NAS、教會後台及 Windows 派工仍由各工具查核 HHC 角色與資格。教會後台的短期委派 token 僅供核准的既有工具呼叫。需要確認的操作透過原生 MCP form elicitation，未確認不執行。
 
 此契約需先完成 Account OIDC、實際官方映像和各工具的切換驗收後才啟用。
+
+### 原生圖片生成（預設停用）
+
+推論端明確設定 `AI_WEBUI_NATIVE_IMAGES=true` 才開放私有 `POST /priv/v1/webui-native/images/generations`。共用既有 WebUI 服務憑證，圖片請求一律要求官方使用者簽章及 Account 即時資格。服務憑證與簽章只能在受信任的內部連線傳遞。短效簽章未綁定請求內容，不能當成單次授權。
+
+- 只接受 `gpt-image-2.6-flare`、`n=1`、`size=1024x1024`、`quality=low`、文字 `prompt` 最多 4096 UTF-8 bytes。只回傳已驗證的 PNG，最多 6 MiB。無圖片編輯、影片、重送或 Azure 備援。
+- 沿用 WebUI 並行限制與本人用量歸戶。依[模型費率](https://developers.openai.com/api/docs/models/gpt-image-2.6-flare)，文字輸入每百萬 tokens 5 美元，圖片輸出 30 美元。每張先預留 286,720 微美元，結算按回傳用量。狀態未知時保留預留款，實際超過預留仍計費並拒絕送回圖片。預留金額不保證上游最高收費。
+- 另須核對教會 OpenAI 專案、金鑰和模型權限。WebUI 使用內部 AI API 位址與原生服務憑證，禁止直接套用供應商金鑰。原生圖片連線使用 `IMAGES_OPENAI_PARAMS={"quality":"low"}`。啟用功能與模型權限前應先驗證實際用量格式及上游費率。

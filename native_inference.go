@@ -28,6 +28,7 @@ const (
 // hands an internally attributed request to the same private service, budget
 // and ledger as the old WebUI connector. Its credential cannot use other routes.
 type nativeInference struct {
+	images         *nativeImages
 	legacy         http.Handler
 	legacyToken    string
 	serviceToken   string
@@ -38,7 +39,7 @@ type nativeInference struct {
 
 func nativeInferenceHandler(s *service, env func(string) string) (http.Handler, error) {
 	token, jwtSecret, admission := env("AI_WEBUI_NATIVE_TOKEN"), env("AI_WEBUI_NATIVE_JWT_SECRET"), env("AI_WEBUI_ACCOUNT_ADMISSION_TOKEN")
-	if token == "" && jwtSecret == "" && admission == "" {
+	if token == "" && jwtSecret == "" && admission == "" && env("AI_WEBUI_NATIVE_IMAGES") == "" {
 		return s, nil
 	}
 	webui, webuiOK := s.routes["webui"]
@@ -64,7 +65,19 @@ func nativeInferenceHandler(s *service, env func(string) string) (http.Handler, 
 	tr := transport.Clone()
 	tr.Proxy = nil
 	client := &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &nativeInference{s, webui.token, token, jwtSecret, admission, client}, nil
+	var images *nativeImages
+	switch env("AI_WEBUI_NATIVE_IMAGES") {
+	case "":
+	case "true":
+		provider, err := (&Client{}).WithPrimary(env("AI_OPENAI_PROXY_URL"), env("AI_OPENAI_API_KEY"), nativeImageModel)
+		if err != nil {
+			return nil, err
+		}
+		images = &nativeImages{s, provider}
+	default:
+		return nil, ErrUnavailable
+	}
+	return &nativeInference{images, s, webui.token, token, jwtSecret, admission, client}, nil
 }
 
 func nativeCanonicalSubject(value string) bool {
@@ -239,7 +252,8 @@ func (a *nativeInference) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	models := r.Method == http.MethodGet && suffix == "/models"
 	chat := r.Method == http.MethodPost && suffix == "/chat/completions"
 	vector := r.Method == http.MethodPost && suffix == "/embeddings"
-	if !models && !chat && !vector {
+	generate := a.images != nil && r.Method == http.MethodPost && suffix == "/images/generations"
+	if !models && !chat && !vector && !generate {
 		reject(w, http.StatusNotFound)
 		return
 	}
@@ -259,10 +273,10 @@ func (a *nativeInference) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	serviceOnly := subtle.ConstantTimeCompare([]byte(access), []byte(a.serviceToken)) == 1
 	subject := ""
-	if vector {
-		// The upstream RAG embedding client supplies its separately configured
-		// static bearer. A user-attributed embedding must also be eligible now.
-		if !serviceOnly {
+	if vector || generate {
+		// The native bearer is private to WebUI. Only embeddings permit
+		// service-only requests. Images always require a signed, eligible user.
+		if !serviceOnly || (generate && signed == "") {
 			reject(w, http.StatusForbidden)
 			return
 		}
@@ -319,6 +333,10 @@ func (a *nativeInference) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if subject != "" {
 			attachActor(forward, subject+"@staff.invalid", a.legacyToken)
 		}
+	}
+	if generate {
+		a.images.generate(w, forward)
+		return
 	}
 	a.legacy.ServeHTTP(w, forward)
 }

@@ -119,17 +119,17 @@ func (c *Client) send(ctx context.Context, provider string, body []byte) (Result
 	if provider == "azure" {
 		svc = c.azure
 	}
-	return callAPI(ctx, svc, body, 4<<20, false)
+	return callAPI(ctx, svc, body, 4<<20, "responses")
 }
 func (c *Client) embed(ctx context.Context, provider string, body []byte) (Result, error) {
 	svc := c.primary
 	if provider == "azure" {
 		svc = c.azure
 	}
-	return callAPI(ctx, svc, body, 1<<20, true)
+	return callAPI(ctx, svc, body, 1<<20, "embeddings")
 }
 
-func callAPI(ctx context.Context, svc *responses.ResponseService, body []byte, max int64, embedding bool) (Result, error) {
+func callAPI(ctx context.Context, svc *responses.ResponseService, body []byte, max int64, operation string) (Result, error) {
 	result := Result{}
 	if ctx.Err() != nil {
 		return result, ctx.Err()
@@ -152,11 +152,17 @@ func callAPI(ctx context.Context, svc *responses.ResponseService, body []byte, m
 	var raw *http.Response
 	opts := []option.RequestOption{option.WithRequestBody("application/json", body), option.WithResponseBodyInto(&raw), limit}
 	var err error
-	if embedding {
+	switch operation {
+	case "images/generations":
+		api := openai.NewImageService(svc.Options...)
+		_, err = api.Generate(ctx, openai.ImageGenerateParams{}, opts...)
+	case "embeddings":
 		api := openai.NewEmbeddingService(svc.Options...)
 		_, err = api.New(ctx, openai.EmbeddingNewParams{}, opts...)
-	} else {
+	case "responses":
 		_, err = svc.New(ctx, responses.ResponseNewParams{}, opts...)
+	default:
+		return result, ErrUnavailable
 	}
 	if raw != nil && raw.Body != nil {
 		raw.Body.Close()
