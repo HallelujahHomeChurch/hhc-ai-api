@@ -12,6 +12,7 @@ import mcp_release as mcp
 import nas_files_release as files
 import print_binding as printing
 import nas_service_release as nas
+import nas_rw_release as nas_rw
 import usage_release as usage
 import webui_account as ui
 import worker_release as worker
@@ -82,9 +83,11 @@ IMAGE_WEBUI_PROFILE["IMAGES_OPENAI_API_KEY"] = dict(name="IMAGES_OPENAI_API_KEY"
 PERSONAL_PRODUCTIVITY_UPDATES = ("native-official-personal-productivity", "native-official-personal-productivity-rollback")
 PERSONAL_PRODUCTIVITY_TOOLS = ("notes", "canvas", "calendar", "artifacts", "todos", "tasks")
 PERSONAL_PRODUCTIVITY_ENV = dict(name="ENABLE_TASKS", value="true")
+WEEKLY_UPDATES = ("native-official-weekly", "native-official-weekly-rollback")
+WEEKLY_ENV_NAMES = ("HHC_WEEKLY_READ_ENABLED", "HHC_WEEKLY_NAS_PATH")
 OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *INFERENCE_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
                     *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
-                    *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES)
+                    *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES, *WEEKLY_UPDATES, *nas_rw.STAGES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
 ALIASES = ["hhc-chat", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
 CALLER_ENV = {"AI_WEBUI_NATIVE_JWT_SECRET": "native-identity", "AI_WEBUI_ACCOUNT_ADMISSION_TOKEN": ADMISSION}
@@ -186,6 +189,26 @@ def image_model_metadata(enabled, productivity=False):
     if productivity:
         baseline["builtinTools"].update(dict.fromkeys(PERSONAL_PRODUCTIVITY_TOOLS, True))
     return COMPACT(baseline)
+
+
+def weekly_settings(path):
+    if not path:
+        return {}
+    parts = path.split("/")
+    require(len(path.encode("utf-8")) <= 4096 and len(parts) >= 4 and parts[:2] == ["", "文字事工"]
+            and parts[-1] == "published.json" and not any(c in path for c in ",*?\\%")
+            and all(c.isprintable() for c in path))
+    for part in parts[1:]:
+        require(part and part.strip() == part and not part.endswith(".") and part[0] not in "#@.$"
+                and part.lower() not in ("home", "homes", "docker", "system", "系統")
+                and not any(marker in part.lower() for marker in ("備份", "backup", "back-up", "back_up", "snapshot")))
+    return {key: dict(name=key, value=value) for key, value in zip(WEEKLY_ENV_NAMES, ("true", path))}
+
+
+def baseline_document_image(template, digest):
+    document = files.index(template["containers"])["document-worker"]
+    require(document["image"] == ui.image("document-worker", digest))
+    document["image"] = ui.image("document-worker", ui.BASELINE["document-worker"])
 
 
 def overlay(container, enabled, dest):
@@ -336,7 +359,7 @@ class Release:
         digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         return digest, body, projected
 
-    def active(self, apps, state, reverting=False, account_digest=None, inference_digest=None):
+    def active(self, apps, state, reverting=False, account_digest=None, inference_digest=None, documents_digest=None):
         for name, enabled in zip(ROLES, state):
             p = apps[name]["properties"]
             rev = read(self.sub, name, "/revisions/" + p["latestReadyRevisionName"])
@@ -344,14 +367,8 @@ class Release:
             digest = target if enabled else (API if name == "inference" else ACCOUNT)
             rollback = reverting and self.kind == name
             if name == "webui":
-                # Only pass a protected document digest after the profile check.
-                docs = None
-                if self.stage in OFFICIAL_UPDATES:
-                    docs = self.base.get("documents")
-                    if self.print_preview and account_digest == self.publication["api"]:
-                        docs = self.publication["documents"]
                 files.verify_active(rev, p["template"], digest, rollback,
-                                    chat_digest=self.images["webui"] if enabled else CHAT, document_digest=docs)
+                                    chat_digest=self.images["webui"] if enabled else CHAT, document_digest=documents_digest)
             else:
                 ui.serving(rev, digest, True, rollback)
                 live = rev["properties"]["template"]
@@ -398,9 +415,11 @@ class OfficialUpdate(Release):
         stage = env["STAGE"]
         require(stage in OFFICIAL_UPDATES)
         self.base = mcp.pin_json(env["OFFICIAL_RELEASE_BASE"])
-        require(self.base.keys() in ({"inference", "account", "chat"}, {"inference", "account", "chat", "documents"}) and all(
+        core = {"inference", "account", "chat"}
+        require(self.base.keys() in (core, core | {"documents"}) and all(
             isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin) for pin in self.base.values()))
-        runtime = {"api": self.base["inference"], "webui": self.base["chat"], "documents": publication["documents"]}
+        document_base = self.base.get("documents", ui.BASELINE["document-worker"])
+        runtime = {"api": self.base["inference"], "webui": self.base["chat"], "documents": document_base}
         super().__init__(dict(env, STAGE="native-official-webui"), runtime)
         self.stage = stage
         self.source = self.destination = NATIVE
@@ -417,11 +436,18 @@ class OfficialUpdate(Release):
         self.inference_refresh = stage in INFERENCE_REFRESH
         self.image_webui = stage in IMAGE_WEBUI_UPDATES
         self.personal_productivity = stage in PERSONAL_PRODUCTIVITY_UPDATES
+        self.nas_rw_update = stage in nas_rw.STAGES
+        self.nas_rw = nas_rw.binding(self.sub, env.get("NAS_RW_BINDING", ""))
+        require(not self.nas_rw_update or self.nas_rw.pins)
+        self.weekly = stage in WEEKLY_UPDATES
+        self.weekly_profile = weekly_settings(env.get("WEEKLY_NAS_PATH", ""))
+        require(not self.weekly or bool(self.weekly_profile))
         self.kind = "inference" if self.image_inference or self.inference_refresh else "webui"
         self.before = self.after = self.base["account"]
         self.inference_before = self.inference_after = self.base["inference"]
+        self.documents_before = self.documents_after = document_base
         self.delivery = stage in printing.STATES
-        self.cleanup = stage == printing.CLEANUP
+        self.cleanup = stage in (printing.CLEANUP, nas_rw.CLEANUP)
         raw = env.get("PRINT_RELAY_BINDING")
         require(not self.delivery or raw and "documents" in self.base)
         self.print_binding = printing.Binding(stage, self.sub, self.before, raw) if raw else None
@@ -435,7 +461,10 @@ class OfficialUpdate(Release):
             target = publication["api"]
             require(target != self.base["account"] and re.fullmatch("[0-9a-f]{64}", target))
             self.after = target
+            if self.print_preview:
+                self.documents_after = publication["documents"]
             if self.rollback:
+                self.documents_before, self.documents_after = self.documents_after, self.documents_before
                 self.before, self.after = self.after, self.before
         elif self.image_inference or self.inference_refresh:
             target = publication["api"]
@@ -443,12 +472,32 @@ class OfficialUpdate(Release):
             self.inference_after = target
             if self.rollback:
                 self.inference_before, self.inference_after = self.inference_after, self.inference_before
+        elif self.weekly and not self.rollback:
+            require(all(re.fullmatch("[0-9a-f]{64}", publication[key]) for key in ("api", "documents")))
+            self.after = publication["api"]
+            self.documents_after = publication["documents"]
 
     def verify(self, apps, state, account_digest=None, config=None, after=False, inference_digest=None):
         # The sharing profile is independently reversible. Account and MCP
         # configuration releases preserve either reviewed sharing state.
         baseline = deepcopy(apps)
-        containers = files.index(baseline["webui"]["properties"]["template"]["containers"])
+        rw_state = self.nas_rw.strip(baseline["webui"])
+        if self.nas_rw_update:
+            expected = {nas_rw.DEPLOY: ("off", "detached", "active"),
+                        nas_rw.ROLLBACK: ("active", "detached"), nas_rw.CLEANUP: ("detached", "off")}[self.stage]
+            require(rw_state == expected[-1] if after else rw_state in expected[:-1])
+        # Inference must never receive any NAS writer config, mount or identity.
+        inference = baseline["inference"]
+        require(self.nas_rw.role.lower() not in files.normalized_identity(inference["identity"])["userAssignedIdentities"])
+        require(not any(ref["name"] in nas_rw.NAMES or ref["identity"].lower() == self.nas_rw.role.lower()
+                        for ref in inference["properties"]["configuration"]["secrets"]))
+        for c in inference["properties"]["template"]["containers"]:
+            require(not any(e["name"] in nas_rw.ENV_NAMES or e.get("secretRef") in nas_rw.NAMES for e in c.get("env", [])))
+            require(not any(m.get("volumeName") == nas_rw.MOUNT["volumeName"] or m.get("mountPath") == nas_rw.MOUNT["mountPath"] for m in c.get("volumeMounts", []) or []))
+        require(not any(v["name"] == nas_rw.VOLUME["name"] or any(ref["secretRef"] in nas_rw.NAMES for ref in v.get("secrets", [])) for v in inference["properties"]["template"].get("volumes", []) or []))
+        template = baseline["webui"]["properties"]["template"]
+        baseline_document_image(template, self.documents_after if after else self.documents_before)
+        containers = files.index(template["containers"])
         chat = containers["chat"]
         account_env = containers["account"]["env"]
         attached = files.identity(self.sub, printing.ROLE).lower() in files.normalized_identity(
@@ -458,17 +507,20 @@ class OfficialUpdate(Release):
             self.print_binding.project(baseline["webui"], after)
         rest = json.dumps(baseline).lower()
         require(all(key not in rest for key in printing.Binding.reserved))
-        print_flag = files.index(account_env).get(PRINT_ENV["name"])
-        require(print_flag in (None, PRINT_ENV))
-        pin = self.base.get("documents", ui.BASELINE["document-worker"])
+        account = containers["account"]
+        account_entries = files.index(account["env"])
+        weekly_observed = {k: v for k, v in account_entries.items() if k in WEEKLY_ENV_NAMES}
+        require(weekly_observed in ({}, self.weekly_profile)
+                and all(k in WEEKLY_ENV_NAMES for k in account_entries if k.startswith("HHC_WEEKLY_")))
+        if self.weekly:
+            require(bool(weekly_observed) == (after != self.rollback))
+        require(not {"PRINT_RELAY_IP", "PRINT_C_PROFILE"}.intersection(account_entries))
+        print_observed = account_entries.get(PRINT_ENV["name"])
+        require(print_observed in (None, PRINT_ENV))
         if self.print_preview:
-            require(bool(print_flag) == (after != self.rollback))
-            if print_flag:
-                pin = self.publication["documents"]
-        require(containers["document-worker"]["image"] == ui.image("document-worker", pin))
-        containers["document-worker"]["image"] = ui.image("document-worker", ui.BASELINE["document-worker"])
-        if print_flag:
-            account_env.remove(PRINT_ENV)
+            require(bool(print_observed) == (after != self.rollback))
+        account["env"] = [entry for entry in account["env"] if entry["name"] not in WEEKLY_ENV_NAMES
+                          and entry["name"] != PRINT_ENV["name"]]
         observed = {k: v for k, v in files.index(chat["env"]).items() if k in SKILL_SHARING_ENV}
         require(observed in ({}, SKILL_SHARING_ENV))
         if self.skill_sharing:
@@ -535,6 +587,8 @@ class OfficialUpdate(Release):
             body = self.print_binding.patch(projected["webui"])
         elif self.config:
             body = self.config.patch(projected["webui"])
+        elif self.nas_rw_update:
+            body = self.nas_rw.patch(projected["webui"], self.stage)
         elif self.skill_sharing:
             template = projected["webui"]["properties"]["template"]
             chat = files.index(template["containers"])["chat"]
@@ -592,6 +646,17 @@ class OfficialUpdate(Release):
             image_enabled = entries["ENABLE_IMAGE_GENERATION"]["value"] == "true"
             entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(image_enabled, not self.rollback)
             body = {"properties": {"template": template}}
+        elif self.weekly:
+            template = projected["webui"]["properties"]["template"]
+            containers = files.index(template["containers"])
+            account = containers["account"]
+            if self.rollback:
+                account["env"] = [entry for entry in account["env"] if entry["name"] not in WEEKLY_ENV_NAMES]
+            else:
+                account["image"] = ui.image("account", self.after)
+                containers["document-worker"]["image"] = ui.image("document-worker", self.documents_after)
+                account["env"].extend(deepcopy(list(self.weekly_profile.values())))
+            body = {"properties": {"template": template}}
         else:
             template = projected["webui"]["properties"]["template"]
             containers = files.index(template["containers"])
@@ -599,16 +664,15 @@ class OfficialUpdate(Release):
             if self.print_preview:
                 if self.rollback:
                     containers["account"]["env"].remove(PRINT_ENV)
-                    pin = self.base.get("documents", ui.BASELINE["document-worker"])
                 else:
                     containers["account"]["env"].append(deepcopy(PRINT_ENV))
-                    pin = self.publication["documents"]
-                containers["document-worker"]["image"] = ui.image("document-worker", pin)
+                containers["document-worker"]["image"] = ui.image("document-worker", self.documents_after)
             body = {"properties": {"template": template}}
         self.verify(projected, NATIVE, self.after, self.config, after=True, inference_digest=self.inference_after)
         evidence = [self.sha, self.stage, self.publication, self.base, self.pins, body,
                     self.config.current.pins if self.config else None,
-                    self.config.desired.pins if self.config else None] + [snapshot(apps[k]) for k in ROLES]
+                    self.config.desired.pins if self.config else None,
+                    self.nas_rw.pins] + [snapshot(apps[k]) for k in ROLES]
         if self.delivery:
             # The ARM assignment body names the resource, not the current identity.
             evidence.append(self.print_binding.ids)
@@ -622,7 +686,11 @@ class OfficialUpdate(Release):
         if self.delivery:
             self.print_binding.verify_role(b.az("identity", "show", "--resource-group", b.GROUP,
                                                 "--name", "hhc-ai-api-" + printing.ROLE))
-        self.active(apps, NATIVE, self.rollback, self.before, self.inference_before)
+        if self.nas_rw.pins and (self.nas_rw_update or self.nas_rw.state(apps["webui"]) != "off"):
+            actual = b.az("identity", "show", "--name", "hhc-ai-api-" + nas_rw.ROLE, "--resource-group", b.GROUP)
+            require(actual["id"].lower() == self.nas_rw.role.lower() and
+                    all(actual[k] == self.nas_rw.pins[k] for k in mcp.IDS))
+        self.active(apps, NATIVE, self.rollback, self.before, self.inference_before, self.documents_before)
         if self.cleanup:
             mcp.only_current(read(self.sub, "webui", "/revisions"),
                              apps["webui"]["properties"]["latestReadyRevisionName"])
@@ -644,7 +712,8 @@ class OfficialUpdate(Release):
                 expected[2] = p["latestReadyRevisionName"]
             require(snapshot(current[k]) == expected)
         self.verify(current, NATIVE, self.after, self.config, after=True, inference_digest=self.inference_after)
-        self.active(current, NATIVE, account_digest=self.after, inference_digest=self.inference_after)
+        self.active(current, NATIVE, account_digest=self.after, inference_digest=self.inference_after,
+                    documents_digest=self.documents_after)
         if self.cleanup:
             mcp.only_current(read(self.sub, "webui", "/revisions"), p["latestReadyRevisionName"])
         return True
@@ -699,10 +768,16 @@ def main():
     elif isinstance(release, OfficialUpdate) and release.image_webui:
         print("Native image generation chat settings only;", "removed" if release.rollback else "enabled")
         print("Preserve all images, settings outside this profile and native image inference pin.")
+    elif isinstance(release, OfficialUpdate) and release.nas_rw_update:
+        print("NAS RW pilot configuration only; preserve all images, other profiles and RO bindings.")
+        print("Only account receives the dedicated mount and environment. Rollback removes them; cleanup detaches pinned refs and identity after older revisions are inactive.")
     elif isinstance(release, OfficialUpdate) and release.personal_productivity:
         print("Native personal productivity categories only;", "removed" if release.rollback else "enabled",
               list(PERSONAL_PRODUCTIVITY_TOOLS), PERSONAL_PRODUCTIVITY_ENV["name"])
         print("Preserve all images, other model categories, sharing and settings.")
+    elif isinstance(release, OfficialUpdate) and release.weekly:
+        print("Published weekly reader only;", "disabled" if release.rollback else "enabled", list(WEEKLY_ENV_NAMES))
+        print("Preserve inference, official chat, existing print profile, storage and identities.")
     elif isinstance(release, OfficialUpdate):
         print("Account sidecar image only; inference, chat, identities and all bindings pinned.")
     else:

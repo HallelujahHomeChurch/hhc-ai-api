@@ -1,7 +1,7 @@
 #!/bin/sh
 # No network interface except loopback, no mounts or writable filesystem.
 set -eu
-worker=$(docker run -d --read-only --network none hhc-ai-documents:check)
+worker=$(docker run -d --read-only --network none "${DOCUMENT_TEST_IMAGE:-hhc-ai-documents:check}")
 trap 'docker rm -f "$worker" >/dev/null' EXIT
 docker exec -i "$worker" python -IB - <<'PY'
 import http.client, json, socket, time
@@ -27,5 +27,8 @@ for kind in ("docx","pptx","xlsx","chart"):
     text=convert({"kind":"xlsx" if kind=="chart" else kind,"data":raw})["text"]
     assert "total" in text
 convert({"kind":"pdf","data":"bm90IHZhbGlk"},422)
+conn=http.client.HTTPConnection("127.0.0.1",8084,timeout=10)
+conn.request("POST","/weekly/query",'{"issue":"latest"}',{"Content-Type":"application/json"})
+assert conn.getresponse().status==422  # No published snapshot has been delivered.
 print("Document worker, loopback conversion and invalid input rejection verified")
 PY

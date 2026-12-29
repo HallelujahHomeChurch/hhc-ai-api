@@ -51,6 +51,7 @@ type accessGate struct {
 	proposals      agentProposals
 	desk           *desk
 	nas            *nasWorkspace
+	nasRW          *nasRWCore
 	origin, secret string
 	initial        bool
 	client         *http.Client
@@ -609,6 +610,9 @@ func webuiAccess() error {
 		return err
 	}
 	if err := g.initNativeMCP(os.Getenv); err != nil {
+		return err
+	}
+	if err := g.initNASRW(); err != nil {
 		return err
 	}
 	var ingress http.Handler = gatewayOnly(g)

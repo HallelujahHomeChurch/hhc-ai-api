@@ -249,13 +249,17 @@ func (s *nasSession) valid(f nasFile) bool {
 }
 
 func (s *nasSession) candidate(f nasFile) bool {
+	ext := strings.ToLower(path.Ext(f.Path))
+	return (ext == ".pdf" || ext == ".docx") && s.fileCandidate(f)
+}
+
+func (s *nasSession) fileCandidate(f nasFile) bool {
 	a := f.Additional
 	if s.service && (!nasROPath(f.Path) || (a.Mount != nil && *a.Mount != "") || a.Real != "/volume1"+f.Path) {
 		return false
 	}
-	ext := strings.ToLower(path.Ext(f.Path))
 	return f.IsDir != nil && !*f.IsDir && nasPath(f.Path) && strings.HasPrefix(f.Path, s.root+"/") &&
-		(ext == ".pdf" || ext == ".docx") && a.Size > 0 && a.Size <= maxFile && a.Time.Mtime > 0 &&
+		a.Size > 0 && a.Size <= maxFile && a.Time.Mtime > 0 &&
 		strings.HasSuffix(a.Real, f.Path) && nasVolume.MatchString(strings.TrimSuffix(a.Real, f.Path))
 }
 
@@ -347,7 +351,11 @@ func (s *nasSession) unchanged(ctx context.Context, f nasFile) bool {
 		return false
 	}
 	g := r.Data.Files[0]
-	return s.valid(g) && g.Path == f.Path && g.Additional.Real == f.Additional.Real && g.Additional.Size == f.Additional.Size && g.Additional.Time == f.Additional.Time
+	return s.valid(g) && sameNASFile(g, f)
+}
+
+func sameNASFile(g, f nasFile) bool {
+	return g.Path == f.Path && g.Additional.Real == f.Additional.Real && g.Additional.Size == f.Additional.Size && g.Additional.Time == f.Additional.Time
 }
 
 // A handle authorizes a single selection attempt. Metadata checks catch

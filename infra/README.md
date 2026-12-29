@@ -316,6 +316,11 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 | `native-official-image-inference-rollback` | 確認 WebUI 圖生已關閉，移除推論 flag 並回復原 inference 映像。 |
 | `native-official-personal-productivity` | 開啟 chat 原生筆記、畫布、行事曆、成品、待辦和資料夾任務的工具類別及 `ENABLE_TASKS=true`。 |
 | `native-official-personal-productivity-rollback` | 恢復六個模型工具類別及原任務設定，保留原生已儲存的資料。 |
+| `native-official-nas-rw` | 只在 account 啟用核准 NAS RW pilot，加入專用身分、六筆固定 secret references、專用 mount 及五個環境欄位。映像、RO 與其他功能不變。 |
+| `native-official-nas-rw-rollback` | 先移除 account 的 RW 環境與 mount，保留既有加密備份及 app-level 身分和固定 references。 |
+| `native-official-nas-rw-cleanup` | 確認只有無 RW mount 的目前修訂版仍 active 後，才移除專用身分和六筆 references。 |
+| `native-official-weekly` | 已驗收固定 NAS 快照和現有中繼後，以 main 收據更新必要的 account、document-worker 映像，並僅啟用兩項原生週報查詢設定。映像已吻合時只有設定變更。 |
+| `native-official-weekly-rollback` | 撤回兩項週報查詢設定，保留目前已驗收映像和其他功能。 |
 
 Skill 分享階段使用同一份目前 main 發布收據及 `AI_NATIVE_OFFICIAL_BASE`。唯一差異為 `USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_SHARING=true` 和 `USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING=true`。不修改任何 Skill、既有分享授權、其他功能設定或程式映像；兩項分享設定必須同時存在或同時省略。回復只撤回分享能力，已由本人建立的授權可由本人撤回。Account-only 與 MCP config-only 階段保持目前的完整分享設定。驗收使用本人合成 Skill 的 `user:* read` 授權，確認其他同工只能讀取該 Skill、匿名拒絕及其他私人 Skill 不受影響。
 
@@ -326,6 +331,10 @@ Skill 分享階段使用同一份目前 main 發布收據及 `AI_NATIVE_OFFICIAL
 圖生推論階段須先確認 OpenAI 模型實際可用及原共用預算契約，以正式 main 收據的 API 摘要進行唯讀預覽、核准切換及實測，先記錄原 `AI_NATIVE_OFFICIAL_BASE.inference`。驗收成功後將該欄位更新為新版摘要，才進入 WebUI 圖生設定預覽。只開啟原生 `ENABLE_IMAGE_GENERATION`、`USER_PERMISSIONS_FEATURES_IMAGE_GENERATION` 及 `DEFAULT_MODEL_METADATA` 的 image_generation capability/category，沿用現有預設功能選取（不預設開啟圖生）；引擎 openai、模型 gpt-image-2.6-flare、1024×1024、quality low、`IMAGES_OPENAI_API_BASE_URL` 指向既有原生 AI API、現有 native-embedding 憑證參照、`ENABLE_IMAGE_EDIT=false`。如需回復先執行 WebUI rollback，維持新版 inference pin 直到 WebUI 已驗收關閉；再還原原 inference baseline pin 並以同一收據預覽 inference rollback。其餘原生設定發布接受並保留已核准的圖生狀態。全部階段不取得 Key Vault 實際憑證內容。
 
 個人生產力階段同樣維持現行映像及 `AI_NATIVE_OFFICIAL_BASE`，只更新 `DEFAULT_MODEL_METADATA.builtinTools` 中的 `notes`、`canvas`、`calendar`、`artifacts`、`todos`、`tasks` 六個類別與新增 `ENABLE_TASKS=true`。圖生和生產力配置可獨立開關，保留其餘模型欄位及使用者權限。原生工具以目前發起者的帳號和資料夾授權存取內容，既有個人資料和分享授權不變，回復不刪資料。
+
+NAS RW pilot 先沿用 `native-official-account` 發布支援程式，這時尚未接入 RW。完成 [NAS RW](../MCP.md#nas-受控寫入分階段預設停用) 的單表 migration、憑證交付、身分授權、主 Bastion relay 與隔離 ACL 檢查後，更新已驗收 `AI_NATIVE_OFFICIAL_BASE`。提供受保護 environment secret `AI_NAS_RW_BINDING`，JSON 精確欄位 `clientId`、`principalId`、`scope`、`relay`、`versions`。`scope` 只接受原隔離驗收子樹的既核對 SHA-256；`relay` 為主 Bastion 的 private IPv4，`versions` 只含 `password`、`server-ca`、`client-cert`、`client-key`、`database-url`、`data-key` 六筆固定的 32 位十六進位版本，均位於 `hhc-ai-nas-kv`。`native-official-nas-rw` 預覽只顯示摘要和預期資源變更，核准 SHA-256 後才配置 account。所有其他正式 native 更新須保留已驗收 RW projection，不能在 chat、inference 或 document worker 掛用此身分或憑證。回復時先 `native-official-nas-rw-rollback`，核對關閉 RW 工具及原 RO，再待舊 revisions 皆 inactive 執行 `native-official-nas-rw-cleanup`；保留 `AI_NAS_RW_BINDING` 直到清理完成並驗收。此流程不建表、不建立 Key Vault 秘密、不取得任何實際憑證、不改 NAS 或 Tailscale；那些步驟分開審查。離線回歸使用 `python3 -B infra/test_native_rollout.py`。
+
+週報階段使用同一份受保護的 `AI_NATIVE_OFFICIAL_BASE`。可另加第四欄 `documents` 記錄當前 `document-worker` 的已驗收映像 SHA-256；原三欄格式仍使用原固定文件映像。文件映像 pin 與列印開關彼此獨立。依 [原始週報交付](../MCP.md#原-telegram-weekly-reader-已發布週報查詢) 驗收快照及 Bastion 唯一檔案設定後，才將核准的 NAS 絕對路徑設定至受保護 `AI_WEEKLY_NAS_PATH` 並進行預覽。預覽只更新要使用的 account、document-worker 摘要及 `HHC_WEEKLY_READ_ENABLED=true`、`HHC_WEEKLY_NAS_PATH` 兩項設定；保留列印是否已啟用、原生聊天功能設定、推論及所有綁定。驗查實際活動修訂、版本和來源後更新 `AI_NATIVE_OFFICIAL_BASE.account` 與 `.documents`。回復使用當前基準及相同核准路徑，移除兩項週報設定以停用，保留現行映像、列印與資料。其餘原生階段會依相同受保護路徑核對完整週報設定並原樣保留，不印出路徑。缺少實際資料來源或中繼驗收時不得依這個預覽啟用。
 
 MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 Canva](#共用-mcp-設定更新及-canva) 的固定版本和更新順序。新的設定可重用同一份成功的目前 main 發布收據，無須再次發布程式映像。各階段先唯讀預覽，核准精確 SHA-256 後由受保護的發布流程執行，核對兩個 App、有效修訂版、所有未變更的設定及預期變更。
 

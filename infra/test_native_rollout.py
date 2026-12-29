@@ -575,6 +575,158 @@ class Native(unittest.TestCase):
         with self.assertRaises(ValueError):
             account.preview(drift)
 
+    def test_official_weekly_independent_document_pin_and_flags(self):
+        self.advance("inference")
+        self.advance("webui")
+        for stage in ("skill-sharing", "background-tasks", "attachment-capacity", "personal-productivity"):
+            self.apps=self.official_update(stage).preview(self.apps)[2]
+        path="/文字事工/fixture-weekly/published.json"
+        profile=n.weekly_settings(path)
+        old_pins={"inference":IMAGES["api"],"account":IMAGES["api"],"chat":IMAGES["webui"]}
+        new_pins={**old_pins,"account":"d2"*32,"documents":"d4"*32}
+        with self.assertRaises(ValueError):
+            self.official_update("weekly")
+        for invalid in ("/文字事工/published.json","/elsewhere/fixture/published.json","/文字事工/backup/published.json",
+                        "/文字事工/fixture/../published.json","/文字事工/fixture/other.json"):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                self.official_update("weekly",WEEKLY_NAS_PATH=invalid)
+        # Existing document digest and print enablement are independent, and
+        # the legacy three-key base still means the original document digest.
+        for documents_pin in (None,"d8"*32):
+            for print_enabled in (False,True):
+                with self.subTest(documents_pin=documents_pin,print_enabled=print_enabled):
+                    original=deepcopy(self.apps)
+                    pins=old_pins.copy()
+                    if documents_pin is not None:
+                        pins["documents"]=documents_pin
+                        container(original,"webui","document-worker")["image"]=n.ui.image("document-worker",documents_pin)
+                    if print_enabled:
+                        container(original,"webui","account")["env"].append(deepcopy(n.PRINT_ENV))
+                    enable=self.official_update("weekly",OFFICIAL_RELEASE_BASE=json.dumps(pins),WEEKLY_NAS_PATH=path)
+                    digest,body,enabled=enable.preview(original)
+                    expected=deepcopy(original)
+                    account=container(expected,"webui","account")
+                    account["image"]=n.ui.image("account","d2"*32)
+                    account["env"].extend(deepcopy(list(profile.values())))
+                    container(expected,"webui","document-worker")["image"]=n.ui.image("document-worker","d4"*32)
+                    self.assertEqual(enabled,expected)
+                    self.assertEqual(body,{"properties":{"template":expected["webui"]["properties"]["template"]}})
+                    self.assertEqual(digest,enable.preview(original)[0])
+                    other=self.official_update("weekly",OFFICIAL_RELEASE_BASE=json.dumps(pins),WEEKLY_NAS_PATH=path.replace("fixture-weekly","revised"))
+                    self.assertNotEqual(digest,other.preview(original)[0])
+                    with self.assertRaises(ValueError):
+                        enable.preview(enabled)
+                    options=dict(OFFICIAL_RELEASE_BASE=json.dumps(new_pins),WEEKLY_NAS_PATH=path)
+                    disable=self.official_update("weekly-rollback",**options)
+                    rolled=disable.preview(enabled)[2]
+                    expected_rollback=deepcopy(expected)
+                    container(expected_rollback,"webui","account")["env"]=[entry for entry in account["env"] if entry["name"] not in profile]
+                    self.assertEqual(rolled,expected_rollback)
+                    # The same published images can re-enable the exact two
+                    # flags without churning any container digest.
+                    self.assertEqual(self.official_update("weekly",**options).preview(rolled)[2],enabled)
+                    for stage in ("skill-sharing-rollback","background-tasks-rollback","attachment-capacity-rollback","personal-productivity-rollback","image-inference"):
+                        next_apps=self.official_update(stage,**options).preview(enabled)[2]
+                        self.assertEqual(container(next_apps,"webui","account"),container(enabled,"webui","account"))
+                        self.assertEqual(container(next_apps,"webui","document-worker"),container(enabled,"webui","document-worker"))
+                    config=self.official_update("mcp-config",MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16}),**options)
+                    self.assertEqual(container(config.preview(enabled)[2],"webui","account"),container(enabled,"webui","account"))
+                    # Any incomplete, broadened or changed path profile and
+                    # any document pin drift must fail on an unrelated stage.
+                    sharing=self.official_update("skill-sharing-rollback",**options)
+                    for flag,value in (("HHC_WEEKLY_READ_ENABLED","false"),("HHC_WEEKLY_NAS_PATH",path.replace("fixture-weekly","other"))):
+                        drift=deepcopy(enabled)
+                        n.files.index(container(drift,"webui","account")["env"])[flag]["value"]=value
+                        with self.assertRaises(ValueError):
+                            sharing.preview(drift)
+                    drift=deepcopy(enabled)
+                    container(drift,"webui","account")["env"].append(dict(name="HHC_WEEKLY_OTHER",value="unexpected"))
+                    with self.assertRaises(ValueError):
+                        sharing.preview(drift)
+                    drift=deepcopy(enabled)
+                    container(drift,"webui","document-worker")["image"]=n.ui.image("document-worker","d8"*32)
+                    with self.assertRaises(ValueError):
+                        sharing.preview(drift)
+                    with self.assertRaises(ValueError):
+                        self.official_update("skill-sharing-rollback",OFFICIAL_RELEASE_BASE=json.dumps(new_pins)).preview(enabled)
+
+    def test_official_weekly_readiness_document_worker_revision(self):
+        self.advance("inference")
+        self.advance("webui")
+        release=self.official_update("weekly",WEEKLY_NAS_PATH="/文字事工/fixture-weekly/published.json")
+        projected=release.preview(self.apps)[2]
+        observed=deepcopy(projected)
+        observed["webui"]["properties"].update(latestReadyRevisionName="hhc-webui--weekly",latestRevisionName="hhc-webui--weekly")
+        revision_drift=False
+
+        def read(sub, kind, path=""):
+            app=observed[kind]
+            if path:
+                template=deepcopy(app["properties"]["template"])
+                if revision_drift and kind=="webui":
+                    n.files.index(template["containers"])["document-worker"]["image"]=n.ui.image("document-worker","f0"*32)
+                return {"properties":{"active":True,"trafficWeight":100,"healthState":"Healthy","template":template}}
+            return deepcopy(app)
+
+        with patch.object(n,"read",read):
+            self.assertTrue(release.ready(projected))
+            revision_drift=True
+            with self.assertRaises(ValueError):
+                release.ready(projected)
+
+    def test_official_weekly_reviewed_digest_and_private_path(self):
+        self.advance("inference")
+        self.advance("webui")
+        publication={"api":"d2"*32,"webui":"d3"*32,"documents":"d4"*32}
+        pins=json.dumps({"inference":IMAGES["api"],"account":IMAGES["api"],"chat":IMAGES["webui"]})
+        path="/文字事工/fixture-weekly/published.json"
+        receipt="\n".join(n.ui.image(k,publication[n.ui.KINDS[k]]) for k in ("account","document-worker","chat"))
+        original=deepcopy(self.apps)
+
+        def read(sub,kind,route=""):
+            app=self.apps[kind]
+            if route:
+                return {"properties":{"active":True,"trafficWeight":100,"healthState":"Healthy",
+                                      "template":deepcopy(app["properties"]["template"])}}
+            return deepcopy(app)
+
+        def az(*args):
+            if args[0]=="account":
+                return {"id":SUB}
+            self.assertEqual(args[0],"identity")
+            role=args[args.index("--name")+1].removeprefix("hhc-ai-api-")
+            ids={"runtime":prior.MCP_IDS,"caller-webui":prior.CALLER_IDS,"webui-mcp":prior.MCP_IDS,
+                 "nas-files":json.loads(self.protected["NAS_BINDING"])}[role]
+            return dict(id=n.files.identity(SUB,role),**ids)
+
+        def apply(url,body):
+            self.assertEqual(url,n.url(SUB,"webui"))
+            self.assertEqual(set(body["properties"]),{"template"})
+            p=self.apps["webui"]["properties"]
+            p["template"]=deepcopy(body["properties"]["template"])
+            p["latestReadyRevisionName"]=p["latestRevisionName"]="hhc-webui--weekly"
+            self.assertEqual(self.apps["inference"],original["inference"])
+            self.assertEqual(container(self.apps,"webui","chat"),container(original,"webui","chat"))
+
+        env=dict(self.protected,STAGE="native-official-weekly",REVIEWED="",OFFICIAL_RELEASE_BASE=pins,WEEKLY_NAS_PATH=path)
+        with patch.dict(os.environ,env),patch.object(n,"read",read),patch.object(n.b,"az",az), \
+             patch.object(n.files,"patch",side_effect=apply) as write, \
+             patch.object(n.Path,"read_text",lambda p:prior.SHA if p.name=="revision" else receipt), \
+             redirect_stdout(io.StringIO()) as out:
+            n.main()
+            digest=out.getvalue().strip().split()[-1]
+            self.assertRegex(digest,"^[0-9a-f]{64}$")
+            self.assertNotIn(path,out.getvalue())
+            os.environ["REVIEWED"]="0"*64
+            with self.assertRaises(ValueError):
+                n.main()
+            write.assert_not_called()
+            os.environ["REVIEWED"]=digest
+            n.main()
+            write.assert_called_once()
+            self.assertNotIn(path,out.getvalue())
+        self.assertEqual(n.files.index(container(self.apps,"webui","account")["env"])["HHC_WEEKLY_NAS_PATH"]["value"],path)
+
     def test_official_image_inference_readiness(self):
         self.advance("inference")
         self.advance("webui")
@@ -621,6 +773,148 @@ class Native(unittest.TestCase):
             self.assertTrue(cleanup.ready(projected))
             with patch.dict(observed["inference"]["properties"]["configuration"],activeRevisionsMode="Multiple"), self.assertRaises(ValueError):
                 cleanup.ready(projected)
+
+    def test_official_nas_rw_config_only(self):
+        self.advance("inference")
+        self.advance("webui")
+        # Preserve all independently reviewed #58 profiles, including the
+        # active image inference revision, through the NAS config-only step.
+        apps = self.apps
+        for stage in ("skill-sharing", "background-tasks", "attachment-capacity", "personal-productivity", "image-inference"):
+            apps = self.official_update(stage).preview(apps)[2]
+        pin = json.dumps({"inference":"d2"*32,"account":IMAGES["api"],"chat":IMAGES["webui"]})
+        apps = self.official_update("image-webui", OFFICIAL_RELEASE_BASE=pin).preview(apps)[2]
+        original = deepcopy(apps)
+        raw = json.dumps({"clientId":"c1"*4+"-aaaa-4aaa-8aaa-"+"a"*12,
+                          "principalId":"c2"*4+"-bbbb-4bbb-8bbb-"+"b"*12,
+                          "scope":"/fixture/pilot", "relay":"10.0.0.9",
+                          "versions":{slot: str(i+1)*32 for i,slot in enumerate(n.nas_rw.SLOTS)}})
+        with patch.object(n.nas_rw,"PILOT_SCOPE_HASH",prior.service.sha("/fixture/pilot")):
+            bindings = dict(OFFICIAL_RELEASE_BASE=pin, NAS_RW_BINDING=raw)
+            release = self.official_update("nas-rw", **bindings)
+            digest, body, enabled = release.preview(apps)
+            self.assertEqual(apps, original)
+            self.assertEqual(digest, release.preview(original)[0])
+            self.assertEqual(enabled["inference"], original["inference"])
+            self.assertEqual(container(enabled,"webui","chat"),container(original,"webui","chat"))
+            self.assertEqual(container(enabled,"webui","document-worker"),container(original,"webui","document-worker"))
+            account = container(enabled,"webui","account")
+            self.assertEqual(account["image"],container(original,"webui","account")["image"])
+            self.assertEqual(account["env"],container(original,"webui","account")["env"]+release.nas_rw.env)
+            self.assertEqual(account["volumeMounts"],container(original,"webui","account")["volumeMounts"]+[n.nas_rw.MOUNT])
+            p = enabled["webui"]["properties"]
+            self.assertEqual(p["template"]["volumes"],original["webui"]["properties"]["template"]["volumes"]+[n.nas_rw.VOLUME])
+            role = release.nas_rw.role
+            self.assertEqual(body["identity"]["userAssignedIdentities"][role], {})
+            self.assertEqual(p["configuration"]["secrets"][-6:],release.nas_rw.refs)
+            self.assertEqual(p["configuration"]["identitySettings"][-1],release.nas_rw.setting)
+            self.assertEqual(set(body["properties"]),{"template","configuration"})
+            # Future account-image and other native profile releases must
+            # preserve the active RW projection exactly, without regranting.
+            image = self.official_update("account",**bindings).preview(enabled)[2]
+            self.assertEqual(release.nas_rw.state(image["webui"]),"active")
+            self.assertEqual(image["webui"]["properties"]["configuration"],p["configuration"])
+            self.assertEqual(self.official_update("skill-sharing-rollback",**bindings).preview(enabled)[2]["webui"]["identity"],enabled["webui"]["identity"])
+            config = self.official_update("mcp-config",**bindings,
+                MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16})).preview(enabled)[2]
+            self.assertEqual(release.nas_rw.state(config["webui"]),"active")
+            # Print rollout and its receipt-bound rollback keep the NAS grant.
+            proof = self.official_update("print-preview", **bindings).preview(enabled)[2]
+            self.assertEqual(self.official_update("print-preview-rollback", **bindings).preview(proof)[2], enabled)
+            # A newer weekly release moves both sidecar and document images.
+            # Undoing either reader setting or the writer mount cannot put an
+            # older image back, remove proofing or expose a physical printer.
+            pins = dict(json.loads(pin), account="d2"*32, documents="d4"*32)
+            options = dict(bindings, OFFICIAL_RELEASE_BASE=json.dumps(pins),
+                           WEEKLY_NAS_PATH="/文字事工/fixture-weekly/published.json")
+            weekly = n.OfficialUpdate(dict(self.protected, **options, STAGE="native-official-weekly"),
+                                      {"api":"f2"*32, "webui":"f3"*32, "documents":"f4"*32})
+            combined = weekly.preview(proof)[2]
+            self.assertEqual(release.nas_rw.state(combined["webui"]), "active")
+            options["OFFICIAL_RELEASE_BASE"] = json.dumps(dict(pins, account="f2"*32, documents="f4"*32))
+            def project(stage, current):
+                return self.official_update(stage, **options).preview(current)[2]
+            # Synthetic projection only. A binding in protected settings must
+            # leave proof-only paths unchanged until a separate delivery stage.
+            options["PRINT_RELAY_BINDING"] = json.dumps(dict(
+                clientId="abcabcab-aaaa-aaaa-aaaa-aaaaaaaaaaaa", principalId="bcabcabc-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                versions={k:v*32 for k,v in zip(n.files.FILES,"abc")}, relay="10.9.9.9", profile="ac"*32))
+            delivery = project("print-delivery", combined)
+            # #63 inference refresh is image-only even with every independently
+            # enabled reader, writer, proof, delivery mount and model profile.
+            refresh_env = dict(self.protected, **options, STAGE="native-official-inference-refresh")
+            publication = {"api":"e3"*32, "webui":"e4"*32, "documents":"e5"*32}
+            refresh = n.OfficialUpdate(refresh_env, publication)
+            digest, body, refreshed = refresh.preview(delivery)
+            expected_refresh = deepcopy(delivery)
+            container(expected_refresh,"inference","inference")["image"] = n.ui.image("inference",publication["api"])
+            self.assertEqual(refreshed,expected_refresh)
+            self.assertEqual(body,{"properties":{"template":expected_refresh["inference"]["properties"]["template"]}})
+            self.assertEqual(digest,refresh.preview(delivery)[0])
+            refresh_rollback = n.OfficialUpdate(dict(refresh_env,STAGE="native-official-inference-refresh-rollback"), publication)
+            self.assertEqual(refresh_rollback.preview(refreshed)[2],delivery)
+            def undo_print(current):
+                return project("print-delivery-cleanup", project("print-delivery-rollback", current))
+            self.assertEqual(undo_print(delivery), combined)
+            self.assertEqual(undo_print(project("weekly-rollback", delivery)), project("weekly-rollback", combined))
+            self.assertEqual(undo_print(project("nas-rw-cleanup", project("nas-rw-rollback", delivery))),
+                             project("nas-rw-cleanup", project("nas-rw-rollback", combined)))
+            restored = project("nas-rw-cleanup", project("nas-rw-rollback", project("weekly-rollback", combined)))
+            self.assertEqual(project("weekly-rollback", project("nas-rw-cleanup", project("nas-rw-rollback", combined))), restored)
+            expected = deepcopy(original)
+            container(expected,"webui","account")["env"].append(n.PRINT_ENV)
+            container(expected,"webui","account")["image"] = n.ui.image("account", "f2"*32)
+            container(expected,"webui","document-worker")["image"] = n.ui.image("document-worker", "f4"*32)
+            self.assertEqual(restored, expected)
+            with self.assertRaises(ValueError):
+                self.official_update("print-preview-rollback", **bindings).preview(combined)
+            rollback = self.official_update("nas-rw-rollback",**bindings)
+            _, undo, detached = rollback.preview(enabled)
+            self.assertEqual(set(undo["properties"]),{"template"})
+            self.assertEqual(detached["webui"]["properties"]["template"],original["webui"]["properties"]["template"])
+            self.assertEqual(detached["webui"]["properties"]["configuration"],p["configuration"])
+            cleanup = self.official_update("nas-rw-cleanup",**bindings)
+            _, remove, final = cleanup.preview(detached)
+            self.assertEqual(final,original)
+            current = detached["webui"]["properties"]["latestReadyRevisionName"]
+            live = dict(name=current, properties=dict(active=True))
+            old = dict(name="older", properties=dict(active=True))
+            revisions = dict(value=[live, old])
+            def read_fixture(sub, kind, path=""):
+                return deepcopy(revisions if path == "/revisions" else detached[kind])
+            pins = json.loads(raw)
+            def identity_fixture(*args):
+                require_name = args[args.index("--name")+1]
+                self.assertEqual(require_name,"hhc-ai-api-nas-rw")
+                return dict(id=role, **{k:pins[k] for k in n.mcp.IDS})
+            with patch.object(n,"read",read_fixture), patch.object(cleanup,"verify_roles"), patch.object(cleanup,"active"), patch.object(n.b,"az",identity_fixture):
+                with self.assertRaises(ValueError):
+                    cleanup.prepare()
+                old["properties"]["active"] = False
+                self.assertEqual(cleanup.prepare()[2],final)
+            self.assertEqual(remove["identity"]["userAssignedIdentities"][role],None)
+            self.assertEqual(set(remove["properties"]),{"configuration"})
+            for stage,state in (("nas-rw",enabled),("nas-rw-rollback",original),("nas-rw-cleanup",enabled),("nas-rw-cleanup",original)):
+                with self.assertRaises(ValueError):
+                    self.official_update(stage,**bindings).preview(state)
+            for mutate in (
+                lambda a: container(a,"webui","account")["env"][-1].update(secretRef="wrong"),
+                lambda a: container(a,"webui","chat")["env"].append(dict(name="EXTRA",secretRef="nas-rw-password")),
+                lambda a: a["webui"]["properties"]["configuration"]["secrets"][-1].update(keyVaultUrl="https://wrong.invalid"),
+                lambda a: a["webui"]["properties"]["configuration"]["identitySettings"][-1].update(lifecycle="All"),
+                lambda a: a["webui"]["properties"]["template"]["volumes"][-1]["secrets"][0].update(path="wrong"),
+                lambda a: a["webui"]["identity"]["userAssignedIdentities"][role].update(principalId="unexpected"),
+            ):
+                drift = deepcopy(enabled)
+                mutate(drift)
+                with self.assertRaises(ValueError):
+                    rollback.preview(drift)
+            with self.assertRaises(ValueError):
+                self.official_update("account",OFFICIAL_RELEASE_BASE=pin).preview(enabled)
+            changed = json.loads(raw)
+            changed["scope"] = "/fixture/wider"
+            with self.assertRaises(ValueError):
+                self.official_update("nas-rw",OFFICIAL_RELEASE_BASE=pin,NAS_RW_BINDING=json.dumps(changed))
 
     def test_official_account_review_receipt(self):
         self.advance("inference")

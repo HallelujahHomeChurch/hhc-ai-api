@@ -48,6 +48,7 @@ type agentProposal struct {
 	expires               time.Time
 	operation, printID    string
 	line                  agentRow
+	nasWrite              *nasRWPlan
 }
 type agentProposals struct {
 	mu        sync.Mutex
@@ -74,12 +75,17 @@ func (p *agentProposals) exchange(owner [32]byte, ticket string, proposal agentP
 		delete(p.bySession, k)
 		return v, true
 	}
+	nasPlans := 0
 	for k, v := range p.bySession {
 		if v.owner == owner {
 			delete(p.bySession, k)
+		} else if v.nasWrite != nil {
+			nasPlans++
 		}
 	}
-	if len(p.bySession) >= 512 {
+	// NAS proposals retain bounded original and proposed file bytes until the
+	// native form is consumed or expires. Keep their aggregate memory small.
+	if len(p.bySession) >= 512 || (proposal.nasWrite != nil && nasPlans >= 16) {
 		return agentProposal{}, false
 	}
 	proposal.owner = owner
