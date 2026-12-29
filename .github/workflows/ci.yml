@@ -11,6 +11,10 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     services:
       postgres:
         image: pgvector/pgvector@sha256:daa6fb8da6420762abb3c120329cc5718851dc0eedff0e7cfbdbf88f0d3dd5a2
@@ -167,6 +171,11 @@ jobs:
           cd release
           printf '%s\n' "$GITHUB_SHA" > revision
           sha256sum *.tar *.json revision image-configs.txt > SHA256SUMS
+      - name: Attest verified image checksums
+        if: github.repository_id == '1500814871' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.repository_id) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/SHA256SUMS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: github.repository_id == '1500814871' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.repository_id) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
         with:

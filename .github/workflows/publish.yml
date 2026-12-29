@@ -22,6 +22,7 @@ jobs:
       actions: read
       contents: read
       pull-requests: read
+      attestations: read
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -46,9 +47,14 @@ jobs:
           digest-mismatch: error
       - name: Load admitted images and templates
         env:
+          GH_TOKEN: ${{ github.token }}
           TESTED_COMMIT: ${{ steps.verify.outputs.tested_commit }}
+          TESTED_REF: ${{ steps.verify.outputs.tested_ref }}
         run: |
           set -euo pipefail
+          gh attestation verify release/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+            --source-ref "$TESTED_REF" --source-digest "$TESTED_COMMIT" --deny-self-hosted-runners
           cd release
           sha256sum *.tar *.json revision image-configs.txt | cmp - SHA256SUMS
           test "$(cat revision)" = "$TESTED_COMMIT"

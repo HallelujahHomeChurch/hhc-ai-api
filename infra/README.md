@@ -21,7 +21,7 @@
 
 ## 發行
 
-PR CI 完整驗證三個映像及編譯範本後，封存七天。合併後發布只接受成功的完整 CI 與完全相同的 main 原始碼樹；封存逾期或來源不符時，先獨立在 main 執行 CI。先設定受保護的 ai-publication 環境及專屬 OIDC，限 main，僅允許讀取專用發布憑證。ACR scope map 只授予 hhc-ai-api、hhc-ai-documents、hhc-ai-webui 的內容讀寫，不授予刪除或共用登錄庫 AcrPush。憑證由管理者產生並保存在 Key Vault 的 hhc-ai-acr-publish，僅經標準輸入交給本次工作專用的 Docker 設定，工作結束立即清除。執行 Publish verified AI images；可選填該次成功 CI run ID，省略時自動核對來源。檢查 revision、SHA256SUMS、拉回的映像及 digest。此工作不建立部署身分、不授予 Azure 權限，也不自動修改正式 App。另須具備審查過的正式部署工作、參數、私網健康檢查與回復證據才可開通。禁止使用臨時本機部署替代。
+PR CI 完整驗證三個映像及編譯範本後，封存七天。合併後發布只接受成功的完整 CI、完全相同的 main 原始碼樹與 GitHub 簽署的映像及範本 checksum 證明（精確來源 ref 與 commit）；封存逾期或來源不符時，先獨立在 main 執行 CI。先設定受保護的 ai-publication 環境及專屬 OIDC，限 main，僅允許讀取專用發布憑證。ACR scope map 只授予 hhc-ai-api、hhc-ai-documents、hhc-ai-webui 的內容讀寫，不授予刪除或共用登錄庫 AcrPush。憑證由管理者產生並保存在 Key Vault 的 hhc-ai-acr-publish，僅經標準輸入交給本次工作專用的 Docker 設定，工作結束立即清除。執行 Publish verified AI images；可選填該次成功 CI run ID，省略時自動核對來源。檢查 revision、SHA256SUMS、拉回的映像及 digest。此工作不建立部署身分、不授予 Azure 權限，也不自動修改正式 App。另須具備審查過的正式部署工作、參數、私網健康檢查與回復證據才可開通。禁止使用臨時本機部署替代。
 
 ### 首次建立私有工作負載
 
