@@ -15,11 +15,13 @@ import (
 const nativeDelegateURL = "https://account-api.internal.gentleriver-81abd7bc.eastasia.azurecontainerapps.io/priv/account/v1/ai-webui/delegate"
 
 type nativeMCPConfig struct {
-	auth        *nativeInference
-	mu          sync.Mutex
-	workers     map[string]nativeMCPPrincipal
-	connections map[string]nativeConnectionPending
-	credentials map[string]nativeCredentialPending
+	auth         *nativeInference
+	printPreview bool
+	delivery     *printDelivery
+	mu           sync.Mutex
+	workers      map[string]nativeMCPPrincipal
+	connections  map[string]nativeConnectionPending
+	credentials  map[string]nativeCredentialPending
 }
 
 type nativeOIDCBinding struct {
@@ -44,7 +46,11 @@ func (g *accessGate) initNativeMCP(env func(string) string) error {
 			return ErrUnavailable
 		}
 	}
-	g.nativeOIDC = &nativeMCPConfig{auth: &nativeInference{userJWTSecret: jwtSecret, admissionToken: admission, client: g.client}, workers: map[string]nativeMCPPrincipal{}, connections: map[string]nativeConnectionPending{}, credentials: map[string]nativeCredentialPending{}}
+	delivery, err := printTransport(env)
+	if err != nil {
+		return err
+	}
+	g.nativeOIDC = &nativeMCPConfig{delivery: delivery, printPreview: env("WEBUI_MCP_PRINT_PREVIEW") == "true", auth: &nativeInference{userJWTSecret: jwtSecret, admissionToken: admission, client: g.client}, workers: map[string]nativeMCPPrincipal{}, connections: map[string]nativeConnectionPending{}, credentials: map[string]nativeCredentialPending{}}
 	return nil
 }
 

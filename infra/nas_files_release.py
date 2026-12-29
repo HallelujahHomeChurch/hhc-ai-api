@@ -177,8 +177,8 @@ def preview(app, sub, stage, sha, target, b):
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(), body, expected
 
 
-def verify_active(revision, template, digest, rollback=False, chat_digest=None):
-    serving(revision, digest, rollback_source=rollback, chat_digest=chat_digest)
+def verify_active(revision, template, digest, rollback=False, chat_digest=None, document_digest=None):
+    serving(revision, digest, rollback_source=rollback, chat_digest=chat_digest, document_digest=document_digest)
     # ARM injects probes and normalizes resource and scale defaults in
     # revision GETs. Compare the actual mounts, arguments and env exactly.
     live, desired = [normalize(t) for t in (revision["properties"]["template"], template)]

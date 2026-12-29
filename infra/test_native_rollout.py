@@ -139,6 +139,42 @@ class Native(unittest.TestCase):
                "OFFICIAL_RELEASE_BASE": json.dumps(pins), **overrides}
         return n.OfficialUpdate(env, {"api": "d2"*32, "webui": "d3"*32, "documents": "d4"*32})
 
+    def test_print_preview_only(self):
+        self.advance("inference")
+        self.advance("webui")
+        release = self.official_update("print-preview")
+        digest, body, installed = release.preview(self.apps)
+        self.assertEqual(digest, release.preview(self.apps)[0])
+        expected = deepcopy(self.apps)
+        account = container(expected, "webui", "account")
+        account["image"] = n.ui.image("account", "d2"*32)
+        account["env"].append(n.PRINT_ENV)
+        container(expected, "webui", "document-worker")["image"] = n.ui.image("document-worker", "d4"*32)
+        self.assertEqual(expected, installed)
+        self.assertEqual(body, {"properties": {"template": expected["webui"]["properties"]["template"]}})
+        back = self.official_update("print-preview-rollback")
+        self.assertEqual(back.preview(installed)[2], self.apps)
+        pins = dict(release.base, account="d2"*32, documents="d4"*32)
+        sharing = self.official_update("skill-sharing", OFFICIAL_RELEASE_BASE=json.dumps(pins))
+        self.assertEqual(container(sharing.preview(installed)[2], "webui", "account"), account)
+        doc = container(installed, "webui", "document-worker")
+        with patch.dict(doc, image=n.ui.image("document-worker","88"*32)), self.assertRaises(ValueError):
+            back.preview(installed)
+        container(installed, "webui", "account")["env"].append(dict(name="PRINT_RELAY_IP", value="unexpected"))
+        with self.assertRaises(ValueError):
+            back.preview(installed)
+
+    def test_independent_documents_pin(self):
+        self.advance("inference")
+        self.advance("webui")
+        pins = dict(self.official_update("account").base, documents="ab"*32)
+        params = dict(OFFICIAL_RELEASE_BASE=json.dumps(pins))
+        container(self.apps,"webui","document-worker")["image"] = n.ui.image("document-worker", pins["documents"])
+        updated = self.official_update("account", **params).preview(self.apps)[2]
+        self.assertEqual(container(updated,"webui","document-worker"), container(self.apps,"webui","document-worker"))
+        proof = self.official_update("print-preview", **params).preview(self.apps)[2]
+        self.assertEqual(self.official_update("print-preview-rollback", **params).preview(proof)[2], self.apps)
+
     def test_official_account_only(self):
         self.advance("inference")
         self.advance("webui")

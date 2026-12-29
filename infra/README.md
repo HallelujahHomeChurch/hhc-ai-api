@@ -328,3 +328,7 @@ Skill 分享階段使用同一份目前 main 發布收據及 `AI_NATIVE_OFFICIAL
 MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 Canva](#共用-mcp-設定更新及-canva) 的固定版本和更新順序。新的設定可重用同一份成功的目前 main 發布收據，無須再次發布程式映像。各階段先唯讀預覽，核准精確 SHA-256 後由受保護的發布流程執行，核對兩個 App、有效修訂版、所有未變更的設定及預期變更。
 
 Account 新版本驗收後更新 `AI_NATIVE_OFFICIAL_BASE.account`；回復時先恢復更新前的基準值。MCP 設定驗收及清理完成後更新 `AI_MCP_VERSION_PINS`；回復時沿用原始和欲切換兩份版本清單。Canva 需先收到本人完成 MFA 後產生的應用程式憑證，確認獨立 Key Vault 版本及既有 MCP 身分的單項讀權。未完成此步維持 Google Drive、OneDrive 的 catalog 和現行授權。新原生目錄項可省略 Skill；如需退回初次 OIDC 切換前的舊模式，先回復相容的舊 catalog 和程式版本。
+
+### 原生列印校樣
+
+使用 native-official-print-preview 審核同次發布的 account、document-worker 及 WEBUI_MCP_PRINT_PREVIEW=true。預覽與核准時保持相同 AI_NATIVE_OFFICIAL_BASE，inference、account、chat 為必填，已換過文件映像時另填 documents。此摘要與列印開關彼此獨立。此階段拒絕送印中繼設定。套用後若需其他獨立更新，保留已核對的 account、inference、chat 並以 documents 指定已啟用的文件映像摘要。回復用原始基準及同一份發布收據執行 native-official-print-preview-rollback，先預覽。無資料庫、網路、Windows 派工或正式 Skill 變更。

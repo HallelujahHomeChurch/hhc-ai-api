@@ -57,6 +57,47 @@ class Documents(unittest.TestCase):
         doc.write(raw)
         self.assertIn("Hello", isolated_extract(raw.getvalue(), "pdf")["text"])
 
+    def test_print_imposition(self):
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import NameObject, DecodedStreamObject, DictionaryObject
+        doc = PdfWriter()
+        descriptor = DictionaryObject()
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"), NameObject("/BaseFont"): NameObject("/Helvetica"),
+            NameObject("/FontDescriptor"): descriptor})
+        for i in range(1, 9):
+            page = doc.add_blank_page(210*72/25.4, 297*72/25.4)
+            page[NameObject("/Resources")] = DictionaryObject({
+                NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+            stream = DecodedStreamObject()
+            stream.set_data(f"BT /F1 12 Tf 10 80 Td ({i}) Tj ET".encode())
+            page[NameObject("/Contents")] = doc._add_object(stream)
+
+        def source():
+            buf = io.BytesIO()
+            doc.write(buf)
+            return buf.getvalue()
+
+        with self.assertRaises(ValueError):
+            extract(source(), "print-pdf")
+        # Synthetic stream exercises the embedding check, not glyph rendering.
+        program = DecodedStreamObject()
+        program.set_data(b"test")
+        descriptor[NameObject("/FontFile")] = doc._add_object(program)
+        raw = source()
+        plain = isolated_extract(raw, "print-a4")
+        self.assertEqual((plain["kind"], plain["text"], base64.b64decode(plain["data"])), ("a4", "8", raw))
+        result = isolated_extract(raw, "print-pdf")
+        self.assertEqual(result["kind"], "booklet")
+        self.assertEqual(result, isolated_extract(raw, "print-pdf"))
+        proof = base64.b64decode(result["data"])
+        pages = PdfReader(io.BytesIO(proof)).pages
+        self.assertEqual(["".join(p.extract_text().split()) for p in pages], ["81", "27", "63", "45"])
+        self.assertEqual(isolated_extract(proof, "print-pdf"), dict(result, kind="preimposed"))
+        page.rotate(90)
+        with self.assertRaises(ValueError):
+            extract(source(), "print-pdf")
+
     def test_images(self):
         from PIL import Image
         for kind in ("png", "jpeg"):

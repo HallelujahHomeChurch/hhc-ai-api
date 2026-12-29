@@ -46,7 +46,7 @@ type agentPreview struct {
 type agentProposal struct {
 	owner, ticket, digest [32]byte
 	expires               time.Time
-	operation             string
+	operation, printID    string
 	line                  agentRow
 }
 type agentProposals struct {

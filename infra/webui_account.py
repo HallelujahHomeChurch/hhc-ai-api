@@ -128,7 +128,7 @@ def preview(app, rid, stage, commit, published):
     return digest, body, rev, old, new
 
 
-def serving(revision, digest, inference=False, rollback_source=False, chat_digest=None):
+def serving(revision, digest, inference=False, rollback_source=False, chat_digest=None, document_digest=None):
     p = revision["properties"]
     require(
         (
@@ -150,7 +150,8 @@ def serving(revision, digest, inference=False, rollback_source=False, chat_diges
     require(
         len(cs) == 3
         and {c["name"]: c["image"] for c in cs}
-        == {k: image(k, v) for k, v in dict(BASELINE, account=digest, chat=chat_digest or BASELINE["chat"]).items()}
+        == {k: image(k, v) for k, v in dict(BASELINE, account=digest, chat=chat_digest or BASELINE["chat"],
+                                            **{"document-worker": document_digest or BASELINE["document-worker"]}).items()}
     )
 
 

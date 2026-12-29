@@ -38,6 +38,8 @@ STAGES = {
     "native-official-webui-rollback": ("webui", NATIVE, BRIDGE),
     "native-official-inference-rollback": ("inference", BRIDGE, OLD),
 }
+PRINT_UPDATES = ("native-official-print-preview", "native-official-print-preview-rollback")
+PRINT_ENV = dict(name="WEBUI_MCP_PRINT_PREVIEW", value="true")
 ACCOUNT_UPDATES = ("native-official-account", "native-official-account-rollback")
 MCP_UPDATES = dict(zip((
     "native-official-mcp-config", "native-official-mcp-config-cleanup",
@@ -78,7 +80,7 @@ IMAGE_WEBUI_PROFILE["IMAGES_OPENAI_API_KEY"] = dict(name="IMAGES_OPENAI_API_KEY"
 PERSONAL_PRODUCTIVITY_UPDATES = ("native-official-personal-productivity", "native-official-personal-productivity-rollback")
 PERSONAL_PRODUCTIVITY_TOOLS = ("notes", "canvas", "calendar", "artifacts", "todos", "tasks")
 PERSONAL_PRODUCTIVITY_ENV = dict(name="ENABLE_TASKS", value="true")
-OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
+OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *PRINT_UPDATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
                     *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
                     *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
@@ -340,8 +342,14 @@ class Release:
             digest = target if enabled else (API if name == "inference" else ACCOUNT)
             rollback = reverting and self.kind == name
             if name == "webui":
+                # Only pass a protected document digest after the profile check.
+                docs = None
+                if self.stage in OFFICIAL_UPDATES:
+                    docs = self.base.get("documents")
+                    if self.print_preview and account_digest == self.publication["api"]:
+                        docs = self.publication["documents"]
                 files.verify_active(rev, p["template"], digest, rollback,
-                                    chat_digest=self.images["webui"] if enabled else CHAT)
+                                    chat_digest=self.images["webui"] if enabled else CHAT, document_digest=docs)
             else:
                 ui.serving(rev, digest, True, rollback)
                 live = rev["properties"]["template"]
@@ -388,7 +396,7 @@ class OfficialUpdate(Release):
         stage = env["STAGE"]
         require(stage in OFFICIAL_UPDATES)
         self.base = mcp.pin_json(env["OFFICIAL_RELEASE_BASE"])
-        require(self.base.keys() == {"inference", "account", "chat"} and all(
+        require(self.base.keys() in ({"inference", "account", "chat"}, {"inference", "account", "chat", "documents"}) and all(
             isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin) for pin in self.base.values()))
         runtime = {"api": self.base["inference"], "webui": self.base["chat"], "documents": publication["documents"]}
         super().__init__(dict(env, STAGE="native-official-webui"), runtime)
@@ -396,6 +404,9 @@ class OfficialUpdate(Release):
         self.source = self.destination = NATIVE
         self.rollback = stage.endswith("-rollback")
         self.publication = publication
+        self.print_preview = stage in PRINT_UPDATES
+        if self.print_preview:
+            require(re.fullmatch("[0-9a-f]{64}", publication["documents"]))
         self.config = None
         self.skill_sharing = stage in SKILL_SHARING_UPDATES
         self.background_tasks = stage in BACKGROUND_TASK_UPDATES
@@ -413,7 +424,7 @@ class OfficialUpdate(Release):
             config_stage = MCP_UPDATES[stage]
             self.config = mcp.ConfigChange(config_stage, self.sub, ACCOUNT, env["MCP_VERSION_PINS"], desired)
             self.cleanup = config_stage in mcp.CONFIG_CLEANUPS
-        elif stage in ACCOUNT_UPDATES:
+        elif stage in ACCOUNT_UPDATES or self.print_preview:
             target = publication["api"]
             require(target != self.base["account"] and re.fullmatch("[0-9a-f]{64}", target))
             self.after = target
@@ -430,7 +441,21 @@ class OfficialUpdate(Release):
         # The sharing profile is independently reversible. Account and MCP
         # configuration releases preserve either reviewed sharing state.
         baseline = deepcopy(apps)
-        chat = files.index(baseline["webui"]["properties"]["template"]["containers"])["chat"]
+        containers = files.index(baseline["webui"]["properties"]["template"]["containers"])
+        chat = containers["chat"]
+        account_env = containers["account"]["env"]
+        require(not {"PRINT_RELAY_IP", "PRINT_C_PROFILE"}.intersection(files.index(account_env)))
+        print_flag = files.index(account_env).get(PRINT_ENV["name"])
+        require(print_flag in (None, PRINT_ENV))
+        pin = self.base.get("documents", ui.BASELINE["document-worker"])
+        if self.print_preview:
+            require(bool(print_flag) == (after != self.rollback))
+            if print_flag:
+                pin = self.publication["documents"]
+        require(containers["document-worker"]["image"] == ui.image("document-worker", pin))
+        containers["document-worker"]["image"] = ui.image("document-worker", ui.BASELINE["document-worker"])
+        if print_flag:
+            account_env.remove(PRINT_ENV)
         observed = {k: v for k, v in files.index(chat["env"]).items() if k in SKILL_SHARING_ENV}
         require(observed in ({}, SKILL_SHARING_ENV))
         if self.skill_sharing:
@@ -553,7 +578,16 @@ class OfficialUpdate(Release):
             body = {"properties": {"template": template}}
         else:
             template = projected["webui"]["properties"]["template"]
-            files.index(template["containers"])["account"]["image"] = ui.image("account", self.after)
+            containers = files.index(template["containers"])
+            containers["account"]["image"] = ui.image("account", self.after)
+            if self.print_preview:
+                if self.rollback:
+                    containers["account"]["env"].remove(PRINT_ENV)
+                    pin = self.base.get("documents", ui.BASELINE["document-worker"])
+                else:
+                    containers["account"]["env"].append(deepcopy(PRINT_ENV))
+                    pin = self.publication["documents"]
+                containers["document-worker"]["image"] = ui.image("document-worker", pin)
             body = {"properties": {"template": template}}
         self.verify(projected, NATIVE, self.after, self.config, after=True, inference_digest=self.inference_after)
         evidence = [self.sha, self.stage, self.publication, self.base, self.pins, body,
@@ -618,6 +652,9 @@ def main():
             print(label, [(ref["name"], ref["keyVaultUrl"].rsplit("/", 1)[1]) for ref in binding.refs
                           if ref["name"] in {binding.names.get("catalog"), binding.names.get(mcp.CANVA)}])
         print("MCP config only; account, inference, chat, identities and all other runtime settings pinned.")
+    elif isinstance(release, OfficialUpdate) and release.print_preview:
+        print("Account and document-worker images with proof-only MCP flag", "removed" if release.rollback else "enabled")
+        print("No print relay binding, job submission, network or credential changes.")
     elif isinstance(release, OfficialUpdate) and release.skill_sharing:
         print("Native Skill sharing permissions only,",
               "removed" if release.rollback else "enabled", list(SKILL_SHARING_ENV))

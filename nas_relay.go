@@ -30,6 +30,8 @@ func nasRelayTransport(name, ip, dir string, dial func(context.Context, string, 
 	port := "15443"
 	if name == nasFilesName {
 		port = "15444"
+	} else if name == printHost {
+		port = "15446"
 	} else if name != relayName {
 		return nil, ErrUnavailable
 	}
@@ -43,7 +45,7 @@ func nasRelayTransport(name, ip, dir string, dial func(context.Context, string, 
 		return nil, ErrUnavailable
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "client.pem"), filepath.Join(dir, "client.key"))
-	if err != nil || (name == nasFilesName && (cert.Leaf == nil || cert.Leaf.Subject.CommonName != "hhc-nas-files")) {
+	if err != nil || (name == printHost && (cert.Leaf == nil || cert.Leaf.Subject.CommonName != "hhc-print")) || (name == nasFilesName && (cert.Leaf == nil || cert.Leaf.Subject.CommonName != "hhc-nas-files")) {
 		return nil, ErrUnavailable
 	}
 
