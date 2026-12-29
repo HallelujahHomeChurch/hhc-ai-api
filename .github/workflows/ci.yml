@@ -1,10 +1,12 @@
 name: Verify private inference
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ai-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -38,6 +40,7 @@ jobs:
             "$HOME/.azure/bin/bicep" build "infra/$template.bicep" --outfile "$RUNNER_TEMP/$template.json"
           done
           python3 infra/check.py "$RUNNER_TEMP/main.json" "$RUNNER_TEMP/webui.json"
+          python3 -B infra/test_release_ci.py
           python3 -B infra/test_bootstrap.py
           python3 -B infra/test_webui_account.py
           python3 -B infra/test_nas_files_release.py
@@ -150,7 +153,7 @@ jobs:
           docker logs "$webui_container" 2>&1 | grep -E '^(PermissionError|FileNotFoundError|ImportError|ModuleNotFoundError|RuntimeError):' | tail -8 || true
           exit 1
       - name: Freeze the three tested images and exact templates
-        if: github.repository_id == '1500814871' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: github.repository_id == '1500814871' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.repository_id) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
         run: |
           set -euo pipefail
           mkdir release
@@ -162,9 +165,10 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > revision
           sha256sum *.tar *.json revision > SHA256SUMS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: github.repository_id == '1500814871' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: github.repository_id == '1500814871' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.repository_id) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
         with:
           name: ai-${{ github.sha }}-${{ github.run_attempt }}
           path: release/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
+          compression-level: 0
