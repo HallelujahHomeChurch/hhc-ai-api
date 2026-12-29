@@ -296,6 +296,8 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 
 | 階段 | 唯一核准變更 |
 |---|---|
+| `native-official-inference-refresh` | 以 main 的不可變收據更新推論映像，保留所有已啟用的功能、環境變數、限額、身分及其他容器。 |
+| `native-official-inference-refresh-rollback` | 沿用該收據及更新前的 baseline 回復推論映像，維持現有設定。 |
 | `native-official-account` | 以 main 的不可變收據更新 account sidecar 映像，保留 inference、官方 chat、文件容器、所有設定和綁定。 |
 | `native-official-account-rollback` | 沿用該收據及更新前的 baseline 還原 account 映像。 |
 | `native-official-mcp-config` | 更新固定 catalog 及選用的 Canva 憑證掛載，完整保留既有程式映像。 |
@@ -327,4 +329,4 @@ Skill 分享階段使用同一份目前 main 發布收據及 `AI_NATIVE_OFFICIAL
 
 MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 Canva](#共用-mcp-設定更新及-canva) 的固定版本和更新順序。新的設定可重用同一份成功的目前 main 發布收據，無須再次發布程式映像。各階段先唯讀預覽，核准精確 SHA-256 後由受保護的發布流程執行，核對兩個 App、有效修訂版、所有未變更的設定及預期變更。
 
-Account 新版本驗收後更新 `AI_NATIVE_OFFICIAL_BASE.account`；回復時先恢復更新前的基準值。MCP 設定驗收及清理完成後更新 `AI_MCP_VERSION_PINS`；回復時沿用原始和欲切換兩份版本清單。Canva 需先收到本人完成 MFA 後產生的應用程式憑證，確認獨立 Key Vault 版本及既有 MCP 身分的單項讀權。未完成此步維持 Google Drive、OneDrive 的 catalog 和現行授權。新原生目錄項可省略 Skill；如需退回初次 OIDC 切換前的舊模式，先回復相容的舊 catalog 和程式版本。
+純映像發布先預覽並驗收 `native-official-inference-refresh`，更新 `AI_NATIVE_OFFICIAL_BASE.inference` 至已核對的新摘要，再預覽與驗收 `native-official-account`。不切換功能開關。Account 新版本驗收後更新 `AI_NATIVE_OFFICIAL_BASE.account`；回復時先恢復更新前的基準值。MCP 設定驗收及清理完成後更新 `AI_MCP_VERSION_PINS`；回復時沿用原始和欲切換兩份版本清單。Canva 需先收到本人完成 MFA 後產生的應用程式憑證，確認獨立 Key Vault 版本及既有 MCP 身分的單項讀權。未完成此步維持 Google Drive、OneDrive 的 catalog 和現行授權。新原生目錄項可省略 Skill；如需退回初次 OIDC 切換前的舊模式，先回復相容的舊 catalog 和程式版本。
