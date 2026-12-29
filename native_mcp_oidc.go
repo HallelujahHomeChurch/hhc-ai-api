@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ type nativeMCPConfig struct {
 	auth         *nativeInference
 	printPreview bool
 	weeklyRead   bool
+	weeklyPath   string
 	delivery     *printDelivery
 	mu           sync.Mutex
 	workers      map[string]nativeMCPPrincipal
@@ -32,7 +34,8 @@ type nativeOIDCBinding struct {
 
 func (g *accessGate) initNativeMCP(env func(string) string) error {
 	weekly := env("HHC_WEEKLY_READ_ENABLED")
-	if weekly != "" && weekly != "false" && weekly != "true" {
+	weeklyPath := env("HHC_WEEKLY_NAS_PATH")
+	if weekly != "" && weekly != "false" && weekly != "true" || (weekly == "true") != (weeklyPath != "") {
 		return ErrUnavailable
 	}
 	switch env("WEBUI_MCP_NATIVE_OIDC") {
@@ -45,7 +48,8 @@ func (g *accessGate) initNativeMCP(env func(string) string) error {
 	default:
 		return ErrUnavailable
 	}
-	if weekly == "true" && (g.desk == nil || g.desk.client == nil) {
+	if weekly == "true" && (g.desk == nil || g.desk.client == nil || g.nas == nil || g.nas.ro == nil ||
+		!slices.Contains(g.nas.ro.roots, weeklyNASRoot) || !validWeeklyNASPath(weeklyPath)) {
 		return ErrUnavailable
 	}
 	jwtSecret, admission := env("AI_WEBUI_NATIVE_JWT_SECRET"), env("AI_WEBUI_ACCOUNT_ADMISSION_TOKEN")
@@ -61,7 +65,7 @@ func (g *accessGate) initNativeMCP(env func(string) string) error {
 	if err != nil {
 		return err
 	}
-	g.nativeOIDC = &nativeMCPConfig{weeklyRead: weekly == "true", delivery: delivery, printPreview: env("WEBUI_MCP_PRINT_PREVIEW") == "true", auth: &nativeInference{userJWTSecret: jwtSecret, admissionToken: admission, client: g.client}, workers: map[string]nativeMCPPrincipal{}, connections: map[string]nativeConnectionPending{}, credentials: map[string]nativeCredentialPending{}}
+	g.nativeOIDC = &nativeMCPConfig{weeklyPath: weeklyPath, weeklyRead: weekly == "true", delivery: delivery, printPreview: env("WEBUI_MCP_PRINT_PREVIEW") == "true", auth: &nativeInference{userJWTSecret: jwtSecret, admissionToken: admission, client: g.client}, workers: map[string]nativeMCPPrincipal{}, connections: map[string]nativeConnectionPending{}, credentials: map[string]nativeCredentialPending{}}
 	return nil
 }
 

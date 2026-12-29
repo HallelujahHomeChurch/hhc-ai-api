@@ -18,8 +18,56 @@ func TestNativeWeeklyPublishedQuery(t *testing.T) {
 	g := &accessGate{desk: &desk{slots: make(chan struct{}, 2)}}
 	f := setupNativeOIDCMCP(t, g)
 	var requests atomic.Int32
-	var malformed, revoke atomic.Bool
+	var nasRequests, logoutCount atomic.Int32
+	var malformed, revoke, metadataChanged, downloaded atomic.Bool
+	const fixedPath = "/文字事工/fixture-weekly/published.json"
 	row := fmt.Sprintf(`{"issue":1753,"revision":2,"source":"Weekly-1753.pdf","source_sha256":%q,"page_count":4,"payload":{"summary":"fixture summary","evidence":[{"page":1,"quote":"fixture evidence"}],"announcements":[],"sayings":[{"page":3,"quote":"fixture verified","status":"verified"},{"page":4,"quote":"fixture candidate","status":"candidate"}]},"published":1700000000}`, strings.Repeat("a", 64))
+	snapshot := fmt.Sprintf(`{"version":1,"exported_at":1700000000,"issues":[%s]}`, row)
+	g.nas = newNASWorkspace("", nativeInferenceTransport(func(r *http.Request) (*http.Response, error) {
+		nasRequests.Add(1)
+		defer r.Body.Close()
+		if r.URL.String() != nasFilesURL || r.Method != http.MethodPost || r.ParseForm() != nil ||
+			r.Header.Get("Authorization") != "" || r.GetBody != nil {
+			t.Error("unexpected NAS transport request")
+			return nativeFixtureReply(403, "{}")
+		}
+		values := r.PostForm
+		method := values.Get("method")
+		if method != "login" && r.Header.Get("Cookie") != "id=weekly-fixture" {
+			t.Error("unexpected NAS session")
+		}
+		switch method {
+		case "login":
+			downloaded.Store(false)
+			if values.Get("account") != "svc-hhc-ai-ro" || values.Get("session") != "FileStation" || values.Get("passwd") != "synthetic-weekly-fixture" || r.Header.Get("Cookie") != "" {
+				t.Error("unexpected service-reader login")
+			}
+			return nativeFixtureReply(200, `{"success":true,"data":{"sid":"weekly-fixture"}}`)
+		case "getinfo":
+			if values.Get("path") != `["`+fixedPath+`"]` || values.Get("additional") != `["real_path","size","time","mount_point_type"]` || values.Get("api") != "SYNO.FileStation.List" {
+				t.Error("unexpected weekly metadata path")
+			}
+			mtime := 1
+			if metadataChanged.Load() && downloaded.Load() {
+				mtime = 2
+			}
+			meta := fmt.Sprintf(`{"success":true,"data":{"files":[{"path":%q,"isdir":false,"additional":{"real_path":%q,"size":%d,"time":{"mtime":%d},"mount_point_type":""}}]}}`, fixedPath, "/volume1"+fixedPath, len(snapshot), mtime)
+			return nativeFixtureReply(200, meta)
+		case "download":
+			if values.Get("path") != `["`+fixedPath+`"]` || values.Get("api") != "SYNO.FileStation.Download" || values.Get("mode") != `"download"` {
+				t.Error("unexpected weekly download path")
+			}
+			downloaded.Store(true)
+			return nativeFixtureReply(200, snapshot)
+		case "logout":
+			logoutCount.Add(1)
+			return nativeFixtureReply(200, `{"success":true}`)
+		default:
+			t.Error("unexpected weekly NAS method")
+			return nativeFixtureReply(403, "{}")
+		}
+	}))
+	g.nas.ro = &nasRO{roots: []string{weeklyNASRoot}, password: func() (string, error) { return "synthetic-weekly-fixture", nil }}
 	g.desk.client = &http.Client{Transport: nativeInferenceTransport(func(r *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		if r.URL.String() != weeklyQueryURL || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" || len(r.Header) != 1 {
@@ -27,13 +75,18 @@ func TestNativeWeeklyPublishedQuery(t *testing.T) {
 			return nativeFixtureReply(403, "{}")
 		}
 		body, err := io.ReadAll(r.Body)
-		if err != nil {
+		var input struct {
+			Issue    string `json:"issue"`
+			Snapshot []byte `json:"snapshot"`
+		}
+		if err != nil || !strictWeeklyJSON(body, &input) || string(input.Snapshot) != snapshot {
+			t.Error("unexpected weekly source handoff")
 			return nativeFixtureReply(400, "{}")
 		}
 		record := row
-		switch string(body) {
-		case `{"issue":"latest"}`, `{"issue":"1753"}`:
-		case `{"issue":"1754"}`:
+		switch input.Issue {
+		case "latest", "1753":
+		case "1754":
 			record = "null"
 		default:
 			t.Error("unexpected weekly reader input")
@@ -70,7 +123,11 @@ func TestNativeWeeklyPublishedQuery(t *testing.T) {
 	}
 	assertList(a, false)
 	assertList(b, false)
-	g.nativeOIDC.weeklyRead = true
+	env := map[string]string{"WEBUI_MCP_NATIVE_OIDC": "true", "AI_WEBUI_NATIVE_JWT_SECRET": f.key,
+		"AI_WEBUI_ACCOUNT_ADMISSION_TOKEN": f.admission, "HHC_WEEKLY_READ_ENABLED": "true", "HHC_WEEKLY_NAS_PATH": fixedPath}
+	if err := g.initNativeMCP(func(key string) string { return env[key] }); err != nil {
+		t.Fatal("reviewed weekly path configuration", err)
+	}
 	assertList(a, true)
 	assertList(b, true)
 	for _, c := range []*mcp.ClientSession{a, b} {
@@ -87,6 +144,7 @@ func TestNativeWeeklyPublishedQuery(t *testing.T) {
 		t.Fatal("missing issue reported as a published record")
 	}
 	before := requests.Load()
+	beforeNAS := nasRequests.Load()
 	for _, args := range []any{
 		map[string]string{"issue": "../private"}, map[string]string{"issue": "001753"},
 		map[string]string{"issue": "latest", "actor": "admin"}, map[string]string{"issue": ""},
@@ -94,9 +152,15 @@ func TestNativeWeeklyPublishedQuery(t *testing.T) {
 	} {
 		nativeTestCall(t, b, weeklyQueryTool, args, false)
 	}
-	if requests.Load() != before {
+	if requests.Load() != before || nasRequests.Load() != beforeNAS {
 		t.Fatal("invalid input reached document worker")
 	}
+	metadataChanged.Store(true)
+	nativeTestCall(t, a, weeklyQueryTool, map[string]string{"issue": "latest"}, false)
+	if requests.Load() != before || logoutCount.Load() != 6 {
+		t.Fatal("changed published source was disclosed or NAS session not closed")
+	}
+	metadataChanged.Store(false)
 	malformed.Store(true)
 	nativeTestCall(t, a, weeklyQueryTool, map[string]string{"issue": "1753"}, false)
 	malformed.Store(false)
@@ -124,6 +188,14 @@ func TestNativeWeeklyFlagAndResponseValidation(t *testing.T) {
 			t.Fatal("weekly-only flag accepted without native OIDC")
 		}
 	}
+	for _, name := range []string{"/文字事工/published.json", "/文字事工/backup/published.json", "/文字事工/fixture/other.json", "/其他/fixture/published.json", "/文字事工/fixture/../published.json"} {
+		if validWeeklyNASPath(name) {
+			t.Fatal("invalid weekly source path accepted")
+		}
+	}
+	if !validWeeklyNASPath("/文字事工/fixture/published.json") {
+		t.Fatal("reviewed weekly source path rejected")
+	}
 	for _, raw := range []string{
 		`{"version":1,"snapshot_at":1700000000}`, `{"version":0,"snapshot_at":1700000000,"record":null}`,
 		`{"version":1,"snapshot_at":1700000000,"record":null,"record":null}`,
@@ -134,5 +206,16 @@ func TestNativeWeeklyFlagAndResponseValidation(t *testing.T) {
 		if validWeeklyResponse([]byte(raw), "latest") {
 			t.Fatal("invalid worker response accepted")
 		}
+	}
+}
+
+func TestWeeklySnapshotIsNotGeneralNASFile(t *testing.T) {
+	var file nasFile
+	if err := json.Unmarshal([]byte(`{"path":"/文字事工/fixture/published.json","isdir":false,"additional":{"real_path":"/volume1/文字事工/fixture/published.json","mount_point_type":"","size":100,"time":{"mtime":2}}}`), &file); err != nil {
+		t.Fatal(err)
+	}
+	session := nasSession{service: true, root: weeklyNASRoot}
+	if !session.fileCandidate(file) || session.candidate(file) || session.valid(file) {
+		t.Fatal("published JSON was exposed to ordinary NAS document search/read")
 	}
 }

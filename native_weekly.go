@@ -86,10 +86,19 @@ func (g *accessGate) nativeWeeklyTools(server *mcp.Server, p nativeMCPPrincipal)
 			return nativeMCPUnavailable()
 		}
 		defer release()
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
+		snapshot, err := g.publishedWeeklySnapshot(ctx, p, g.nativeOIDC.weeklyPath)
+		if err != nil {
+			return nativeMCPUnavailable()
+		}
+		defer clear(snapshot)
 		var raw json.RawMessage
-		if g.desk.post(ctx, weeklyQueryURL, args, &raw) != nil || !validWeeklyResponse(raw, issue) || !p.active(ctx) {
+		input := struct {
+			Issue    string `json:"issue"`
+			Snapshot []byte `json:"snapshot"`
+		}{Issue: issue, Snapshot: snapshot}
+		if g.desk.post(ctx, weeklyQueryURL, input, &raw) != nil || !validWeeklyResponse(raw, issue) || !p.active(ctx) {
 			return nativeMCPUnavailable()
 		}
 		return nativeMCPText(string(raw)), nil

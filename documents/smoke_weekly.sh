@@ -1,16 +1,12 @@
 #!/bin/sh
 # Synthetic published record only; the worker is offline and read-only.
 set -eu
-stage=$(mktemp -d)
-worker=''
-trap 'if [ -n "$worker" ]; then docker rm -f "$worker" >/dev/null; fi; rm -r "$stage"' EXIT
-cat > "$stage/published.json" <<'JSON'
-{"version":1,"exported_at":1700000000,"issues":[{"issue":1753,"revision":2,"source":"Fixture.pdf","source_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","page_count":3,"payload":{"summary":"Synthetic published summary","evidence":[{"page":1,"quote":"Synthetic evidence"}],"announcements":[],"sayings":[{"page":2,"quote":"Synthetic verified","status":"verified"},{"page":3,"quote":"Synthetic candidate","status":"candidate"}]},"published":1700000000}]}
-JSON
-chmod 644 "$stage/published.json"
-worker=$(docker run -d --read-only --network none -v "$stage/published.json:/run/hhc-weekly/published.json:ro" "${DOCUMENT_TEST_IMAGE:-hhc-ai-documents:check}")
+worker=$(docker run -d --read-only --network none "${DOCUMENT_TEST_IMAGE:-hhc-ai-documents:check}")
+trap 'docker rm -f "$worker" >/dev/null' EXIT
 docker exec -i "$worker" python -IB - <<'PY'
-import http.client, json, time, socket
+import base64, http.client, json, time, socket
+
+snapshot=base64.b64encode(b'{"version":1,"exported_at":1700000000,"issues":[{"issue":1753,"revision":2,"source":"Fixture.pdf","source_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","page_count":3,"payload":{"summary":"Synthetic published summary","evidence":[{"page":1,"quote":"Synthetic evidence"}],"announcements":[],"sayings":[{"page":2,"quote":"Synthetic verified","status":"verified"},{"page":3,"quote":"Synthetic candidate","status":"candidate"}]},"published":1700000000}]}').decode()
 
 for _ in range(40):
     try:
@@ -33,15 +29,18 @@ def request(payload,status):
     finally:
         with_connection.close()
 
-latest=request('{"issue":"latest"}',200)
+def query(issue):
+    return json.dumps({"issue":issue,"snapshot":snapshot})
+
+latest=request(query("latest"),200)
 assert latest["snapshot_at"]==1700000000
 assert latest["record"]["revision"]==2
 assert latest["record"]["source"]=="Fixture.pdf"
 assert [s["status"] for s in latest["record"]["payload"]["sayings"]]==["verified","candidate"]
-assert request('{"issue":"1753"}',200)==latest
-assert request('{"issue":"1754"}',200)["record"] is None
-for invalid in ('{"issue":"../private"}','{"issue":"latest","path":"/etc/passwd"}',
-                '{"issue":"latest","issue":"1753"}'):
+assert request(query("1753"),200)==latest
+assert request(query("1754"),200)["record"] is None
+for invalid in (query("../private"),json.dumps({"issue":"latest","snapshot":snapshot,"path":"/etc/passwd"}),
+                '{"issue":"latest","issue":"1753"}', '{"issue":"latest","snapshot":"%%%"}'):
     request(invalid,422)
 print("Offline published weekly reader source, citation, status, missing issue and input boundaries verified")
 PY

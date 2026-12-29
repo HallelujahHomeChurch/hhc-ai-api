@@ -19,7 +19,6 @@ import time
 from urllib.parse import unquote, urlsplit
 
 
-SNAPSHOT_PATH = Path("/run/hhc-weekly/published.json")
 MAX_SNAPSHOT = 8 << 20
 MAX_RECORD = 256 << 10
 MAX_ISSUE = 999999999
@@ -157,13 +156,17 @@ def export_snapshot(database, output):
 
 
 def query_snapshot(path, issue):
-    require(isinstance(issue, str) and (issue == "latest" or ISSUE.fullmatch(issue)))
-    # Linux worker: only a fixed regular read-only file is opened, not paths
-    # selected by the model. Atomic replacement lets each call see one version.
+    # Offline export verification. Atomic replacement lets each check inspect
+    # one complete file. The online worker receives bytes, never a local path.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as file:
         require(stat.S_ISREG(os.fstat(file.fileno()).st_mode))
         raw = file.read(MAX_SNAPSHOT + 1)
+    return query_published(raw, issue)
+
+
+def query_published(raw, issue):
+    require(isinstance(issue, str) and (issue == "latest" or ISSUE.fullmatch(issue)))
     require(0 < len(raw) <= MAX_SNAPSHOT)
     snapshot = validate_snapshot(decode(raw))
     record = next((item for item in snapshot["issues"] if issue == "latest" or item["issue"] == int(issue)), None)
