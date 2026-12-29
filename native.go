@@ -61,10 +61,11 @@ func (g *accessGate) grantChat(ctx context.Context, owner, token string, tier ch
 const nativeToolID = "server:mcp:hhc"
 
 type nativeFeatures struct {
-	files     *nativeFiles
-	tools     bool
-	memory    bool
-	webSearch bool
+	files         *nativeFiles
+	tools         bool
+	memory        bool
+	webSearch     bool
+	pythonSession func(string) bool
 }
 
 func nativeChat(r *http.Request) bool { return chatWithPolicy(r, defaultPolicy) }
@@ -136,6 +137,13 @@ func filterChat(r *http.Request, policy string, owns historyAccess, memory func(
 	}
 	if requested, ok := m["features"].(map[string]any); enabled.webSearch && ok && requested["web_search"] == true {
 		features["web_search"] = true
+	}
+	if requested, ok := m["features"].(map[string]any); enabled.pythonSession != nil && ok && requested["code_interpreter"] == true {
+		socket, _ := m["session_id"].(string)
+		if !enabled.pythonSession(socket) {
+			return false
+		}
+		features["code_interpreter"] = true
 	}
 	if len(features) != 0 {
 		out["features"] = features

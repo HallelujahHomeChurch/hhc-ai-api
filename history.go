@@ -129,7 +129,8 @@ func historyWithFiles(r *http.Request, owns historyAccess, files *nativeFiles) b
 }
 
 // Open WebUI validates the split tree and tab references. Restrict the
-// capability here to the main chat, without machine, file or other chat tabs.
+// capability to the main chat and the browser-only Python files panel, without
+// machine, remote path or other chat tabs.
 func privateChatView(r *http.Request) bool {
 	const limit = 1 << 20 // Open WebUI read_bounded_view
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -159,8 +160,17 @@ func privateChatView(r *http.Request) bool {
 		return false
 	}
 	tabs := form.State.Panels.Tabs
-	if tabs == nil || len(tabs) > 1 || len(tabs) == 1 && (tabs[0].Kind != "chat" || tabs[0].ID != "main-chat") {
+	if tabs == nil || len(tabs) > 2 {
 		return false
+	}
+	seen := map[string]bool{}
+	for _, tab := range tabs {
+		if seen[tab.Kind] || tab.Kind != "chat" && tab.Kind != "files" ||
+			tab.Kind == "chat" && tab.ID != "main-chat" ||
+			tab.Kind == "files" && (!chatKey.MatchString(tab.ID) || strings.TrimSpace(tab.Label) == "" || len(tab.Label) > 128) {
+			return false
+		}
+		seen[tab.Kind] = true
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	return true

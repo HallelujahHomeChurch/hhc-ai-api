@@ -244,3 +244,19 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 每階段先預覽核對固定版本、掛載及 SHA-256，再以核准摘要執行。保留舊憑證在 Key Vault，cleanup 只移除 Container App 未使用的參照。四階段都以現有 account 映像執行，查核 Native mode、既有身分及其他容器設定。P2A 及更早版本要求推論保持 `AI_NATIVE_BASE`。P2B 要求推論與 account 均符合本次 main 收據的 api 摘要，保留原生圖片與個人附件設定。若新修訂未確認接手或狀態不符，先查明修訂狀態與實際掛載再預覽後續階段。
 
 功能驗收及所需 cleanup 通過後，才更新 `AI_MCP_VERSION_PINS`：`catalog` 改成新版本，`catalogRef` 寫入 `mcp-cat-` 加該版本前 12 位小寫十六進位字元（若 catalog 未換版本，沿用原有 `catalogRef` 或無此鍵），依實際狀態新增或移除 `canva-client-secret`。Canva 的參照名稱自動從版本導出 `mcp-cva-` 加前 12 位，完整 32 位版本仍須核對。若需回復且已更新參數，先恢復原先兩份參數，再依 rollback 流程執行並恢復目前綁定快照。
+
+### P3A 瀏覽器 Python 預備驗收
+
+使用受保護流程 `dispatch-native-python-webui` 及 `dispatch-native-python-webui-rollback`。P2B 驗收後，以同一份 api 收據核對 account 和 inference 的正式摘要，填入 `VISION_IMAGE`。將已驗證的 #47 完整版 chat 摘要填入 `PYTHON_RUNTIME`，並與 `AI_WEBUI_RUNTIME_BASE` 核對。`AI_NATIVE_BASE` 保留 #42，供先前階段回復。待填值會阻擋 P3A。發布及回復使用同一份 P3A main 收據，逐次核對預覽摘要後才執行。後續預覽只允許更新 account 映像及下列 chat 設定。沿用 P2B 的影像、檔案、儲存、工具、權限、記憶與搜尋設定，不新增密鑰。
+
+| chat 設定 | P2B | P3A |
+| --- | --- | --- |
+| ENABLE_CODE_INTERPRETER | false | true |
+| USER_PERMISSIONS_FEATURES_CODE_INTERPRETER | false | true |
+| CODE_INTERPRETER_ENGINE | 未設定 | pyodide |
+| DEFAULT_MODEL_METADATA.capabilities.code_interpreter | 未設定 | true |
+| DEFAULT_MODEL_METADATA.builtinTools.code_interpreter | false | true |
+
+兩端均維持 ENABLE_CODE_EXECUTION=false、defaultFeatureIds=["web_search"]。回復先核對 P3A 完整設定，再依表反向還原、移除新增欄位、切回 P2B account，既有 Blob 和 PostgreSQL 不變。離線執行 `python3 -B infra/test_usage_release.py` 檢查 P2B 正向和反向設定及漂移拒絕。MCP 設定變更須保留相同的 P3A 功能與 P2B 推論版本。
+
+兩種 HHC 身分均可手動勾選。Python 在目前頁的 Pyodide iframe 執行，頁內不同對話可能共用 /mnt/uploads，處理新任務前可先下載成品再重新整理。工具輸出仍會交給模型。測試指向已驗證的 v0.14.2 原始碼和離線套件目錄，用 HHC_PYODIDE_UPSTREAM、HHC_PYODIDE_ASSETS、MCP_TEST_ESBUILD、MCP_TEST_PLAYWRIGHT 及選用的 HHC_PYODIDE_CHROMIUM 執行 `go test -count=1 -v -run TestNativePythonBrowser`。確認 TXT、CSV、XLSX 計算、圖表、Office 產製和下載、另一身分登入清空舊 iframe 及登出。iframe 限制腳本和連線至本站 /pyodide/，需在瀏覽器驗證跨來源 fetch 被擋。測試無法證明瀏覽器完全斷網，也未覆蓋導覽或所有側通道。每次更新上游需重驗 srcdoc 及正式 Gateway 路徑。

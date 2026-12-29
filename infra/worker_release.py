@@ -27,6 +27,9 @@ BRANDING_ACCOUNT_BASE = "257337c3814bf8fb40dd5250ecd4d0c23394de5b1ebbfcae7ecfe2a
 FULL_ACCOUNT_BASE = "45e3cceb11a2f15a75dbd88d19e5ff478e3391a7e3504847064b53c771fc8c27"
 # Replace only with the verified #48 account image from its production receipt.
 FILES_ACCOUNT_BASE = "2dae1540af15643c69c84d5cc94c42f3acfb742b9bb9f4066a57bc62b926b1b3"
+# P2B uses one immutable api artifact for both account and inference.
+VISION_IMAGE = "356cc8cadd7f0857f8813fddf000127021c76fc647ba2db1f04d4e53bf71654e"
+PYTHON_RUNTIME = "1458e5ca5e2ee8410e0e9e26b5cdb77017239b233a5510254f60f75a4c8fd325"
 MODE = "DEFAULT_MODEL_PARAMS"
 INTERFACE = "DEFAULT_INTERFACE_SETTINGS"
 MEMORY_OFF, MEMORY_ON = '{"memory":false}', '{"memory":true}'
@@ -194,6 +197,21 @@ def vision_env(chat, enabled, destination):
     reviewed_env(chat, vision if enabled else base, vision if destination else base, base)
 
 
+def browser_python_env(chat, enabled, destination):
+    """Overlay on the exact P2B profile. Preserve the default feature list."""
+    base = {**attachment_settings(True), "ENABLE_CODE_EXECUTION": "false",
+            "ENABLE_CODE_INTERPRETER": "false", "USER_PERMISSIONS_FEATURES_CODE_INTERPRETER": "false"}
+    meta = json.loads(base["DEFAULT_MODEL_METADATA"])
+    meta["capabilities"]["code_interpreter"] = True
+    meta["builtinTools"]["code_interpreter"] = True
+    profile = {**base, "DEFAULT_MODEL_METADATA": compact(meta), "ENABLE_CODE_INTERPRETER": "true",
+               "USER_PERMISSIONS_FEATURES_CODE_INTERPRETER": "true", "CODE_INTERPRETER_ENGINE": "pyodide"}
+    for key in files.index(chat["env"]):
+        if key.upper().startswith(("CODE_INTERPRETER_", "CODE_EXECUTION_", "JUPYTER_", "PYODIDE_")):
+            require(key in profile)
+    reviewed_env(chat, profile if enabled else base, profile if destination else base, profile)
+
+
 class Transition:
     def __init__(self, stage, sub, target, raw, mcp_pins="", dispatch_pin="", native_base="", mcp_desired="",
                  runtime_target="", runtime_base=""):
@@ -209,11 +227,13 @@ class Transition:
         require(bool(native_base) == (stage in mcp.NATIVE_UI))
         require(bool(mcp_desired) == (stage in mcp.CONFIG_STAGES))
         require(bool(runtime_target) == (stage in mcp.FULL_WEB_SEARCH))
-        require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION))
-        require(stage not in (*mcp.PERSONAL_FILES, *mcp.VISION) or runtime_base)
-        self.file_profile = stage in (*mcp.PERSONAL_FILES, *mcp.VISION) or (
+        require(not runtime_base or stage in (*mcp.CONFIG_STAGES, *mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI))
+        require(stage not in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI) or runtime_base)
+        self.file_profile = stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI) or (
             stage in mcp.CONFIG_STAGES and bool(runtime_base) and target != FULL_ACCOUNT_BASE)
         self.vision_config = stage in mcp.CONFIG_STAGES and self.file_profile and target != FILES_ACCOUNT_BASE
+        self.python_profile = stage in mcp.PYTHON_UI or (
+            self.vision_config and bool(re.fullmatch("[0-9a-f]{64}", VISION_IMAGE)) and target != VISION_IMAGE)
         self.caller = files.identity(sub, "caller-webui").lower()
         for pin in (runtime_target, runtime_base):
             if pin:
@@ -277,7 +297,7 @@ class Transition:
                     self.account_base = FULL_ACCOUNT_BASE
                     self.before, self.after = ((target, FULL_ACCOUNT_BASE) if stage.endswith("-rollback")
                                                else (FULL_ACCOUNT_BASE, target))
-                if stage in mcp.VISION or self.vision_config:
+                if stage in mcp.VISION or self.vision_config or self.python_profile:
                     require(re.fullmatch("[0-9a-f]{64}", FILES_ACCOUNT_BASE))
                     prior = {PERSONAL_BASE, NATIVE_ACCOUNT_BASE, INTEGRATED_ACCOUNT_BASE,
                              MEMORY_ACCOUNT_BASE, BRANDING_ACCOUNT_BASE, FULL_ACCOUNT_BASE}
@@ -290,6 +310,12 @@ class Transition:
                     # Keep #42 pinned for rollback. Config-only must first
                     # verify both running images against the P2B receipt.
                     self.api = self.before if api_step else target
+                if self.python_profile:
+                    require(re.fullmatch("[0-9a-f]{64}", VISION_IMAGE) and runtime_base == PYTHON_RUNTIME)
+                    require(VISION_IMAGE not in pins | prior)
+                    self.account_base = self.api = VISION_IMAGE
+                    self.before, self.after = ((target, VISION_IMAGE) if stage.endswith("-rollback")
+                                               else (VISION_IMAGE, target))
                 if stage in mcp.CONFIG_STAGES:
                     self.before = self.after = target
         elif stage in (REFRESH, REVERT, *IMAGE_ONLY):
@@ -332,14 +358,19 @@ class Transition:
             if self.stage in mcp.FULL_WEB_SEARCH:
                 full_search_env(chat, after != self.stage.endswith("-rollback"), False)
                 native_env(chat, True, False, memory_default=True)
-            if self.stage in (*mcp.PERSONAL_FILES, *mcp.VISION):
+            if self.stage in (*mcp.PERSONAL_FILES, *mcp.VISION, *mcp.PYTHON_UI):
                 forward = after != self.stage.endswith("-rollback")
+                if self.stage in mcp.PYTHON_UI:
+                    browser_python_env(chat, forward, False)
+                    vision_env(chat, True, False)
                 if self.stage in mcp.VISION:
                     vision_env(chat, self.stage in mcp.VISION_UI and forward, False)
-                personal_files_env(projected, self.caller, self.stage in mcp.VISION or forward, False)
+                personal_files_env(projected, self.caller, self.stage in (*mcp.VISION, *mcp.PYTHON_UI) or forward, False)
                 full_search_env(chat, True, False)
                 native_env(chat, True, False, memory_default=True)
             if self.stage in mcp.CONFIG_STAGES:
+                if self.python_profile:
+                    browser_python_env(chat, True, False)
                 if self.vision_config:
                     vision_env(chat, True, False)
                 if self.file_profile:
@@ -402,6 +433,9 @@ class Transition:
             if self.stage in mcp.PERSONAL_FILES:
                 rollback = self.stage.endswith("-rollback")
                 personal_files_env(app, self.caller, rollback, not rollback)
+            if self.stage in mcp.PYTHON_UI:
+                rollback = self.stage.endswith("-rollback")
+                browser_python_env(files.index(template["containers"])["chat"], rollback, not rollback)
             if self.stage in mcp.VISION_UI:
                 rollback = self.stage.endswith("-rollback")
                 vision_env(files.index(template["containers"])["chat"], rollback, not rollback)

@@ -1031,6 +1031,8 @@ class Usage(unittest.TestCase):
                 self.vision_roundtrip(env)
         self.assertEqual(self.apps, original)
 
+    @patch.object(u.worker, "VISION_IMAGE", "6"*64)
+    @patch.object(u.worker, "PYTHON_RUNTIME", "f"*64)
     def vision_roundtrip(self, env):
         original = deepcopy(self.apps)
         api, undo_api = u.mcp.VISION_API
@@ -1091,8 +1093,71 @@ class Usage(unittest.TestCase):
                 plan(stage)
             if stage == ui:
                 self.config_roundtrip(env, account_target=target, runtime_base=runtime)
+                self.browser_python_roundtrip(web["template"])
+                prior = deepcopy(self.apps)
+                for operation in u.mcp.PYTHON_UI:
+                    def preview():
+                        return plan(operation, digest="b3"*32)
+                    for key, bad in (("VISION_IMAGE", "pending"), ("VISION_IMAGE", "b3"*32),
+                                     ("VISION_IMAGE", "8"*64), ("PYTHON_RUNTIME", "pending"),
+                                     ("PYTHON_RUNTIME", "8"*64)):
+                        with patch.object(u.worker, key, bad), self.assertRaises(ValueError):
+                            preview()
+                    for item in (*web["template"]["containers"], self.apps["inference"]["properties"]["template"]["containers"][0]):
+                        with patch.dict(item, image=u.ui.image(item["name"], "0"*64)), self.assertRaises(ValueError):
+                            preview()
+                    backend = u.files.index(web["template"]["containers"][1]["env"])["DDGS_BACKEND"]
+                    self.assertEqual(backend["value"], "auto")
+                    with patch.dict(backend, value="duckduckgo"), self.assertRaises(ValueError):
+                        preview()
+                    expected = deepcopy(web["template"])
+                    undo = operation.endswith("-rollback")
+                    expected["containers"][0]["image"] = u.ui.image("account", ("6"*64 if undo else "b3"*32))
+                    u.worker.browser_python_env(expected["containers"][1], undo, not undo)
+                    delta = preview()
+                    self.assertEqual(delta, {"properties": {"template": expected}})
+                    web.update(delta["properties"])
+                    with self.assertRaises(ValueError):
+                        preview()
+                    if not undo:
+                        self.config_roundtrip(env, account_target="b3"*32, runtime_base=runtime)
+                self.assertEqual(self.apps, prior)
         self.assertEqual(self.apps, original)
 
+    def browser_python_roundtrip(self, original):
+        template = deepcopy(original)
+        chat = u.files.index(template["containers"])["chat"]
+        for enabled in (False, True):
+            for key in ("CODE_EXECUTION_ENGINE", "CODE_INTERPRETER_JUPYTER_URL", "PYODIDE_INDEX_URL"):
+                with patch.dict(chat, env=chat["env"]+[dict(name=key, value="unreviewed")]), self.assertRaises(ValueError):
+                    u.worker.browser_python_env(deepcopy(chat), enabled, not enabled)
+            for key in ("DEFAULT_MODEL_METADATA", "ALLOWED_FILE_EXTENSIONS", "ENABLE_CODE_EXECUTION",
+                        "ENABLE_CODE_INTERPRETER", "USER_PERMISSIONS_FEATURES_CODE_INTERPRETER"):
+                with patch.dict(u.files.index(chat["env"])[key], value="wrong"), self.assertRaises(ValueError):
+                    u.worker.browser_python_env(deepcopy(chat), enabled, not enabled)
+            if enabled:
+                with patch.dict(u.files.index(chat["env"])["CODE_INTERPRETER_ENGINE"], value="jupyter"), self.assertRaises(ValueError):
+                    u.worker.browser_python_env(deepcopy(chat), True, False)
+            u.worker.browser_python_env(chat, enabled, not enabled)
+            with self.assertRaises(ValueError):
+                u.worker.browser_python_env(deepcopy(chat), enabled, not enabled)
+            if not enabled:
+                expected = deepcopy(original)
+                env = u.files.index(expected["containers"])["chat"]["env"]
+                flags = u.files.index(env)
+                flags["ENABLE_CODE_INTERPRETER"]["value"] = "true"
+                flags["USER_PERMISSIONS_FEATURES_CODE_INTERPRETER"]["value"] = "true"
+                env.append(dict(name="CODE_INTERPRETER_ENGINE", value="pyodide"))
+                meta = json.loads(flags["DEFAULT_MODEL_METADATA"]["value"])
+                meta["capabilities"]["code_interpreter"] = True
+                meta["builtinTools"]["code_interpreter"] = True
+                self.assertEqual(meta["defaultFeatureIds"], ["web_search"])
+                flags["DEFAULT_MODEL_METADATA"]["value"] = u.worker.compact(meta)
+                self.assertEqual(template, expected)
+        self.assertEqual(template, original)
+
+    @patch.object(u.worker, "VISION_IMAGE", "6"*64)
+    @patch.object(u.worker, "PYTHON_RUNTIME", "f"*64)
     def vision_main_roundtrip(self, env, invoke, change, desired):
         original = deepcopy(self.apps)
         receipt = "\n".join(u.ui.image(k, v*64) for k, v in zip(("account", "chat", "document-worker"), "68d"))
@@ -1113,6 +1178,19 @@ class Usage(unittest.TestCase):
                     if stage == ui:
                         with patch.dict(env, STAGE=u.mcp.CONFIG, REVIEWED="", MCP_CONFIG_DESIRED=desired):
                             self.assertTrue(invoke())
+                        python_receipt = receipt.replace("6"*64, "b3"*32)
+                        with patch.object(Path, "read_text", lambda path: SHA if path.name == "revision" else python_receipt):
+                            for operation in u.mcp.PYTHON_UI:
+                                with patch.dict(env, STAGE=operation, REVIEWED=""):
+                                    prior = change.call_count
+                                    for bad in ({"WEBUI_RUNTIME_BASE": ""}, {"NATIVE_BASE": ""},
+                                                {"MCP_CONFIG_DESIRED": desired}, {"REVIEWED": "stale"}):
+                                        with patch.dict(env, bad), self.assertRaises(ValueError):
+                                            invoke()
+                                    env["REVIEWED"] = invoke()
+                                    self.assertEqual(change.call_count, prior)
+                                    invoke()
+                                    self.assertEqual(change.call_count, prior+1)
         for kind in ("inference", "webui"):
             for key in ("latestRevisionName", "latestReadyRevisionName"):
                 self.apps[kind]["properties"][key] = original[kind]["properties"][key]
@@ -1269,7 +1347,7 @@ class Usage(unittest.TestCase):
                 return
             self.assertIn("hhc-webui", url)
             self.assertEqual(set(body), {"properties"})
-            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH, *u.mcp.PERSONAL_FILES, *u.mcp.VISION_UI) else (
+            expected = {"template"} if env["STAGE"] in (*u.mcp.INTEGRATED, *u.mcp.MEMORY_DEFAULT, *u.mcp.BRANDING, *u.mcp.FULL_WEB_SEARCH, *u.mcp.PERSONAL_FILES, *u.mcp.VISION_UI, *u.mcp.PYTHON_UI) else (
                 {"configuration"} if env["STAGE"] in u.mcp.CONFIG_CLEANUPS else {"template", "configuration"})
             self.assertEqual(set(body["properties"]), expected)
             delta = body["properties"]

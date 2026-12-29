@@ -299,6 +299,9 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.workerDevice(w, r)
 		return
 	}
+	if g.servePyodide(w, r) {
+		return
+	}
 	origin := r.Header.Get("Origin")
 	if (origin != "" && origin != g.origin) || (r.Method != "GET" && r.Method != "HEAD" && origin != g.origin) {
 		denyUI(w)
@@ -487,7 +490,9 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "policy unavailable", 503)
 			return
 		}
-		enabled := nativeFeatures{files: files, tools: true, memory: historyEnabled && g.nativeMemoryEnabled(r.Context(), v), webSearch: true}
+		enabled := nativeFeatures{files: files, tools: true, memory: historyEnabled && g.nativeMemoryEnabled(r.Context(), v), webSearch: true,
+			pythonSession: func(socket string) bool { return g.polls.ownsSocket(tabID(r), socket) }}
+
 		if !filterChat(r, policy, owns, func(id, text string) string { return g.personalize(r, v, id, text, false) }, enabled) {
 			if files != nil && files.multipleNew {
 				w.Header().Set("Content-Type", "application/json")
@@ -511,6 +516,11 @@ func (g *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Bind the upstream identity to the session checked above. Browser
 	// storage may still contain a different user's local WebUI credentials.
 	tab := tabID(r)
+	if files != nil && r.URL.Path == pollingPath && r.Method == http.MethodGet {
+		// Keep a snapshot of the live Account session for the long-poll response.
+		files.request = r.Clone(r.Context())
+		r = r.WithContext(context.WithValue(r.Context(), pythonOwnerKey{}, files))
+	}
 	r.Header.Del("Cookie")
 	r.Header.Set("Authorization", "Bearer "+v.localToken)
 	r = r.WithContext(context.WithValue(r.Context(), workspaceKey{}, workspaceInfo{tab: tab, admin: v.role == "admin", files: g.desk != nil, nas: g.nas.admits(v), worker: g.worker != nil && v.role == "admin"}))
@@ -531,11 +541,18 @@ func webuiAccess() error {
 	local, _ := url.Parse(webuiLocal)
 	g := &accessGate{origin: origin, secret: secret, initial: phase == "bootstrap", client: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, sessions: map[string]accessSession{}}
 	proxy := &httputil.ReverseProxy{Transport: tr, ModifyResponse: func(res *http.Response) error {
+		if pyodideAsset(res.Request) {
+			return pyodideResponse(res)
+		}
 		if err := attachWorkspace(res); err != nil {
 			return err
 		}
-		if res.Request.URL.Path == pollingPath && !res.Request.URL.Query().Has("sid") && res.StatusCode == 200 {
-			return g.polls.register(res, res.Request.Context().Value(workspaceKey{}).(workspaceInfo).tab)
+		if res.Request.URL.Path == pollingPath && res.StatusCode == 200 {
+			tab := res.Request.Context().Value(workspaceKey{}).(workspaceInfo).tab
+			if !res.Request.URL.Query().Has("sid") {
+				return g.polls.register(res, tab)
+			}
+			return g.polls.observe(res, tab)
 		}
 		return nil
 	}, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(pr *httputil.ProxyRequest) {
@@ -546,6 +563,9 @@ func webuiAccess() error {
 		pr.Out.Host = pr.In.Host
 		pr.Out.Header.Set("X-Forwarded-Proto", "https")
 		pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
+		if pyodideAsset(pr.In) {
+			return
+		}
 		pr.Out.Header.Set(trustedUser, pr.In.Header.Get(trustedUser))
 		pr.Out.Header.Set(trustedRole, pr.In.Header.Get(trustedRole))
 		pr.Out.Header.Set("Authorization", pr.In.Header.Get("Authorization"))
