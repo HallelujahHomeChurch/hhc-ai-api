@@ -12,6 +12,7 @@ import mcp_release as mcp
 import nas_files_release as files
 import print_binding as printing
 import nas_service_release as nas
+import nas_rw_release as nas_rw
 import usage_release as usage
 import webui_account as ui
 import worker_release as worker
@@ -84,7 +85,7 @@ PERSONAL_PRODUCTIVITY_TOOLS = ("notes", "canvas", "calendar", "artifacts", "todo
 PERSONAL_PRODUCTIVITY_ENV = dict(name="ENABLE_TASKS", value="true")
 OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *INFERENCE_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
                     *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
-                    *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES)
+                    *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES, *nas_rw.STAGES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
 ALIASES = ["hhc-chat", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
 CALLER_ENV = {"AI_WEBUI_NATIVE_JWT_SECRET": "native-identity", "AI_WEBUI_ACCOUNT_ADMISSION_TOKEN": ADMISSION}
@@ -417,11 +418,14 @@ class OfficialUpdate(Release):
         self.inference_refresh = stage in INFERENCE_REFRESH
         self.image_webui = stage in IMAGE_WEBUI_UPDATES
         self.personal_productivity = stage in PERSONAL_PRODUCTIVITY_UPDATES
+        self.nas_rw_update = stage in nas_rw.STAGES
+        self.nas_rw = nas_rw.binding(self.sub, env.get("NAS_RW_BINDING", ""))
+        require(not self.nas_rw_update or self.nas_rw.pins)
         self.kind = "inference" if self.image_inference or self.inference_refresh else "webui"
         self.before = self.after = self.base["account"]
         self.inference_before = self.inference_after = self.base["inference"]
         self.delivery = stage in printing.STATES
-        self.cleanup = stage == printing.CLEANUP
+        self.cleanup = stage in (printing.CLEANUP, nas_rw.CLEANUP)
         raw = env.get("PRINT_RELAY_BINDING")
         require(not self.delivery or raw and "documents" in self.base)
         self.print_binding = printing.Binding(stage, self.sub, self.before, raw) if raw else None
@@ -448,6 +452,20 @@ class OfficialUpdate(Release):
         # The sharing profile is independently reversible. Account and MCP
         # configuration releases preserve either reviewed sharing state.
         baseline = deepcopy(apps)
+        rw_state = self.nas_rw.strip(baseline["webui"])
+        if self.nas_rw_update:
+            expected = {nas_rw.DEPLOY: ("off", "detached", "active"),
+                        nas_rw.ROLLBACK: ("active", "detached"), nas_rw.CLEANUP: ("detached", "off")}[self.stage]
+            require(rw_state == expected[-1] if after else rw_state in expected[:-1])
+        # Inference must never receive any NAS writer config, mount or identity.
+        inference = baseline["inference"]
+        require(self.nas_rw.role.lower() not in files.normalized_identity(inference["identity"])["userAssignedIdentities"])
+        require(not any(ref["name"] in nas_rw.NAMES or ref["identity"].lower() == self.nas_rw.role.lower()
+                        for ref in inference["properties"]["configuration"]["secrets"]))
+        for c in inference["properties"]["template"]["containers"]:
+            require(not any(e["name"] in nas_rw.ENV_NAMES or e.get("secretRef") in nas_rw.NAMES for e in c.get("env", [])))
+            require(not any(m.get("volumeName") == nas_rw.MOUNT["volumeName"] or m.get("mountPath") == nas_rw.MOUNT["mountPath"] for m in c.get("volumeMounts", []) or []))
+        require(not any(v["name"] == nas_rw.VOLUME["name"] or any(ref["secretRef"] in nas_rw.NAMES for ref in v.get("secrets", [])) for v in inference["properties"]["template"].get("volumes", []) or []))
         containers = files.index(baseline["webui"]["properties"]["template"]["containers"])
         chat = containers["chat"]
         account_env = containers["account"]["env"]
@@ -535,6 +553,8 @@ class OfficialUpdate(Release):
             body = self.print_binding.patch(projected["webui"])
         elif self.config:
             body = self.config.patch(projected["webui"])
+        elif self.nas_rw_update:
+            body = self.nas_rw.patch(projected["webui"], self.stage)
         elif self.skill_sharing:
             template = projected["webui"]["properties"]["template"]
             chat = files.index(template["containers"])["chat"]
@@ -608,7 +628,8 @@ class OfficialUpdate(Release):
         self.verify(projected, NATIVE, self.after, self.config, after=True, inference_digest=self.inference_after)
         evidence = [self.sha, self.stage, self.publication, self.base, self.pins, body,
                     self.config.current.pins if self.config else None,
-                    self.config.desired.pins if self.config else None] + [snapshot(apps[k]) for k in ROLES]
+                    self.config.desired.pins if self.config else None,
+                    self.nas_rw.pins] + [snapshot(apps[k]) for k in ROLES]
         if self.delivery:
             # The ARM assignment body names the resource, not the current identity.
             evidence.append(self.print_binding.ids)
@@ -622,6 +643,10 @@ class OfficialUpdate(Release):
         if self.delivery:
             self.print_binding.verify_role(b.az("identity", "show", "--resource-group", b.GROUP,
                                                 "--name", "hhc-ai-api-" + printing.ROLE))
+        if self.nas_rw.pins and (self.nas_rw_update or self.nas_rw.state(apps["webui"]) != "off"):
+            actual = b.az("identity", "show", "--name", "hhc-ai-api-" + nas_rw.ROLE, "--resource-group", b.GROUP)
+            require(actual["id"].lower() == self.nas_rw.role.lower() and
+                    all(actual[k] == self.nas_rw.pins[k] for k in mcp.IDS))
         self.active(apps, NATIVE, self.rollback, self.before, self.inference_before)
         if self.cleanup:
             mcp.only_current(read(self.sub, "webui", "/revisions"),
@@ -699,6 +724,9 @@ def main():
     elif isinstance(release, OfficialUpdate) and release.image_webui:
         print("Native image generation chat settings only;", "removed" if release.rollback else "enabled")
         print("Preserve all images, settings outside this profile and native image inference pin.")
+    elif isinstance(release, OfficialUpdate) and release.nas_rw_update:
+        print("NAS RW pilot configuration only; preserve all images, other profiles and RO bindings.")
+        print("Only account receives the dedicated mount and environment. Rollback removes them; cleanup detaches pinned refs and identity after older revisions are inactive.")
     elif isinstance(release, OfficialUpdate) and release.personal_productivity:
         print("Native personal productivity categories only;", "removed" if release.rollback else "enabled",
               list(PERSONAL_PRODUCTIVITY_TOOLS), PERSONAL_PRODUCTIVITY_ENV["name"])

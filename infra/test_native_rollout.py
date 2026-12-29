@@ -622,6 +622,98 @@ class Native(unittest.TestCase):
             with patch.dict(observed["inference"]["properties"]["configuration"],activeRevisionsMode="Multiple"), self.assertRaises(ValueError):
                 cleanup.ready(projected)
 
+    def test_official_nas_rw_config_only(self):
+        self.advance("inference")
+        self.advance("webui")
+        # Preserve all independently reviewed #58 profiles, including the
+        # active image inference revision, through the NAS config-only step.
+        apps = self.apps
+        for stage in ("skill-sharing", "background-tasks", "attachment-capacity", "personal-productivity", "image-inference"):
+            apps = self.official_update(stage).preview(apps)[2]
+        pin = json.dumps({"inference":"d2"*32,"account":IMAGES["api"],"chat":IMAGES["webui"]})
+        apps = self.official_update("image-webui", OFFICIAL_RELEASE_BASE=pin).preview(apps)[2]
+        original = deepcopy(apps)
+        raw = json.dumps({"clientId":"c1"*4+"-aaaa-4aaa-8aaa-"+"a"*12,
+                          "principalId":"c2"*4+"-bbbb-4bbb-8bbb-"+"b"*12,
+                          "scope":"/fixture/pilot", "relay":"10.0.0.9",
+                          "versions":{slot: str(i+1)*32 for i,slot in enumerate(n.nas_rw.SLOTS)}})
+        with patch.object(n.nas_rw,"PILOT_SCOPE_HASH",prior.service.sha("/fixture/pilot")):
+            bindings = dict(OFFICIAL_RELEASE_BASE=pin, NAS_RW_BINDING=raw)
+            release = self.official_update("nas-rw", **bindings)
+            digest, body, enabled = release.preview(apps)
+            self.assertEqual(apps, original)
+            self.assertEqual(digest, release.preview(original)[0])
+            self.assertEqual(enabled["inference"], original["inference"])
+            self.assertEqual(container(enabled,"webui","chat"),container(original,"webui","chat"))
+            self.assertEqual(container(enabled,"webui","document-worker"),container(original,"webui","document-worker"))
+            account = container(enabled,"webui","account")
+            self.assertEqual(account["image"],container(original,"webui","account")["image"])
+            self.assertEqual(account["env"],container(original,"webui","account")["env"]+release.nas_rw.env)
+            self.assertEqual(account["volumeMounts"],container(original,"webui","account")["volumeMounts"]+[n.nas_rw.MOUNT])
+            p = enabled["webui"]["properties"]
+            self.assertEqual(p["template"]["volumes"],original["webui"]["properties"]["template"]["volumes"]+[n.nas_rw.VOLUME])
+            role = release.nas_rw.role
+            self.assertEqual(body["identity"]["userAssignedIdentities"][role], {})
+            self.assertEqual(p["configuration"]["secrets"][-6:],release.nas_rw.refs)
+            self.assertEqual(p["configuration"]["identitySettings"][-1],release.nas_rw.setting)
+            self.assertEqual(set(body["properties"]),{"template","configuration"})
+            # Future account-image and other native profile releases must
+            # preserve the active RW projection exactly, without regranting.
+            image = self.official_update("account",**bindings).preview(enabled)[2]
+            self.assertEqual(release.nas_rw.state(image["webui"]),"active")
+            self.assertEqual(image["webui"]["properties"]["configuration"],p["configuration"])
+            self.assertEqual(self.official_update("skill-sharing-rollback",**bindings).preview(enabled)[2]["webui"]["identity"],enabled["webui"]["identity"])
+            config = self.official_update("mcp-config",**bindings,
+                MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16})).preview(enabled)[2]
+            self.assertEqual(release.nas_rw.state(config["webui"]),"active")
+            rollback = self.official_update("nas-rw-rollback",**bindings)
+            _, undo, detached = rollback.preview(enabled)
+            self.assertEqual(set(undo["properties"]),{"template"})
+            self.assertEqual(detached["webui"]["properties"]["template"],original["webui"]["properties"]["template"])
+            self.assertEqual(detached["webui"]["properties"]["configuration"],p["configuration"])
+            cleanup = self.official_update("nas-rw-cleanup",**bindings)
+            _, remove, final = cleanup.preview(detached)
+            self.assertEqual(final,original)
+            current = detached["webui"]["properties"]["latestReadyRevisionName"]
+            live = dict(name=current, properties=dict(active=True))
+            old = dict(name="older", properties=dict(active=True))
+            revisions = dict(value=[live, old])
+            def read_fixture(sub, kind, path=""):
+                return deepcopy(revisions if path == "/revisions" else detached[kind])
+            pins = json.loads(raw)
+            def identity_fixture(*args):
+                require_name = args[args.index("--name")+1]
+                self.assertEqual(require_name,"hhc-ai-api-nas-rw")
+                return dict(id=role, **{k:pins[k] for k in n.mcp.IDS})
+            with patch.object(n,"read",read_fixture), patch.object(cleanup,"verify_roles"), patch.object(cleanup,"active"), patch.object(n.b,"az",identity_fixture):
+                with self.assertRaises(ValueError):
+                    cleanup.prepare()
+                old["properties"]["active"] = False
+                self.assertEqual(cleanup.prepare()[2],final)
+            self.assertEqual(remove["identity"]["userAssignedIdentities"][role],None)
+            self.assertEqual(set(remove["properties"]),{"configuration"})
+            for stage,state in (("nas-rw",enabled),("nas-rw-rollback",original),("nas-rw-cleanup",enabled),("nas-rw-cleanup",original)):
+                with self.assertRaises(ValueError):
+                    self.official_update(stage,**bindings).preview(state)
+            for mutate in (
+                lambda a: container(a,"webui","account")["env"][-1].update(secretRef="wrong"),
+                lambda a: container(a,"webui","chat")["env"].append(dict(name="EXTRA",secretRef="nas-rw-password")),
+                lambda a: a["webui"]["properties"]["configuration"]["secrets"][-1].update(keyVaultUrl="https://wrong.invalid"),
+                lambda a: a["webui"]["properties"]["configuration"]["identitySettings"][-1].update(lifecycle="All"),
+                lambda a: a["webui"]["properties"]["template"]["volumes"][-1]["secrets"][0].update(path="wrong"),
+                lambda a: a["webui"]["identity"]["userAssignedIdentities"][role].update(principalId="unexpected"),
+            ):
+                drift = deepcopy(enabled)
+                mutate(drift)
+                with self.assertRaises(ValueError):
+                    rollback.preview(drift)
+            with self.assertRaises(ValueError):
+                self.official_update("account",OFFICIAL_RELEASE_BASE=pin).preview(enabled)
+            changed = json.loads(raw)
+            changed["scope"] = "/fixture/wider"
+            with self.assertRaises(ValueError):
+                self.official_update("nas-rw",OFFICIAL_RELEASE_BASE=pin,NAS_RW_BINDING=json.dumps(changed))
+
     def test_official_account_review_receipt(self):
         self.advance("inference")
         self.advance("webui")
