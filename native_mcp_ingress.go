@@ -10,8 +10,8 @@ import (
 )
 
 // In native mode the existing ACA ingress routes ordinary requests to
-// upstream Open WebUI without modifying its content or auth state. The
-// worker and OAuth callbacks are the only public church broker endpoints.
+// upstream Open WebUI without modifying its content or auth state. Native
+// file uploads are narrowly preflighted before the original request is sent.
 func (g *accessGate) nativeIngress(local *url.URL, tr http.RoundTripper) http.Handler {
 	proxy := &httputil.ReverseProxy{Transport: tr, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(local)
@@ -19,9 +19,12 @@ func (g *accessGate) nativeIngress(local *url.URL, tr http.RoundTripper) http.Ha
 		pr.SetXForwarded()
 		pr.Out.Header.Set("X-Forwarded-Proto", "https")
 	}}
+	upload := newNativeAttachmentGuard(g)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		switch {
+		case path == nativeFilesPath && r.Method == http.MethodPost:
+			upload.serve(w, r, proxy)
 		case path == workerPath+"claim" || path == workerPath+"report":
 			if r.URL.RawPath != "" {
 				denyUI(w)
