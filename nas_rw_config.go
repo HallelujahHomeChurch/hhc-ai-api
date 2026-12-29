@@ -17,10 +17,12 @@ func readNASRWPassword() (string, error) { return readNASPassword(nasRWPassword)
 
 // The independent writer runtime connects only to the existing AI database.
 // No schema creation, credentials or role grants are performed at startup.
-func nasRWDatabaseReady(ctx context.Context, db *sql.DB, role, database string) bool {
+func nasRWDatabaseReady(ctx context.Context, db *sql.DB, role, database, schemaName string) bool {
 	var ok bool
-	err := db.QueryRowContext(ctx, `SELECT current_user=$1 AND current_database()=$2
- AND (SELECT NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication AND NOT rolbypassrls FROM pg_roles WHERE rolname=current_user)
+	err := db.QueryRowContext(ctx, `SELECT current_user=$1 AND current_database()=$2 AND current_schema()=$3 AND current_schemas(false)=ARRAY[$3]::name[]
+ AND (SELECT NOT rolsuper AND NOT rolinherit AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication AND NOT rolbypassrls AND rolconnlimit=2 FROM pg_roles WHERE rolname=current_user)
+ AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=(SELECT oid FROM pg_roles WHERE rolname=current_user))
+ AND has_schema_privilege($3,'USAGE') AND NOT has_schema_privilege($3,'CREATE,USAGE WITH GRANT OPTION')
  AND NOT has_schema_privilege('public','CREATE')
  AND has_table_privilege('ai_nas_write','SELECT')
  AND has_column_privilege('ai_nas_write','id','INSERT') AND has_column_privilege('ai_nas_write','actor','INSERT')
@@ -36,7 +38,7 @@ func nasRWDatabaseReady(ctx context.Context, db *sql.DB, role, database string) 
  AND NOT has_table_privilege('ai_attempt','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
  AND NOT has_table_privilege('ai_worker_job','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
  AND NOT has_table_privilege('ai_mcp_connection','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
- AND NOT has_table_privilege('ai_mcp_registry','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')`, role, database).Scan(&ok)
+ AND NOT has_table_privilege('ai_mcp_registry','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')`, role, database, schemaName).Scan(&ok)
 	return err == nil && ok
 }
 
@@ -74,7 +76,7 @@ func (g *accessGate) initNASRW() error {
 	db.SetMaxIdleConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if !nasRWDatabaseReady(ctx, db, "hhc_nas_rw", "hhc_ai") {
+	if !nasRWDatabaseReady(ctx, db, "hhc_nas_rw", "hhc_ai", "ledger") {
 		db.Close()
 		return ErrUnavailable
 	}

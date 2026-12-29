@@ -45,13 +45,13 @@
 正式站未開通 RW 時，兩種角色照舊使用 RO 搜尋及讀取 PDF、DOCX。首批 RW 只為全域 admin 提供固定核准子樹的 `nas_rw_read_text`、`nas_rw_write_text`、`nas_rw_status`、`nas_rw_restore`，每檔限 64 KiB UTF-8 的 TXT、Markdown。不新增介面或獨立使用者角色。DOCX／XLSX 的完整格式保留、結構化編輯差異和備份復原另以受控合成檔驗收，未開通前只讀既有支援類型。
 
 - 由原生 HHC OIDC 取得當前 admin，拒絕一般同工、舊登入代理或 child principal。原生 MCP 表單呈現逐字的目前及新內容、建立或修改、路徑、大小、SHA-256。Server-side plan 綁定本人、SID、auth version、操作 ID、內容雜湊與兩分鐘期限，最多保留 16 份 NAS 待確認計畫。只能本人明確接受一次，執行前再驗權及比對實際版本。復原也須重新預覽及確認。
-- 使用既有 `hhc_ai` PostgreSQL，以獨立 `nas_rw.sql`／`nas_rw_role.sql` 遷移及 `hhc_nas_rw` 專用帳號，只需目標表 SELECT、`INSERT(id,actor,state,sealed)`、`UPDATE(state,outcome,updated_at)`。原檔位元組、路徑及前後版本使用獨立 256-bit AES-GCM 金鑰加密，金鑰需能解密保存期限內的舊備份。交易先提交 before-image 與 `unknown` 紀錄，再發送一次中繼操作。相同 ID 不再派送，即使已斷線或狀態結算失敗。操作收據查詢不回傳原檔。備份保留期限及復原授權須在正式啟用前確認。
+- 使用既有 `hhc_ai` PostgreSQL，以獨立 `nas_rw.sql`、`nas_rw_role.sql`、`nas_rw_table_grants.sql` 遷移及 `hhc_nas_rw` 專用帳號，只需目標表 SELECT、`INSERT(id,actor,state,sealed)`、`UPDATE(state,outcome,updated_at)`。原檔位元組、路徑及前後版本使用獨立 256-bit AES-GCM 金鑰加密，金鑰需能解密保存期限內的舊備份。交易先提交 before-image 與 `unknown` 紀錄，再發送一次中繼操作。相同 ID 不再派送，即使已斷線或狀態結算失敗。操作收據查詢不回傳原檔。備份保留期限及復原授權須在正式啟用前確認。
 - 既有主 Bastion 的獨立 `nas-write.internal:15445` 固定端點只接受 TLS 1.3 mTLS 及兩個 JSON POST（`/v1/inspect`、`/v1/apply`）。每次請求由專用 account mount 交付固定 RW 密碼，Bastion 不持久儲存。只經 Tailscale TCP 445 到固定 NAS，強制 SMB 3.1.1 加密。新增採 CREATE_NEW；既有檔以獨占原物件 handle 核對 parent ID、file ID、change token、大小及 SHA-256，原位寫入、截斷、flush、回讀；拒跨界、DFS、reparse、非預期掛載或別名。確定未寫入才回報 `conflict`，完全符合回讀才回報 `verified`。其餘為 `unknown`。無刪除、改名、取代或自動重送。
 - 失聯後以 `nas_rw_status` 查未知收據，重新核對最新現況。已確認的復原需其精確讀回版本仍在，未知結果須重新取得當前資料、顯示目前與備份完整差異，另由本人確認。復原以新操作 ID 保存當前 before-image，執行前再次鎖定比對；新檔半成品不能由 AI 刪除。實機驗收須確認兩類刪除權、並行鎖、實體路徑和中斷恢復。
 
 正式啟用需另行核准以下獨立、精確預覽，不能因合併程式自動啟用。
 
-1. `hhc_ai` 先以一次性交易套用 `nas_rw.sql` 與 `nas_rw_role.sql`（`hhc_nas_rw` 新 role 初始 NOLOGIN、限兩連線），核對 `nasRWDatabaseReady` 欄位級權限及其他服務表拒絕。另經核准的安全憑證交付才設定新密碼並允許登入。獨立保管連線和備份金鑰，不覆蓋既有帳本或 MCP 資料庫認證。
+1. `hhc_ai` 先由 DB／ledger schema 管理身分套用 `nas_rw_role.sql`（`hhc_nas_rw` 新 role 初始 NOLOGIN、限兩連線，DB-specific search_path 固定 ledger）；再由既有 ledger migration 身分在一次交易套用 `nas_rw.sql` 與 `nas_rw_table_grants.sql`。核對 `nasRWDatabaseReady` 欄位級權限及其他服務表拒絕。另經核准的安全憑證交付才設定新密碼並允許登入。獨立保管連線和備份金鑰，不覆蓋既有帳本或 MCP 資料庫認證。
 2. NAS 專用 Key Vault 的新 RW 身分只讀六個固定版本（既有 RW 密碼、獨立 server CA/client cert/client key、資料庫連線與備份金鑰）。受保護 account 部署專用身分，`identitySettings.lifecycle=None` 且只掛 account。掛載 `/run/secrets/nas-rw/{server-ca.pem,client.pem,client.key,password}`；設定 `NAS_SERVICE_RW_ENABLED=true`、`NAS_SERVICE_RW_SCOPE`（十二個 RO 核准根目錄下的隔離子樹）、`NAS_SERVICE_RW_RELAY_IP`（主 Bastion 私網 IPv4）、`HHC_NAS_RW_DATABASE_URL`（hhc_nas_rw、hhc_ai、sslmode=verify-full）、`HHC_NAS_RW_DATA_KEY`（獨立 Base64 32-byte AES key）。未設定或 false 時工具不登錄，部分設定、過寬資料庫角色或憑證無效時拒絕啟用。
 3. 固定 Bastion 私網 listener/mTLS、Tailscale Grant 僅主 Bastion 至 NAS 的 TCP 445、只對 RW SA 允許 DSM SMB，先在隔離子樹核對 ACL；保留現行 RO 及 TCP5000 機制。改動前核對二段網路、身分、TLS 與版本綁定，先用合成檔驗收建立、原位修改、下游拒刪／改名、衝突、斷線復原、撤權和普通同工無 RW 工具，以及無資料外流。確定正式目錄有效權限後另審擴大範圍。回復先停 RW 入口，確認待處理收據與保留備份，再撤身分、SMB及網路授權。
 

@@ -1,7 +1,7 @@
 -- Apply separately via the reviewed migration identity. The NAS writer gets
 -- SELECT, INSERT (id,actor,state,sealed), and UPDATE (state,outcome,updated_at)
 -- only. Retention is separately reviewed; the writer cannot overwrite backups.
-CREATE TABLE ai_nas_write (
+CREATE TABLE ledger.ai_nas_write (
     id uuid PRIMARY KEY,
     actor uuid NOT NULL,
     state text NOT NULL CHECK (state IN ('unknown', 'verified', 'conflict', 'stopped')),
@@ -11,4 +11,4 @@ CREATE TABLE ai_nas_write (
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     CHECK ((state = 'verified') = (outcome IS NOT NULL))
 );
-REVOKE ALL ON ai_nas_write FROM PUBLIC;
+REVOKE ALL ON ledger.ai_nas_write FROM PUBLIC;

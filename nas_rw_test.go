@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func rwActor() nasRWActor {
 func rwDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db := testDB(t).DB
-	if _, err := db.Exec(nasRWSchema); err != nil {
+	if _, err := db.Exec(strings.ReplaceAll(nasRWSchema, "ledger.ai_nas_write", "ai_nas_write")); err != nil {
 		t.Fatal("NAS RW table", err)
 	}
 	return db

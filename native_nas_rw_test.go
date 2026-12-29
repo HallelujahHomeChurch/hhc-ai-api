@@ -240,7 +240,7 @@ func TestNASRWConfigAndRoleReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	role := "nasverify_" + name
-	if _, err = db.Exec("CREATE ROLE " + role + " NOLOGIN; GRANT USAGE ON SCHEMA " + name + " TO " + role + "; SET ROLE " + role); err != nil {
+	if _, err = db.Exec("CREATE ROLE " + role + " NOLOGIN NOINHERIT CONNECTION LIMIT 2; GRANT USAGE ON SCHEMA " + name + " TO " + role + "; SET ROLE " + role); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
@@ -248,25 +248,28 @@ func TestNASRWConfigAndRoleReadiness(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	if nasRWDatabaseReady(t.Context(), db, role, database) {
+	if nasRWDatabaseReady(t.Context(), db, role, database, name) {
 		t.Fatal("missing table privilege accepted")
 	}
 	if _, err = db.Exec("RESET ROLE; GRANT SELECT, INSERT(id,actor,state,sealed), UPDATE(state,outcome,updated_at) ON ai_nas_write TO " + role + "; SET ROLE " + role); err != nil {
 		t.Fatal(err)
 	}
-	if !nasRWDatabaseReady(t.Context(), db, role, database) {
+	if !nasRWDatabaseReady(t.Context(), db, role, database, name) {
 		t.Fatal("least-privilege role denied")
+	}
+	if nasRWDatabaseReady(t.Context(), db, role, database, "public") {
+		t.Fatal("misdirected search path accepted")
 	}
 	if _, err = db.Exec("RESET ROLE; GRANT UPDATE(sealed) ON ai_nas_write TO " + role + "; SET ROLE " + role); err != nil {
 		t.Fatal(err)
 	}
-	if nasRWDatabaseReady(t.Context(), db, role, database) {
+	if nasRWDatabaseReady(t.Context(), db, role, database, name) {
 		t.Fatal("immutable backup update accepted")
 	}
 	if _, err = db.Exec("RESET ROLE; REVOKE UPDATE(sealed) ON ai_nas_write FROM " + role + "; GRANT SELECT ON ai_attempt TO " + role + "; SET ROLE " + role); err != nil {
 		t.Fatal(err)
 	}
-	if nasRWDatabaseReady(t.Context(), db, role, database) {
+	if nasRWDatabaseReady(t.Context(), db, role, database, name) {
 		t.Fatal("unrelated ledger read accepted")
 	}
 }
