@@ -43,7 +43,14 @@ MCP_UPDATES = dict(zip((
     "native-official-mcp-config", "native-official-mcp-config-cleanup",
     "native-official-mcp-config-rollback", "native-official-mcp-config-rollback-cleanup",
 ), mcp.CONFIG_STAGES))
-OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *MCP_UPDATES)
+SKILL_SHARING_UPDATES = ("native-official-skill-sharing", "native-official-skill-sharing-rollback")
+SKILL_SHARING_ENV = {
+    name: dict(name=name, value="true") for name in (
+        "USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_SHARING",
+        "USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING",
+    )
+}
+OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
 ALIASES = ["hhc-chat", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
 CALLER_ENV = {"AI_WEBUI_NATIVE_JWT_SECRET": "native-identity", "AI_WEBUI_ACCOUNT_ADMISSION_TOKEN": ADMISSION}
@@ -349,6 +356,7 @@ class OfficialUpdate(Release):
         self.rollback = stage.endswith("-rollback")
         self.publication = publication
         self.config = None
+        self.skill_sharing = stage in SKILL_SHARING_UPDATES
         self.before = self.after = self.base["account"]
         self.cleanup = False
         desired = env.get("MCP_CONFIG_DESIRED", "")
@@ -357,18 +365,38 @@ class OfficialUpdate(Release):
             config_stage = MCP_UPDATES[stage]
             self.config = mcp.ConfigChange(config_stage, self.sub, ACCOUNT, env["MCP_VERSION_PINS"], desired)
             self.cleanup = config_stage in mcp.CONFIG_CLEANUPS
-        else:
+        elif stage in ACCOUNT_UPDATES:
             target = publication["api"]
             require(target != self.base["account"] and re.fullmatch("[0-9a-f]{64}", target))
             self.after = target
             if self.rollback:
                 self.before, self.after = self.after, self.before
 
+    def verify(self, apps, state, account_digest=None, config=None, after=False):
+        # The sharing profile is independently reversible. Account and MCP
+        # configuration releases preserve either reviewed sharing state.
+        baseline = deepcopy(apps)
+        chat = files.index(baseline["webui"]["properties"]["template"]["containers"])["chat"]
+        observed = {k: v for k, v in files.index(chat["env"]).items() if k in SKILL_SHARING_ENV}
+        require(observed in ({}, SKILL_SHARING_ENV))
+        if self.skill_sharing:
+            require(bool(observed) == (after != self.rollback))
+        chat["env"] = [entry for entry in chat["env"] if entry["name"] not in SKILL_SHARING_ENV]
+        super().verify(baseline, state, account_digest, config, after)
+
     def preview(self, apps):
         self.verify(apps, NATIVE, self.before, self.config)
         projected = deepcopy(apps)
         if self.config:
             body = self.config.patch(projected["webui"])
+        elif self.skill_sharing:
+            template = projected["webui"]["properties"]["template"]
+            chat = files.index(template["containers"])["chat"]
+            if self.rollback:
+                chat["env"] = [entry for entry in chat["env"] if entry["name"] not in SKILL_SHARING_ENV]
+            else:
+                chat["env"].extend(deepcopy(list(SKILL_SHARING_ENV.values())))
+            body = {"properties": {"template": template}}
         else:
             template = projected["webui"]["properties"]["template"]
             files.index(template["containers"])["account"]["image"] = ui.image("account", self.after)
@@ -436,6 +464,10 @@ def main():
             print(label, [(ref["name"], ref["keyVaultUrl"].rsplit("/", 1)[1]) for ref in binding.refs
                           if ref["name"] in {binding.names.get("catalog"), binding.names.get(mcp.CANVA)}])
         print("MCP config only; account, inference, chat, identities and all other runtime settings pinned.")
+    elif isinstance(release, OfficialUpdate) and release.skill_sharing:
+        print("Native Skill sharing permissions only,",
+              "removed" if release.rollback else "enabled", list(SKILL_SHARING_ENV))
+        print("Preserve all images, other settings and existing Skill access grants.")
     elif isinstance(release, OfficialUpdate):
         print("Account sidecar image only; inference, chat, identities and all bindings pinned.")
     else:

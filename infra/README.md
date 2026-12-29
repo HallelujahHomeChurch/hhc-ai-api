@@ -302,6 +302,10 @@ AI_VERSION_PINS 只放版本識別碼，使用 main.bicep 的 versions 欄位。
 | `native-official-mcp-config-cleanup` | 新版獨自健康承接流量後移除舊 App secret 參照。 |
 | `native-official-mcp-config-rollback` | 以原 catalog 與舊掛載回復。 |
 | `native-official-mcp-config-rollback-cleanup` | 回復版獨自健康承接流量後移除不再使用的新參照。 |
+| `native-official-skill-sharing` | 只在 chat 容器新增原生 Skill 的兩項分享權限，使本人能自願分享文字規則給已登入同工。 |
+| `native-official-skill-sharing-rollback` | 移除上述兩個環境變數，回到原設定。 |
+
+Skill 分享階段使用同一份目前 main 發布收據及 `AI_NATIVE_OFFICIAL_BASE`。唯一差異為 `USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_SHARING=true` 和 `USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING=true`。不修改任何 Skill、既有分享授權、其他功能設定或程式映像；兩項分享設定必須同時存在或同時省略。回復只撤回分享能力，已由本人建立的授權可由本人撤回。Account-only 與 MCP config-only 階段保持目前的完整分享設定。驗收使用本人合成 Skill 的 `user:* read` 授權，確認其他同工只能讀取該 Skill、匿名拒絕及其他私人 Skill 不受影響。
 
 MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 Canva](#共用-mcp-設定更新及-canva) 的固定版本和更新順序。新的設定可重用同一份成功的目前 main 發布收據，無須再次發布程式映像。各階段先唯讀預覽，核准精確 SHA-256 後由受保護的發布流程執行，核對兩個 App、有效修訂版、所有未變更的設定及預期變更。
 

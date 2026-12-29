@@ -210,6 +210,42 @@ class Native(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply.preview(installed)
 
+    def test_official_skill_sharing_is_independent(self):
+        self.advance("inference")
+        self.advance("webui")
+        original=deepcopy(self.apps)
+        sharing=self.official_update("skill-sharing")
+        digest,body,enabled=sharing.preview(self.apps)
+        expected=deepcopy(original)
+        container(expected,"webui","chat")["env"].extend(deepcopy(list(n.SKILL_SHARING_ENV.values())))
+        self.assertEqual(enabled,expected)
+        self.assertEqual(self.apps,original)
+        self.assertEqual(body,{"properties":{"template":expected["webui"]["properties"]["template"]}})
+        self.assertEqual(digest,sharing.preview(original)[0])
+        with self.assertRaises(ValueError):
+            sharing.preview(enabled)
+        rollback=self.official_update("skill-sharing-rollback")
+        self.assertEqual(rollback.preview(enabled)[2],original)
+        # New image and MCP config releases preserve the independently enabled settings.
+        account=self.official_update("account")
+        upgraded=account.preview(enabled)[2]
+        self.assertEqual(container(upgraded,"webui","chat"),container(enabled,"webui","chat"))
+        config=self.official_update("mcp-config",
+            MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16}))
+        configured=config.preview(enabled)[2]
+        self.assertEqual(container(configured,"webui","chat"),container(enabled,"webui","chat"))
+        # Partial changes, wrong values, secret refs and duplicate flags fail closed.
+        for entries in ([dict(next(iter(n.SKILL_SHARING_ENV.values())))],
+                        [dict(v,value="false") for v in n.SKILL_SHARING_ENV.values()],
+                        [*n.SKILL_SHARING_ENV.values(),next(iter(n.SKILL_SHARING_ENV.values()))],
+                        [dict(v,secretRef="unexpected") for v in n.SKILL_SHARING_ENV.values()]):
+            drift=deepcopy(original)
+            container(drift,"webui","chat")["env"].extend(entries)
+            with self.assertRaises(ValueError):
+                sharing.preview(drift)
+            with self.assertRaises(ValueError):
+                account.preview(drift)
+
     def test_official_cleanup_waits_for_exact_config(self):
         self.advance("inference")
         self.advance("webui")

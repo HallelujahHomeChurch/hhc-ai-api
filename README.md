@@ -200,6 +200,7 @@ Ezra（以斯拉）是 Open WebUI 的共用人格，直接在聊天使用。四�
 
 - 官方模型連線 `/priv/v1/webui-native` 使用 `system_oauth`。聊天與本人模型查詢驗證 HHC OIDC access token、Account 即時資格和官方簽署的使用者 JWT；原用量帳本與額度路由沿用既有合約。向量使用另設的服務憑證，並以官方簽署的身分資訊核對本人資格。LINE、CMS 與其他工作量路由沿用各自服務帳號。
 - 推論端需同時配置 `AI_WEBUI_NATIVE_TOKEN`、`AI_WEBUI_NATIVE_JWT_SECRET`、`AI_WEBUI_ACCOUNT_ADMISSION_TOKEN`。MCP 端需後兩項，官方 Open WebUI 使用 `FORWARD_USER_INFO_HEADER_JWT_SECRET` 與 `system_oauth`。HHC OIDC 的 `hhc_webui_email` 保持既有不可變識別碼。
+- 原生 Skill 分享權限啟用後，擁有者可在 Open WebUI 選取公開給已登入同工的唯讀分享。本人也可撤回分享。既有私人 Skill 仍依原有授權管理；匿名訪客沒有 Skill 存取權。
 - MCP 從原生聊天自動探索本人已啟用的工具。`hhc_cloud_connections` 與 `hhc_cloud_connection` 管理 Google Drive、OneDrive、Canva 等平台已登錄的 OAuth 連結。`my_mcp_list`、`my_mcp_add` 與 `my_mcp_manage` 管理本人遠端工具，沿用現有加密連結資料與註冊規則。
 - 私人 MCP 的 Bearer、API Key 或 confidential OAuth client secret，透過原生 URL elicitation 開啟一次性同網域認證表單。只有原始已授權 HHC 身分與本人的官方 Open WebUI 瀏覽器工作階段能送出；工具參數、對話及工具結果皆不包含秘密。
 - NAS、教會後台及 Windows 派工仍由各工具查核 HHC 角色與資格。教會後台的短期委派 token 僅供核准的既有工具呼叫。需要確認的操作透過原生 MCP form elicitation，未確認不執行。
