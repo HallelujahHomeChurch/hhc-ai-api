@@ -48,7 +48,7 @@ class Native(unittest.TestCase):
         n.files.index(account["env"])["HHC_AI_URL"]["value"] = "https://" + n.HOST
         chat = container(apps,"webui","chat")
         seen = n.files.index(chat["env"])
-        for key, value in {**n.REQUIRED, **n.OLD_VALUES}.items():
+        for key, value in {**n.REQUIRED, **n.OLD_VALUES, **dict.fromkeys(n.BACKGROUND_TASK_NAMES,"false")}.items():
             if key not in seen:
                 chat["env"].append(dict(name=key, value=value))
         chat["env"].extend([dict(name="DATABASE_URL", secretRef="database"), dict(name="WEBUI_SECRET_KEY",secretRef="session")])
@@ -245,6 +245,74 @@ class Native(unittest.TestCase):
                 sharing.preview(drift)
             with self.assertRaises(ValueError):
                 account.preview(drift)
+
+    def test_official_background_tasks_are_independent(self):
+        self.advance("inference")
+        self.advance("webui")
+        original=deepcopy(self.official_update("skill-sharing").preview(self.apps)[2])
+        tasks=self.official_update("background-tasks")
+        digest,body,enabled=tasks.preview(original)
+        expected=deepcopy(original)
+        env=n.files.index(container(expected,"webui","chat")["env"])
+        for name in n.BACKGROUND_TASK_NAMES:
+            env[name]["value"]="true"
+        self.assertEqual(enabled,expected)
+        self.assertEqual(body,{"properties":{"template":expected["webui"]["properties"]["template"]}})
+        self.assertEqual(digest,tasks.preview(original)[0])
+        with self.assertRaises(ValueError):
+            tasks.preview(enabled)
+        rollback=self.official_update("background-tasks-rollback")
+        self.assertEqual(rollback.preview(enabled)[2],original)
+        account=self.official_update("account")
+        upgraded=account.preview(enabled)[2]
+        self.assertEqual(container(upgraded,"webui","chat"),container(enabled,"webui","chat"))
+        config=self.official_update("mcp-config",
+            MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16}))
+        configured=config.preview(enabled)[2]
+        self.assertEqual(container(configured,"webui","chat"),container(enabled,"webui","chat"))
+        sharing_rollback=self.official_update("skill-sharing-rollback")
+        unshared=sharing_rollback.preview(enabled)[2]
+        self.assertTrue(all(n.files.index(container(unshared,"webui","chat")["env"])[k]["value"]=="true"
+                            for k in n.BACKGROUND_TASK_NAMES))
+        drift=deepcopy(original)
+        n.files.index(container(drift,"webui","chat")["env"])[n.BACKGROUND_TASK_NAMES[0]]["value"]="true"
+        with self.assertRaises(ValueError):
+            tasks.preview(drift)
+        with self.assertRaises(ValueError):
+            account.preview(drift)
+
+    def test_official_attachment_capacity_independent(self):
+        self.advance("inference")
+        self.advance("webui")
+        self.apps=self.official_update("skill-sharing").preview(self.apps)[2]
+        self.apps=self.official_update("background-tasks").preview(self.apps)[2]
+        before=deepcopy(self.apps)
+        capacity=self.official_update("attachment-capacity")
+        digest,body,raised=capacity.preview(before)
+        expected=deepcopy(before)
+        entries=n.files.index(container(expected,"webui","chat")["env"])
+        for key,value in n.ATTACHMENT_CAPACITY_RAISED.items():
+            entries[key]["value"]=value
+        self.assertEqual(raised,expected)
+        self.assertEqual(body,{"properties":{"template":expected["webui"]["properties"]["template"]}})
+        self.assertEqual(digest,capacity.preview(before)[0])
+        rollback=self.official_update("attachment-capacity-rollback")
+        self.assertEqual(rollback.preview(raised)[2],before)
+        account=self.official_update("account")
+        self.assertEqual(container(account.preview(raised)[2],"webui","chat"),container(raised,"webui","chat"))
+        config=self.official_update("mcp-config",
+            MCP_CONFIG_DESIRED=json.dumps({"catalog":"e1"*16,"canva-client-secret":"e2"*16}))
+        self.assertEqual(container(config.preview(raised)[2],"webui","chat"),container(raised,"webui","chat"))
+        for stage in ("background-tasks-rollback","skill-sharing-rollback"):
+            updated=self.official_update(stage).preview(raised)[2]
+            updated_env=n.files.index(container(updated,"webui","chat")["env"])
+            self.assertTrue(all(updated_env[key]["value"]==value for key,value in n.ATTACHMENT_CAPACITY_RAISED.items()))
+        drift=deepcopy(before)
+        n.files.index(container(drift,"webui","chat")["env"])["FILE_MAX_SIZE"]["value"]="25"
+        with self.assertRaises(ValueError):
+            capacity.preview(drift)
+        with self.assertRaises(ValueError):
+            account.preview(drift)
 
     def test_official_cleanup_waits_for_exact_config(self):
         self.advance("inference")

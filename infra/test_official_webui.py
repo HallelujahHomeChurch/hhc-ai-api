@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import jwt
 import psycopg2
 import requests
+import socketio
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 assert os.environ["DATABASE_URL"] == "postgresql://webui_fixture@pg-fixture:5432/webui_oidc"
@@ -39,15 +40,25 @@ ids = [uid(), uid()]
 chats = [uid(), uid()]
 files = [uid(), uid()]
 codes = {}
+native_identity_key = secrets.token_hex(32)
+embedding_key = "synthetic-embedding-fixture"
+native_tokens = {}
+native_refresh_tokens = {}
+native_revoked = set()
+provider_calls = []
+embedding_calls = []
+provider_denied = []
+provider_lock = threading.Lock()
+memory_markers = ["fixture-private-memory-owner", "fixture-private-memory-peer"]
 
 
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def ok(self, data):
+    def ok(self, data, status=200):
         encoded = json.dumps(data).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
@@ -70,16 +81,29 @@ class Provider(BaseHTTPRequestHandler):
             )
         elif self.path == "/jwks":
             self.ok({"keys": [jwk]})
+        elif self.path == "/ai/v1/models":
+            self.ok({"object":"list","data":[{"id":alias,"object":"model","owned_by":"fixture"} for alias in ("hhc-chat","gpt-6.1-terra")]})
         else:
             self.send_error(404)
 
     def do_POST(self):
+        if self.path.startswith("/ai/v1/"):
+            self.native_inference()
+            return
         assert self.path == "/token"
         assert (
             self.headers["Authorization"]
             == "Basic " + base64.b64encode((client + ":" + password).encode()).decode()
         )
         form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        if form.get("grant_type") == ["refresh_token"]:
+            subject = native_refresh_tokens.pop(form["refresh_token"][0], None)
+            if subject is None or subject in native_revoked:
+                return self.ok({"error":"invalid_grant"},400)
+            access, refresh = uid(), uid()
+            native_tokens[access] = subject
+            native_refresh_tokens[refresh] = subject
+            return self.ok({"access_token":access,"refresh_token":refresh,"token_type":"Bearer","expires_in":3600})
         assert form["redirect_uri"] == [callback]
         i, state, role = codes.pop(form["code"][0])
         assert (
@@ -104,21 +128,88 @@ class Provider(BaseHTTPRequestHandler):
         }
         if role:
             claims["roles"] = [role]
+        access, refresh = uid(), uid()
+        native_tokens[access] = subjects[i]
+        native_refresh_tokens[refresh] = subjects[i]
         self.ok(
             {
-                "access_token": uid(),
-                "refresh_token": uid(),
+                "access_token": access,
+                "refresh_token": refresh,
                 "token_type": "Bearer",
-                "expires_in": 300,
+                "expires_in": 3600,
                 "id_token": jwt.encode(claims, key, algorithm="EdDSA", headers={"kid": "fixture"}),
             }
         )
+
+    def native_inference(self):
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        token = self.headers.get("X-OpenWebUI-User-JWT")
+        identity = jwt.decode(token, native_identity_key, algorithms=["HS256"], issuer="open-webui") if token else {}
+        email = identity.get("email", "")
+        subject = email.removesuffix("@staff.invalid")
+        assert not any(self.headers.get(k) for k in ("X-OpenWebUI-User-Email","X-OpenWebUI-User-Id"))
+        if self.path == "/ai/v1/embeddings":
+            assert bearer == embedding_key
+            if subject and subject in native_revoked:
+                return self.ok({"error":{"message":"denied"}},401)
+            inputs = data["input"] if isinstance(data["input"],list) else [data["input"]]
+            if subject:
+                assert subject in subjects and identity["sub"] == ids[subjects.index(subject)]
+            with provider_lock:
+                embedding_calls.append((subject, json.dumps(inputs,ensure_ascii=False)))
+            return self.ok({"object":"list","model":"text-embedding-3-small","data":[
+                {"object":"embedding","index":i,"embedding":[0.01]*1536} for i in range(len(inputs))],
+                "usage":{"prompt_tokens":len(inputs),"total_tokens":len(inputs)}})
+        assert self.path == "/ai/v1/chat/completions"
+        text = json.dumps(data["messages"],ensure_ascii=False)
+        if "Review the completed conversation turn" in text:
+            kind = "memory"
+        elif "Generate a concise title summarizing the chat history" in text:
+            kind = "title"
+        elif "Generate 1-3 broad tags" in text:
+            kind = "tags"
+        elif "Predict 3-5 useful messages" in text:
+            kind = "follow_up"
+        else:
+            kind = "chat"
+        # The fixture enforces the same native request identity boundary.
+        allowed = subject in subjects and native_tokens.get(bearer) == subject and identity.get("sub") == ids[subjects.index(subject)] and subject not in native_revoked
+        if not allowed:
+            with provider_lock:
+                provider_denied.append((subject,kind))
+            return self.ok({"error":{"message":"denied"}},401)
+        # The actual Go native endpoint accepts these exact common keys. Test
+        # the official outbound request shapes before accepting simulation.
+        assert set(data) <= {"model","messages","stream","stream_options","max_tokens","max_completion_tokens","tools","tool_choice","parallel_tool_calls"}
+        assert all(set(message) <= {"role","content","name","tool_call_id","tool_calls"} for message in data["messages"])
+        assert data["model"] in ("hhc-chat","gpt-6.1-terra")
+        with provider_lock:
+            provider_calls.append((subject,kind,data["model"],text))
+        if kind=="memory":
+            i=subjects.index(subject)
+            assert memory_markers[i] in text and memory_markers[1-i] not in text
+            answer=json.dumps({"operations":[{"action":"add","type":"user","path":"fixture","content":"fixture-learned-"+str(i)}]})
+        elif kind=="title":
+            answer=json.dumps({"title":"Fixture title"})
+        elif kind=="tags":
+            answer=json.dumps({"tags":["FixtureTag"]})
+        elif kind=="follow_up":
+            answer=json.dumps({"follow_ups":["Fixture follow-up"]})
+        else:
+            answer="Synthetic reply"
+            if "fixture-revoke-on-reply" in text:
+                native_revoked.add(subject)
+        self.ok({"id":"chatcmpl-"+uid(),"object":"chat.completion","created":int(time.time()),"model":data["model"],
+                 "choices":[{"index":0,"message":{"role":"assistant","content":answer},"finish_reason":"stop"}],
+                 "usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}})
 
 
 threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 9050), Provider).serve_forever, daemon=True).start()
 env = dict(
     os.environ,
     OFFLINE_MODE="true",
+    CORS_ALLOW_ORIGIN=origin,
     BYPASS_ADMIN_ACCESS_CONTROL="false",
     WEBUI_SECRET_KEY=secrets.token_hex(32),
     OAUTH_CLIENT_ID=client,
@@ -142,16 +233,22 @@ env = dict(
     ENABLE_SIGNUP="false",
     ENABLE_PERSISTENT_CONFIG="false",
     ENABLE_OAUTH_PERSISTENT_CONFIG="false",
-    ENABLE_OPENAI_API="false",
+    ENABLE_OPENAI_API="true",
+    OPENAI_API_BASE_URLS=issuer+"/ai/v1",
+    OPENAI_API_KEYS="local-fixture",
+    OPENAI_API_CONFIGS=json.dumps({"0":{"auth_type":"system_oauth","model_ids":["hhc-chat","gpt-6.1-terra"]}}),
+    ENABLE_FORWARD_USER_INFO_HEADERS="true",
+    FORWARD_USER_INFO_HEADER_JWT_SECRET=native_identity_key,
+    FORWARD_USER_INFO_HEADER_JWT_EXPIRES_SECONDS="60",
     ENABLE_OLLAMA_API="false",
     VECTOR_DB="pgvector",
     EMBEDDING_ENGINE="openai",
     EMBEDDING_MODEL="text-embedding-3-small",
-    EMBEDDING_OPENAI_API_BASE_URL="http://127.0.0.1:8082",
-    EMBEDDING_OPENAI_API_KEY="local-only",
+    EMBEDDING_OPENAI_API_BASE_URL=issuer+"/ai/v1",
+    EMBEDDING_OPENAI_API_KEY=embedding_key,
     HF_HUB_OFFLINE="1",
     ENABLE_ADMIN_CHAT_ACCESS="false",
-    ENABLE_WEBSOCKET_SUPPORT="false",
+    ENABLE_WEBSOCKET_SUPPORT="true",
     ENABLE_SCIM="true",
     SCIM_AUTH_PROVIDER="oidc",
     SCIM_TOKEN=secrets.token_hex(32),
@@ -163,6 +260,12 @@ env = dict(
     USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING="true",
     USER_PERMISSIONS_FEATURES_MEMORIES="true",
     ENABLE_MEMORIES="true",
+    ENABLE_MEMORY_BACKGROUND_REVIEW="true",
+    MEMORIES_REVIEW_INTERVAL_TURNS="1",  # Force review in a short fixture, not the production cadence.
+    ENABLE_TITLE_GENERATION="true",
+    ENABLE_TAGS_GENERATION="true",
+    ENABLE_FOLLOW_UP_GENERATION="true",
+    USER_PERMISSIONS_CHAT_MULTIPLE_MODELS="true",
     ENABLE_OAUTH_ID_TOKEN_COOKIE="false",
     GLOBAL_LOG_LEVEL="WARNING",
 )
@@ -229,8 +332,8 @@ for i, id in enumerate(ids):
         (files[i], id, n, n),
     )
     c.execute(
-        "insert into memory(id,user_id,content,created_at,updated_at) values(%s,%s,'test',%s,%s)",
-        (uid(), id, n, n),
+        "insert into memory(id,user_id,content,created_at,updated_at) values(%s,%s,%s,%s,%s)",
+        (uid(), id, memory_markers[i], n, n),
     )
     c.execute(
         "insert into skill(id,user_id,name,content,description,meta,created_at,updated_at,is_active) values(%s,%s,%s,'test','test','{}',%s,%s,true)",
@@ -469,6 +572,138 @@ validate(1, False)
 sessions[1] = login(1, "user")
 validate(1, True)
 assert old == snapshot()
+
+# Native system-model and memory review tasks run through the same authenticated
+# OpenAI-compatible connection as chat. Two public model records emulate the
+# official church aliases without any provider credentials.
+for model_id in ("hhc-chat","gpt-6.1-terra"):
+    c.execute(
+        """INSERT INTO model(id,user_id,name,is_active,version_id,params,meta,created_at,updated_at)
+           VALUES(%s,%s,%s,true,%s,%s,'{}',1,1)""",
+        (model_id,ids[0],model_id,uid(),json.dumps({"system":"Fixture shared assistant rules","function_calling":"native"})),
+    )
+    c.execute(
+        """INSERT INTO access_grant(id,resource_type,resource_id,principal_type,principal_id,permission,created_at)
+           VALUES(%s,'model',%s,'user','*','read',1)""",
+        (uid(),model_id),
+    )
+db.commit()
+
+task_flags={"title_generation":True,"tags_generation":True,"follow_up_generation":True}
+
+
+def submit(s, text, *, models=("hhc-chat",), memory=True, temporary=False, tasks=task_flags, chat_id=None, session_id=None):
+    user_message={"id":uid(),"role":"user","content":text,"timestamp":int(time.time()),"childrenIds":[]}
+    messages=[{"role":"user","content":text}]
+    requests_ids=[{"model_id":model,"message_id":uid(),"modelIdx":i} for i,model in enumerate(models)]
+    session_id=session_id or uid()
+    body=dict(model=models[0],messages=messages,stream=False,session_id=session_id,parent_id=None,
+              user_message=user_message,message_ids=requests_ids,features={"memory":memory},background_tasks=tasks)
+    if temporary:
+        body["chat_id"]="temporary:"+session_id+":"+uid()
+    elif chat_id:
+        body["chat_id"]=chat_id
+    reply=s.post(origin+"/api/chat/completions",json=body,headers={"Origin":origin},timeout=30)
+    return reply,requests_ids
+
+
+def wait_for(check, label):
+    for _ in range(80):
+        if check():
+            return
+        time.sleep(.25)
+    raise AssertionError(label)
+
+
+def calls_for(text):
+    with provider_lock:
+        return [call for call in provider_calls if text in call[3]]
+
+
+def seen(text,kinds):
+    return set(kinds).issubset({call[1] for call in calls_for(text)})
+
+
+
+# PostgreSQL state and the native API prove persisted title/tag/follow-up.
+def persisted_tasks(s,chat,assistant):
+    reply=s.get(origin+"/api/v1/chats/"+chat)
+    if not reply.ok:
+        return False
+    data=reply.json()
+    message=data.get("chat",{}).get("history",{}).get("messages",{}).get(assistant,{})
+    with psycopg2.connect(os.environ["DATABASE_URL"]) as connection,connection.cursor() as cursor:
+        cursor.execute("SELECT tag_id FROM resource_tag WHERE resource_type='chat' AND resource_id=%s",(chat,))
+        tags={x[0] for x in cursor.fetchall()}
+    return data.get("title")=="Fixture title" and "fixturetag" in tags and message.get("followUps")==["Fixture follow-up"]
+
+
+def memory_contents(index):
+    with psycopg2.connect(os.environ["DATABASE_URL"]) as connection,connection.cursor() as cursor:
+        cursor.execute("SELECT content FROM memory WHERE user_id=%s",(ids[index],))
+        return {x[0] for x in cursor.fetchall()}
+
+
+owner,peer=sessions
+reply,requests_ids=submit(owner,"fixture-owner-chat")
+assert reply.ok,reply.status_code
+owner_chat=reply.json()["chat_id"]
+wait_for(lambda: seen("fixture-owner-chat",("chat","title","tags","follow_up","memory")),"official tasks did not reach owner provider")
+wait_for(lambda:persisted_tasks(owner,owner_chat,requests_ids[0]["message_id"]),"title/tag/follow-up were not saved")
+wait_for(lambda:"fixture-learned-0" in memory_contents(0),"memory review did not write")
+wait_for(lambda:any(subject==subjects[0] and "fixture-learned-0" in text for subject,text in embedding_calls),
+         "memory embedding did not carry owner identity")
+assert memory_contents(1)=={memory_markers[1]}
+assert all(call[0]==subjects[0] for call in calls_for("fixture-owner-chat"))
+# A different account must never use someone else's saved conversation.
+rejected,_=submit(peer,"fixture-cross-owner",chat_id=owner_chat,tasks=task_flags)
+assert rejected.status_code in (401,403,404)
+assert not calls_for("fixture-cross-owner")
+
+# A temporary chat may generate an ephemeral follow-up; it must not persist
+# title/tag or review memory, and its unique chat ID must never enter the DB.
+before_temp=memory_contents(0)
+socket=socketio.Client(http_session=owner)
+socket.connect(origin,socketio_path="ws/socket.io",transports=["websocket"],
+               auth={"token":owner.cookies.get("token")},wait_timeout=20)
+try:
+    socket_id=socket.get_sid("/")
+    reply,_=submit(owner,"fixture-temporary-chat",temporary=True,session_id=socket_id)
+    assert reply.ok,reply.status_code
+    temp_chat=reply.json()["chat_id"]
+    wait_for(lambda:seen("fixture-temporary-chat",("chat","follow_up")),"temporary reply/follow-up missing")
+    time.sleep(1)
+    assert not ({call[1] for call in calls_for("fixture-temporary-chat")}&{"memory","title","tags"})
+    assert memory_contents(0)==before_temp
+    assert owner.get(origin+"/api/v1/chats/"+temp_chat).status_code in (401,403,404)
+finally:
+    socket.disconnect()
+
+# Side-by-side models use distinct requests and per-model message IDs.
+reply,requests_ids=submit(peer,"fixture-two-models",models=("hhc-chat","gpt-6.1-terra"),memory=True)
+assert reply.ok,reply.status_code
+result=reply.json()
+assert len(set(result["run_ids"]))==2 and len({x["message_id"] for x in requests_ids})==2
+wait_for(lambda:{call[2] for call in calls_for("fixture-two-models") if call[1]=="chat"}=={"hhc-chat","gpt-6.1-terra"},"both models did not reach native provider")
+assert all(call[0]==subjects[1] for call in calls_for("fixture-two-models"))
+wait_for(lambda:persisted_tasks(peer,result["chat_id"],requests_ids[0]["message_id"]),"multi-model tasks missing")
+wait_for(lambda:"fixture-learned-1" in memory_contents(1),"peer memory review did not write")
+wait_for(lambda:any(subject==subjects[1] and "fixture-learned-1" in text for subject,text in embedding_calls),
+         "peer memory embedding did not carry owner identity")
+assert memory_contents(1)=={memory_markers[1],"fixture-learned-1"}
+assert memory_contents(0)==before_temp
+
+# Revocation at HHC before a scheduled background request keeps the native
+# provider from executing that review, even before the local SCIM sync.
+before_revocation=memory_contents(0)
+reply,_=submit(owner,"fixture-revoke-on-reply",tasks={},memory=True)
+assert reply.ok,reply.status_code
+wait_for(lambda:(subjects[0],"memory") in provider_denied,"revoked background review did not reject")
+assert not any(call[1]=="memory" for call in calls_for("fixture-revoke-on-reply"))
+assert memory_contents(0)==before_revocation
+native_revoked.remove(subjects[0])
+print("Native OIDC task title/tags/follow-up/memory verified, temporary and cross-user isolation, two models and HHC revocation",flush=True)
+
 s = sessions[1]
 r = s.post(
     origin + "/api/v1/auths/sessions/refresh/browser", headers={"Origin": origin}, json={"request_id": uid()}

@@ -50,7 +50,16 @@ SKILL_SHARING_ENV = {
         "USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING",
     )
 }
-OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES)
+BACKGROUND_TASK_UPDATES = ("native-official-background-tasks", "native-official-background-tasks-rollback")
+BACKGROUND_TASK_NAMES = (
+    "ENABLE_MEMORY_BACKGROUND_REVIEW", "ENABLE_TITLE_GENERATION", "ENABLE_TAGS_GENERATION",
+    "ENABLE_FOLLOW_UP_GENERATION", "USER_PERMISSIONS_CHAT_MULTIPLE_MODELS",
+)
+ATTACHMENT_CAPACITY_UPDATES = ("native-official-attachment-capacity", "native-official-attachment-capacity-rollback")
+ATTACHMENT_CAPACITY_BASE = {"FILE_MAX_SIZE": "7", "FILE_MAX_COUNT": "4"}
+ATTACHMENT_CAPACITY_RAISED = {"FILE_MAX_SIZE": "25", "FILE_MAX_COUNT": "10"}
+OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
+                    *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
 ALIASES = ["hhc-chat", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
 CALLER_ENV = {"AI_WEBUI_NATIVE_JWT_SECRET": "native-identity", "AI_WEBUI_ACCOUNT_ADMISSION_TOKEN": ADMISSION}
@@ -357,6 +366,8 @@ class OfficialUpdate(Release):
         self.publication = publication
         self.config = None
         self.skill_sharing = stage in SKILL_SHARING_UPDATES
+        self.background_tasks = stage in BACKGROUND_TASK_UPDATES
+        self.attachment_capacity = stage in ATTACHMENT_CAPACITY_UPDATES
         self.before = self.after = self.base["account"]
         self.cleanup = False
         desired = env.get("MCP_CONFIG_DESIRED", "")
@@ -382,6 +393,25 @@ class OfficialUpdate(Release):
         if self.skill_sharing:
             require(bool(observed) == (after != self.rollback))
         chat["env"] = [entry for entry in chat["env"] if entry["name"] not in SKILL_SHARING_ENV]
+        # Native background features and parallel model selection have their
+        # own reviewed on/off state, independent of sharing and MCP config.
+        entries = files.index(chat["env"])
+        task_env = {key: entries.get(key) for key in BACKGROUND_TASK_NAMES}
+        off = {key: dict(name=key, value="false") for key in BACKGROUND_TASK_NAMES}
+        on = {key: dict(name=key, value="true") for key in BACKGROUND_TASK_NAMES}
+        require(task_env in (off, on))
+        if self.background_tasks:
+            require((task_env == on) == (after != self.rollback))
+        for key in BACKGROUND_TASK_NAMES:
+            entries[key]["value"] = "false"
+        capacity = {key: entries.get(key) for key in ATTACHMENT_CAPACITY_BASE}
+        base = {key: dict(name=key, value=value) for key, value in ATTACHMENT_CAPACITY_BASE.items()}
+        raised = {key: dict(name=key, value=value) for key, value in ATTACHMENT_CAPACITY_RAISED.items()}
+        require(capacity in (base, raised))
+        if self.attachment_capacity:
+            require((capacity == raised) == (after != self.rollback))
+        for key,value in ATTACHMENT_CAPACITY_BASE.items():
+            entries[key]["value"] = value
         super().verify(baseline, state, account_digest, config, after)
 
     def preview(self, apps):
@@ -396,6 +426,20 @@ class OfficialUpdate(Release):
                 chat["env"] = [entry for entry in chat["env"] if entry["name"] not in SKILL_SHARING_ENV]
             else:
                 chat["env"].extend(deepcopy(list(SKILL_SHARING_ENV.values())))
+            body = {"properties": {"template": template}}
+        elif self.background_tasks:
+            template = projected["webui"]["properties"]["template"]
+            chat = files.index(template["containers"])["chat"]
+            entries = files.index(chat["env"])
+            for name in BACKGROUND_TASK_NAMES:
+                entries[name]["value"] = "false" if self.rollback else "true"
+            body = {"properties": {"template": template}}
+        elif self.attachment_capacity:
+            template = projected["webui"]["properties"]["template"]
+            entries = files.index(files.index(template["containers"])["chat"]["env"])
+            capacity = ATTACHMENT_CAPACITY_BASE if self.rollback else ATTACHMENT_CAPACITY_RAISED
+            for name,value in capacity.items():
+                entries[name]["value"] = value
             body = {"properties": {"template": template}}
         else:
             template = projected["webui"]["properties"]["template"]
@@ -468,6 +512,14 @@ def main():
         print("Native Skill sharing permissions only,",
               "removed" if release.rollback else "enabled", list(SKILL_SHARING_ENV))
         print("Preserve all images, other settings and existing Skill access grants.")
+    elif isinstance(release, OfficialUpdate) and release.background_tasks:
+        print("Native background-task and multi-model preferences only,",
+              "disabled" if release.rollback else "enabled", list(BACKGROUND_TASK_NAMES))
+        print("Preserve all images, existing memory settings, other features and all bindings.")
+    elif isinstance(release, OfficialUpdate) and release.attachment_capacity:
+        print("Native file attachment size/count only;",
+              ATTACHMENT_CAPACITY_BASE if release.rollback else ATTACHMENT_CAPACITY_RAISED)
+        print("Preserve all images, PDF extraction and inference limits, other features and bindings.")
     elif isinstance(release, OfficialUpdate):
         print("Account sidecar image only; inference, chat, identities and all bindings pinned.")
     else:
