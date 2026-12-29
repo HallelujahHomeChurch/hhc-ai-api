@@ -58,8 +58,26 @@ BACKGROUND_TASK_NAMES = (
 ATTACHMENT_CAPACITY_UPDATES = ("native-official-attachment-capacity", "native-official-attachment-capacity-rollback")
 ATTACHMENT_CAPACITY_BASE = {"FILE_MAX_SIZE": "7", "FILE_MAX_COUNT": "4"}
 ATTACHMENT_CAPACITY_RAISED = {"FILE_MAX_SIZE": "25", "FILE_MAX_COUNT": "10"}
+IMAGE_INFERENCE_UPDATES = ("native-official-image-inference", "native-official-image-inference-rollback")
+IMAGE_WEBUI_UPDATES = ("native-official-image-webui", "native-official-image-webui-rollback")
+IMAGE_INFERENCE_ENV = dict(name="AI_WEBUI_NATIVE_IMAGES", value="true")
+IMAGE_WEBUI_BASE = {"ENABLE_IMAGE_GENERATION": dict(name="ENABLE_IMAGE_GENERATION", value="false")}
+IMAGE_WEBUI_PROFILE = {
+    key: dict(name=key, value=value) for key, value in {
+        "ENABLE_IMAGE_GENERATION": "true",
+        "USER_PERMISSIONS_FEATURES_IMAGE_GENERATION": "true",
+        "IMAGE_GENERATION_ENGINE": "openai",
+        "IMAGE_GENERATION_MODEL": "gpt-image-2.6-flare",
+        "IMAGE_SIZE": "1024x1024",
+        "IMAGES_OPENAI_API_BASE_URL": ENDPOINT,
+        "IMAGES_OPENAI_PARAMS": '{"quality":"low"}',
+        "ENABLE_IMAGE_EDIT": "false",
+    }.items()
+}
+IMAGE_WEBUI_PROFILE["IMAGES_OPENAI_API_KEY"] = dict(name="IMAGES_OPENAI_API_KEY", secretRef="native-embedding")
 OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
-                    *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES)
+                    *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
+                    *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
 ALIASES = ["hhc-chat", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
 CALLER_ENV = {"AI_WEBUI_NATIVE_JWT_SECRET": "native-identity", "AI_WEBUI_ACCOUNT_ADMISSION_TOKEN": ADMISSION}
@@ -153,6 +171,14 @@ def settings(name, enabled):
     return files.index(entries)
 
 
+def image_model_metadata(enabled):
+    baseline = json.loads(settings("chat", True)["DEFAULT_MODEL_METADATA"]["value"])
+    if enabled:
+        baseline["capabilities"]["image_generation"] = True
+        baseline["builtinTools"]["image_generation"] = True
+    return COMPACT(baseline)
+
+
 def overlay(container, enabled, dest):
     name = container["name"]
     before, after = settings(name, enabled), settings(name, dest)
@@ -221,7 +247,7 @@ class Release:
         return [dict(name=k, identity=files.identity(self.sub, ROLES[kind]),
                      keyVaultUrl=SECRETS[k] + "/" + self.pins[k]) for k in sorted(names)]
 
-    def project(self, app, kind, enabled, dest, strip=False, account_digest=None):
+    def project(self, app, kind, enabled, dest, strip=False, account_digest=None, inference_digest=None):
         """Only the new bindings, exact environment delta and two release images can change."""
         p = app["properties"]
         cfg = p["configuration"]
@@ -230,7 +256,7 @@ class Release:
         require(identity in assigned and app["identity"]["type"] == "UserAssigned")
         if kind == "inference":
             require(set(assigned) == {identity} and cfg["ingress"]["fqdn"] == HOST)
-        target = self.images["api"] if kind == "inference" else (account_digest or self.images["api"])
+        target = (inference_digest or self.images["api"]) if kind == "inference" else (account_digest or self.images["api"])
         ui.check(p, target if enabled else (API if kind == "inference" else ACCOUNT),
                  kind == "inference", self.images["webui"] if enabled else CHAT)
         existing = files.index(files.normalized_config(cfg)["secrets"])
@@ -258,10 +284,11 @@ class Release:
             else:
                 c["image"] = ui.image(c["name"], target if dest else (API if kind == "inference" else ACCOUNT))
 
-    def verify(self, apps, state, account_digest=None, config=None, after=False):
+    def verify(self, apps, state, account_digest=None, config=None, after=False, inference_digest=None):
         baseline = deepcopy(apps)
         for kind, enabled in zip(ROLES, state):
-            self.project(baseline[kind], kind, enabled, False, strip=True, account_digest=account_digest)
+            self.project(baseline[kind], kind, enabled, False, strip=True,
+                         account_digest=account_digest, inference_digest=inference_digest)
             change = self.change
             if kind == "webui" and config:
                 # Verify the precise old/new MCP projection, including any
@@ -300,11 +327,11 @@ class Release:
         digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         return digest, body, projected
 
-    def active(self, apps, state, reverting=False, account_digest=None):
+    def active(self, apps, state, reverting=False, account_digest=None, inference_digest=None):
         for name, enabled in zip(ROLES, state):
             p = apps[name]["properties"]
             rev = read(self.sub, name, "/revisions/" + p["latestReadyRevisionName"])
-            target = self.images["api"] if name == "inference" else (account_digest or self.images["api"])
+            target = (inference_digest or self.images["api"]) if name == "inference" else (account_digest or self.images["api"])
             digest = target if enabled else (API if name == "inference" else ACCOUNT)
             rollback = reverting and self.kind == name
             if name == "webui":
@@ -368,7 +395,11 @@ class OfficialUpdate(Release):
         self.skill_sharing = stage in SKILL_SHARING_UPDATES
         self.background_tasks = stage in BACKGROUND_TASK_UPDATES
         self.attachment_capacity = stage in ATTACHMENT_CAPACITY_UPDATES
+        self.image_inference = stage in IMAGE_INFERENCE_UPDATES
+        self.image_webui = stage in IMAGE_WEBUI_UPDATES
+        self.kind = "inference" if self.image_inference else "webui"
         self.before = self.after = self.base["account"]
+        self.inference_before = self.inference_after = self.base["inference"]
         self.cleanup = False
         desired = env.get("MCP_CONFIG_DESIRED", "")
         require(bool(desired) == (stage in MCP_UPDATES))
@@ -382,8 +413,14 @@ class OfficialUpdate(Release):
             self.after = target
             if self.rollback:
                 self.before, self.after = self.after, self.before
+        elif self.image_inference:
+            target = publication["api"]
+            require(target != self.base["inference"] and re.fullmatch("[0-9a-f]{64}", target))
+            self.inference_after = target
+            if self.rollback:
+                self.inference_before, self.inference_after = self.inference_after, self.inference_before
 
-    def verify(self, apps, state, account_digest=None, config=None, after=False):
+    def verify(self, apps, state, account_digest=None, config=None, after=False, inference_digest=None):
         # The sharing profile is independently reversible. Account and MCP
         # configuration releases preserve either reviewed sharing state.
         baseline = deepcopy(apps)
@@ -412,10 +449,33 @@ class OfficialUpdate(Release):
             require((capacity == raised) == (after != self.rollback))
         for key,value in ATTACHMENT_CAPACITY_BASE.items():
             entries[key]["value"] = value
-        super().verify(baseline, state, account_digest, config, after)
+        # Image generation is a separate, ordered pair of native overlays.
+        # Normalize only their exact known settings on the verification copy.
+        inference = files.index(baseline["inference"]["properties"]["template"]["containers"])["inference"]
+        image_flag = files.index(inference["env"]).get(IMAGE_INFERENCE_ENV["name"])
+        require(image_flag in (None, IMAGE_INFERENCE_ENV))
+        inference_enabled = image_flag is not None
+        image_settings = {key: entry for key,entry in entries.items() if key in IMAGE_WEBUI_PROFILE}
+        require(all(key in IMAGE_WEBUI_PROFILE for key in entries if key.startswith(("IMAGE_GENERATION_", "IMAGES_OPENAI_", "IMAGE_EDIT_"))))
+        require(image_settings in (IMAGE_WEBUI_BASE, IMAGE_WEBUI_PROFILE))
+        webui_enabled = image_settings == IMAGE_WEBUI_PROFILE
+        require(not webui_enabled or inference_enabled)
+        require(entries["DEFAULT_MODEL_METADATA"] == dict(name="DEFAULT_MODEL_METADATA", value=image_model_metadata(webui_enabled)))
+        if self.image_inference:
+            require(not webui_enabled and inference_enabled == (after != self.rollback))
+        if self.image_webui:
+            require(inference_enabled and webui_enabled == (after != self.rollback))
+        if inference_enabled:
+            inference["env"].remove(image_flag)
+        if webui_enabled:
+            chat["env"] = [entry for entry in chat["env"]
+                           if entry["name"] not in IMAGE_WEBUI_PROFILE or entry["name"] in IMAGE_WEBUI_BASE]
+            entries["ENABLE_IMAGE_GENERATION"]["value"] = "false"
+            entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(False)
+        super().verify(baseline, state, account_digest, config, after, inference_digest)
 
     def preview(self, apps):
-        self.verify(apps, NATIVE, self.before, self.config)
+        self.verify(apps, NATIVE, self.before, self.config, inference_digest=self.inference_before)
         projected = deepcopy(apps)
         if self.config:
             body = self.config.patch(projected["webui"])
@@ -441,11 +501,33 @@ class OfficialUpdate(Release):
             for name,value in capacity.items():
                 entries[name]["value"] = value
             body = {"properties": {"template": template}}
+        elif self.image_inference:
+            template = projected["inference"]["properties"]["template"]
+            inference = files.index(template["containers"])["inference"]
+            inference["image"] = ui.image("inference", self.inference_after)
+            if self.rollback:
+                inference["env"].remove(IMAGE_INFERENCE_ENV)
+            else:
+                inference["env"].append(deepcopy(IMAGE_INFERENCE_ENV))
+            body = {"properties": {"template": template}}
+        elif self.image_webui:
+            template = projected["webui"]["properties"]["template"]
+            chat = files.index(template["containers"])["chat"]
+            entries = files.index(chat["env"])
+            if self.rollback:
+                chat["env"] = [entry for entry in chat["env"]
+                               if entry["name"] not in IMAGE_WEBUI_PROFILE or entry["name"] in IMAGE_WEBUI_BASE]
+                entries["ENABLE_IMAGE_GENERATION"]["value"] = "false"
+            else:
+                entries["ENABLE_IMAGE_GENERATION"]["value"] = "true"
+                chat["env"].extend(deepcopy([entry for key,entry in IMAGE_WEBUI_PROFILE.items() if key not in IMAGE_WEBUI_BASE]))
+            entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(not self.rollback)
+            body = {"properties": {"template": template}}
         else:
             template = projected["webui"]["properties"]["template"]
             files.index(template["containers"])["account"]["image"] = ui.image("account", self.after)
             body = {"properties": {"template": template}}
-        self.verify(projected, NATIVE, self.after, self.config, after=True)
+        self.verify(projected, NATIVE, self.after, self.config, after=True, inference_digest=self.inference_after)
         evidence = [self.sha, self.stage, self.publication, self.base, self.pins, body,
                     self.config.current.pins if self.config else None,
                     self.config.desired.pins if self.config else None] + [snapshot(apps[k]) for k in ROLES]
@@ -456,7 +538,7 @@ class OfficialUpdate(Release):
         apps = {k: read(self.sub, k) for k in ROLES}
         plan = self.preview(apps)
         self.verify_roles(apps)
-        self.active(apps, NATIVE, self.rollback, self.before)
+        self.active(apps, NATIVE, self.rollback, self.before, self.inference_before)
         if self.cleanup:
             mcp.only_current(read(self.sub, "webui", "/revisions"),
                              apps["webui"]["properties"]["latestReadyRevisionName"])
@@ -465,8 +547,8 @@ class OfficialUpdate(Release):
 
     def ready(self, projected):
         current = {k: read(self.sub, k) for k in ROLES}
-        p = current["webui"]["properties"]
-        same = p["latestReadyRevisionName"] == projected["webui"]["properties"]["latestReadyRevisionName"]
+        p = current[self.kind]["properties"]
+        same = p["latestReadyRevisionName"] == projected[self.kind]["properties"]["latestReadyRevisionName"]
         if (not self.cleanup and same or p["latestRevisionName"] != p["latestReadyRevisionName"] or
                 p["provisioningState"] != "Succeeded" or p["runningStatus"] != "Running"):
             return False
@@ -474,11 +556,11 @@ class OfficialUpdate(Release):
             return False  # App-level changes may not create a new revision.
         for k in ROLES:
             expected = snapshot(projected[k])
-            if k == "webui":
+            if k == self.kind:
                 expected[2] = p["latestReadyRevisionName"]
             require(snapshot(current[k]) == expected)
-        self.verify(current, NATIVE, self.after, self.config, after=True)
-        self.active(current, NATIVE, account_digest=self.after)
+        self.verify(current, NATIVE, self.after, self.config, after=True, inference_digest=self.inference_after)
+        self.active(current, NATIVE, account_digest=self.after, inference_digest=self.inference_after)
         if self.cleanup:
             mcp.only_current(read(self.sub, "webui", "/revisions"), p["latestReadyRevisionName"])
         return True
@@ -520,6 +602,12 @@ def main():
         print("Native file attachment size/count only;",
               ATTACHMENT_CAPACITY_BASE if release.rollback else ATTACHMENT_CAPACITY_RAISED)
         print("Preserve all images, PDF extraction and inference limits, other features and bindings.")
+    elif isinstance(release, OfficialUpdate) and release.image_inference:
+        print("Inference image + native image generation flag only;", "removed" if release.rollback else "enabled")
+        print("Preserve account, official chat, all identity bindings, quota and other runtime settings.")
+    elif isinstance(release, OfficialUpdate) and release.image_webui:
+        print("Native image generation chat settings only;", "removed" if release.rollback else "enabled")
+        print("Preserve all images, settings outside this profile and native image inference pin.")
     elif isinstance(release, OfficialUpdate):
         print("Account sidecar image only; inference, chat, identities and all bindings pinned.")
     else:
