@@ -834,6 +834,18 @@ class Native(unittest.TestCase):
             options["OFFICIAL_RELEASE_BASE"] = json.dumps(dict(pins, account="f2"*32, documents="f4"*32))
             def project(stage, current):
                 return self.official_update(stage, **options).preview(current)[2]
+            # Synthetic projection only. A binding in protected settings must
+            # leave proof-only paths unchanged until a separate delivery stage.
+            options["PRINT_RELAY_BINDING"] = json.dumps(dict(
+                clientId="abcabcab-aaaa-aaaa-aaaa-aaaaaaaaaaaa", principalId="bcabcabc-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                versions={k:v*32 for k,v in zip(n.files.FILES,"abc")}, relay="10.9.9.9", profile="ac"*32))
+            delivery = project("print-delivery", combined)
+            def undo_print(current):
+                return project("print-delivery-cleanup", project("print-delivery-rollback", current))
+            self.assertEqual(undo_print(delivery), combined)
+            self.assertEqual(undo_print(project("weekly-rollback", delivery)), project("weekly-rollback", combined))
+            self.assertEqual(undo_print(project("nas-rw-cleanup", project("nas-rw-rollback", delivery))),
+                             project("nas-rw-cleanup", project("nas-rw-rollback", combined)))
             restored = project("nas-rw-cleanup", project("nas-rw-rollback", project("weekly-rollback", combined)))
             self.assertEqual(project("weekly-rollback", project("nas-rw-cleanup", project("nas-rw-rollback", combined))), restored)
             expected = deepcopy(original)
