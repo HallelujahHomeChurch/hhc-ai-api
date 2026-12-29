@@ -257,6 +257,35 @@ class Native(unittest.TestCase):
         with patch.dict(container(self.apps,"webui","chat"),image=n.ui.image("chat","d3"*32)), self.assertRaises(ValueError):
             forward.preview(self.apps)
 
+    def test_inference_image_refresh_preserves_live_features_and_other_workloads(self):
+        self.advance("inference")
+        self.advance("webui")
+        original = deepcopy(self.apps)
+        ready = self.official_update("image-inference").preview(original)[2]
+        pins = json.dumps({"inference": "d2"*32, "account": IMAGES["api"], "chat": IMAGES["webui"]})
+        enabled = self.official_update("image-webui", OFFICIAL_RELEASE_BASE=pins).preview(ready)[2]
+        enabled = self.official_update("personal-productivity", OFFICIAL_RELEASE_BASE=pins).preview(enabled)[2]
+        for current, base in ((original, IMAGES["api"]), (enabled, "d2"*32)):
+            protected = {**self.protected, "STAGE": "native-official-inference-refresh",
+                         "OFFICIAL_RELEASE_BASE": json.dumps({"inference": base,
+                             "account": IMAGES["api"], "chat": IMAGES["webui"]})}
+            publication = {"api": "e3"*32, "webui": "d3"*32, "documents": "d4"*32}
+            forward = n.OfficialUpdate(protected, publication)
+            digest, body, projected = forward.preview(current)
+            expected = deepcopy(current)
+            container(expected, "inference", "inference")["image"] = n.ui.image("inference", "e3"*32)
+            self.assertEqual(projected, expected)
+            self.assertEqual(body, {"properties": {"template": expected["inference"]["properties"]["template"]}})
+            self.assertEqual(digest, forward.preview(current)[0])
+            with self.assertRaises(ValueError):
+                forward.preview(projected)
+            rollback = n.OfficialUpdate(dict(protected, STAGE="native-official-inference-refresh-rollback"), publication)
+            self.assertEqual(rollback.preview(projected)[2], current)
+            drift = deepcopy(current)
+            n.files.index(container(drift, "inference", "inference")["env"])["AI_AZURE_MONTHLY_MICROS"]["value"] = "unexpected"
+            with self.assertRaises(ValueError):
+                forward.preview(drift)
+
     def test_official_provider_config_and_cleanup(self):
         self.advance("inference")
         self.advance("webui")

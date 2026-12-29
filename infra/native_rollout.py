@@ -42,6 +42,7 @@ STAGES = {
 PRINT_UPDATES = ("native-official-print-preview", "native-official-print-preview-rollback")
 PRINT_ENV = dict(name="WEBUI_MCP_PRINT_PREVIEW", value="true")
 ACCOUNT_UPDATES = ("native-official-account", "native-official-account-rollback")
+INFERENCE_REFRESH = ("native-official-inference-refresh", "native-official-inference-refresh-rollback")
 MCP_UPDATES = dict(zip((
     "native-official-mcp-config", "native-official-mcp-config-cleanup",
     "native-official-mcp-config-rollback", "native-official-mcp-config-rollback-cleanup",
@@ -81,7 +82,7 @@ IMAGE_WEBUI_PROFILE["IMAGES_OPENAI_API_KEY"] = dict(name="IMAGES_OPENAI_API_KEY"
 PERSONAL_PRODUCTIVITY_UPDATES = ("native-official-personal-productivity", "native-official-personal-productivity-rollback")
 PERSONAL_PRODUCTIVITY_TOOLS = ("notes", "canvas", "calendar", "artifacts", "todos", "tasks")
 PERSONAL_PRODUCTIVITY_ENV = dict(name="ENABLE_TASKS", value="true")
-OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
+OFFICIAL_UPDATES = (*ACCOUNT_UPDATES, *INFERENCE_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
                     *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
                     *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
@@ -413,9 +414,10 @@ class OfficialUpdate(Release):
         self.background_tasks = stage in BACKGROUND_TASK_UPDATES
         self.attachment_capacity = stage in ATTACHMENT_CAPACITY_UPDATES
         self.image_inference = stage in IMAGE_INFERENCE_UPDATES
+        self.inference_refresh = stage in INFERENCE_REFRESH
         self.image_webui = stage in IMAGE_WEBUI_UPDATES
         self.personal_productivity = stage in PERSONAL_PRODUCTIVITY_UPDATES
-        self.kind = "inference" if self.image_inference else "webui"
+        self.kind = "inference" if self.image_inference or self.inference_refresh else "webui"
         self.before = self.after = self.base["account"]
         self.inference_before = self.inference_after = self.base["inference"]
         self.delivery = stage in printing.STATES
@@ -435,7 +437,7 @@ class OfficialUpdate(Release):
             self.after = target
             if self.rollback:
                 self.before, self.after = self.after, self.before
-        elif self.image_inference:
+        elif self.image_inference or self.inference_refresh:
             target = publication["api"]
             require(target != self.base["inference"] and re.fullmatch("[0-9a-f]{64}", target))
             self.inference_after = target
@@ -555,14 +557,15 @@ class OfficialUpdate(Release):
             for name,value in capacity.items():
                 entries[name]["value"] = value
             body = {"properties": {"template": template}}
-        elif self.image_inference:
+        elif self.image_inference or self.inference_refresh:
             template = projected["inference"]["properties"]["template"]
             inference = files.index(template["containers"])["inference"]
             inference["image"] = ui.image("inference", self.inference_after)
-            if self.rollback:
-                inference["env"].remove(IMAGE_INFERENCE_ENV)
-            else:
-                inference["env"].append(deepcopy(IMAGE_INFERENCE_ENV))
+            if self.image_inference:
+                if self.rollback:
+                    inference["env"].remove(IMAGE_INFERENCE_ENV)
+                else:
+                    inference["env"].append(deepcopy(IMAGE_INFERENCE_ENV))
             body = {"properties": {"template": template}}
         elif self.image_webui:
             template = projected["webui"]["properties"]["template"]
@@ -688,6 +691,8 @@ def main():
         print("Native file attachment size/count only;",
               ATTACHMENT_CAPACITY_BASE if release.rollback else ATTACHMENT_CAPACITY_RAISED)
         print("Preserve all images, PDF extraction and inference limits, other features and bindings.")
+    elif isinstance(release, OfficialUpdate) and release.inference_refresh:
+        print("Inference image only; preserve feature flags, account, chat, identities, quota and bindings.")
     elif isinstance(release, OfficialUpdate) and release.image_inference:
         print("Inference image + native image generation flag only;", "removed" if release.rollback else "enabled")
         print("Preserve account, official chat, all identity bindings, quota and other runtime settings.")

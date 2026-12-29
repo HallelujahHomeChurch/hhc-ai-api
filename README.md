@@ -1,6 +1,6 @@
 # HHC AI API
 
-私有推論服務，供 LINE Harness、CMS、週報 PDF、離線評估、後台同工助理及 Open WebUI 使用。設計與驗收順序見 [架構](ARCHITECTURE.md)。合併後產出已驗證的映像與範本，可由受保護流程發布至 ACR。沒有自動開通流量。
+私有推論服務，供 LINE Harness、CMS、週報 PDF、離線評估、後台同工助理及 Open WebUI 使用。設計與驗收順序見 [架構](ARCHITECTURE.md)。PR CI 產出已驗證的映像與範本，合併後受保護流程核對完全相同的原始碼樹，再發布既有映像至 ACR。沒有自動開通流量。
 
 ## 存取管理
 
