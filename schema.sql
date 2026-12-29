@@ -52,3 +52,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ai_worker_active ON ai_worker_job ((1))
  WHERE state IN ('queued','claimed','running');
 CREATE UNIQUE INDEX IF NOT EXISTS ai_worker_source ON ai_worker_job (source_id)
  WHERE state <> 'expired';
+
+-- Zero identifies legacy audio jobs. Print approvals never acquire a new lease.
+ALTER TABLE ai_worker_job ADD COLUMN IF NOT EXISTS print_until bigint NOT NULL DEFAULT 0
+ CHECK (print_until >= 0);

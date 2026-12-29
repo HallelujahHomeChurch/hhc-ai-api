@@ -33,6 +33,11 @@ type nativeOIDCBinding struct {
 }
 
 func (g *accessGate) initNativeMCP(env func(string) string) error {
+	profile := env("HHC_WORKER_PRINT_PROFILE")
+	if profile != "" && (!ownerPrefix.MatchString(profile) || g.worker == nil || env("WEBUI_MCP_NATIVE_OIDC") != "true" ||
+		env("WEBUI_MCP_PRINT_PREVIEW") != "true" || g.nas == nil || g.nas.ro == nil || env("PRINT_RELAY_IP") != "" || env("PRINT_C_PROFILE") != "") {
+		return ErrUnavailable
+	}
 	weekly := env("HHC_WEEKLY_READ_ENABLED")
 	weeklyPath := env("HHC_WEEKLY_NAS_PATH")
 	if weekly != "" && weekly != "false" && weekly != "true" || (weekly == "true") != (weeklyPath != "") {
@@ -64,6 +69,9 @@ func (g *accessGate) initNativeMCP(env func(string) string) error {
 	delivery, err := printTransport(env)
 	if err != nil {
 		return err
+	}
+	if profile != "" {
+		g.worker.print = &workerPrinter{profile: profile}
 	}
 	g.nativeOIDC = &nativeMCPConfig{weeklyPath: weeklyPath, weeklyRead: weekly == "true", delivery: delivery, printPreview: env("WEBUI_MCP_PRINT_PREVIEW") == "true", auth: &nativeInference{userJWTSecret: jwtSecret, admissionToken: admission, client: g.client}, workers: map[string]nativeMCPPrincipal{}, connections: map[string]nativeConnectionPending{}, credentials: map[string]nativeCredentialPending{}}
 	return nil

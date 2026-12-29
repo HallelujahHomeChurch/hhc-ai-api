@@ -175,6 +175,17 @@ func TestWorkerRuntimePrivileges(t *testing.T) {
 	if r, err := db.worker(ctx, c); err != nil || r.Status != 200 {
 		t.Fatal("runtime failed", err)
 	}
+	grant("ALTER TABLE ai_worker_job DROP COLUMN print_until")
+	if db.workerReady(ctx) {
+		t.Fatal("accepted missing print migration")
+	}
+	grant(schema)
+	if !db.workerReady(ctx) {
+		t.Fatal("migration not ready")
+	}
+	if pending, err := db.worker(ctx, workerCommand{Action: "pending"}); err != nil || pending.Status != 200 || pending.Job.PrintUntil != 0 || pending.Job.Source != c.Source {
+		t.Fatal("existing audio job changed", err)
+	}
 	for _, sql := range []string{"DELETE FROM ai_attempt", "DELETE FROM ai_budget", "TRUNCATE ai_worker_job", "ALTER TABLE ai_worker_job DROP COLUMN actor"} {
 		if _, err := db.Exec(sql); err == nil {
 			t.Fatal("excess privileges", sql)

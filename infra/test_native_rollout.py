@@ -164,6 +164,51 @@ class Native(unittest.TestCase):
         with self.assertRaises(ValueError):
             back.preview(installed)
 
+    def test_print_worker_staged(self):
+        self.advance("inference")
+        self.advance("webui")
+        container(self.apps,"webui","account")["env"].append(deepcopy(n.PRINT_ENV))
+        pins = {"inference":IMAGES["api"],"account":IMAGES["api"],"chat":IMAGES["webui"],
+                "documents":n.ui.BASELINE["document-worker"]}
+        env = dict(PINS=json.dumps(dict.fromkeys(n.b.PINS,prior.PIN)))
+        def release(stage, **changes):
+            return self.official_update("print-worker"+stage,
+                OFFICIAL_RELEASE_BASE=json.dumps(pins), **dict(env,**changes))
+        db = prior.Usage()
+        db.setUp()
+        self.addCleanup(db.doCleanups)
+        migrate = release("-migrate")
+        plan = migrate.preview(self.apps)
+        _, template, unchanged = migrate.migration_plan(plan,db.job,db.runs)
+        self.assertEqual(unchanged,self.apps)
+        self.assertEqual(template["containers"][0]["image"],n.ui.image("inference","d2"*32))
+        db.runs["value"].append(dict(name=prior.RUN,properties=dict(status="Succeeded",endTime="now",template=template)))
+        with self.assertRaises(ValueError):
+            migrate.migration_plan(plan,db.job,db.runs)
+        with self.assertRaises(ValueError):
+            release("-inference")
+        update = release("-inference",MIGRATION_EXECUTION=prior.RUN)
+        step = update.preview(self.apps)
+        _,_,apps = update.migration_plan(step,db.job,db.runs)
+        self.assertEqual(apps["webui"],self.apps["webui"])
+        with self.assertRaises(ValueError):
+            release("")
+        pins["inference"]="d2"*32
+        installed = release("").preview(apps)[2]
+        self.assertEqual(release("-rollback").preview(installed)[2],apps)
+        self.assertEqual(container(installed,"webui","account")["env"], container(apps,"webui","account")["env"])
+        pins.update(account="d2"*32,documents="d4"*32)
+        with self.assertRaises(ValueError):
+            release("-enable")
+        env["WORKER_PRINT_PROFILE"]="f1"*32
+        active = release("-enable").preview(installed)[2]
+        expected = deepcopy(installed)
+        container(expected,"webui","account")["env"].append(dict(name=n.PRINT_PROFILE,value="f1"*32))
+        self.assertEqual(active,expected)
+        self.assertEqual(release("-enable-rollback").preview(active)[2],installed)
+        with self.assertRaises(ValueError):
+            release("-enable-rollback",WORKER_PRINT_PROFILE="c2"*32).preview(active)
+
     def test_delivery_binding(self):
         self.advance("inference")
         self.advance("webui")
