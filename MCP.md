@@ -71,7 +71,7 @@ python -B weekly_snapshot.py --database <existing-original-db> --output <approve
 
 讀端沿用既有 Bastion 15444 mTLS 及 `svc-hhc-ai-ro` 登入，每次查詢只讀這個部署指定檔案；前後比對檔案路徑、真實位置、大小、修改時間及非掛載物件。主 Bastion 必須先接受相同固定檔案的 path SHA-256 設定及限定 `getinfo`／`download`；現有 NAS 一般搜尋、PDF/DOCX 選擇不開放 JSON。Linux `document-worker` 只接收此次查詢的檔案 bytes，檢查格式後回傳該期紀錄，不掛載 NAS、不保留來源檔或持有憑證。若路徑被更換或下載途中 metadata 不符就停止，不自動重試。
 
-獨立發布預覽需確認來源出刊目錄、publisher 權限、僅唯讀 SA 可讀取、非共享連結或掛載的實際中繼路徑，以及 account 與 Bastion 完全相同的核准路徑。`HHC_WEEKLY_READ_ENABLED=true` 及 `HHC_WEEKLY_NAS_PATH` 只在原生 OIDC account 容器一併設定，回復時同時移除。先核對持久資料交付和既有中繼，再預覽 account、document-worker 固定映像與兩項設定。無有效來源時維持停用，無需新的資料庫、Blob 容器或服務容器。
+獨立發布預覽需確認來源出刊目錄、publisher 權限、僅唯讀 SA 可讀取、非共享連結或掛載的實際中繼路徑，以及 account 與 Bastion 完全相同的核准路徑。`HHC_WEEKLY_READ_ENABLED=true` 及 `HHC_WEEKLY_NAS_PATH` 只在原生 OIDC account 容器一併設定，回復時同時移除。先核對持久資料交付和既有中繼，再用 `native-official-weekly` 預覽必要的 account、document-worker 固定映像與兩項設定，驗收後更新映像基準。`native-official-weekly-rollback` 移除兩項開關並保留當前映像與其他原生工具。無有效來源時維持停用，無需新的資料庫、Blob 容器或服務容器。
 
 查詢僅接受 `{"issue":"latest"}` 或 `{"issue":"1753"}` 一個固定參數。回傳快照時間及該期目前版本，無紀錄時 `record:null`；latest 指該份快照內的最新資料，不能當成網站即時發布狀態。每次查詢前後重新查驗本人 HHC 授權，不把帳號、Token 或角色傳給文件容器。合成測試涵蓋原 SQLite WAL 交易、舊版及草稿隔離、更新失敗保留前版、兩角色、跨角色錯誤輸入、期間撤權、來源和狀態、缺少或損毀的快照及 Linux 離線唯讀 worker。未讀取真實週報資料、未建立正式快照。
 
