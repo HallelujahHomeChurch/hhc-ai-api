@@ -1,0 +1,343 @@
+"""Reviewed rollout of the official runtime. No credentials or database access."""
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+
+import bootstrap as b
+from bootstrap import require
+import mcp_release as mcp
+import nas_files_release as files
+import nas_service_release as nas
+import usage_release as usage
+import webui_account as ui
+import worker_release as worker
+
+API = worker.VISION_IMAGE
+ACCOUNT = "4316a4eccd8376a8b4826079ca2239bccb46cfb06af70d4df66d5936e2bc0add"
+CHAT = "f56efc1c97efe70012cb9a80bec1cd2018a2f02bf0c1a83046eb05b5db0dc823"
+ORIGIN = "https://ai.alive.org.tw"
+HOST = "hhc-ai-api.internal.gentleriver-81abd7bc.eastasia.azurecontainerapps.io"
+ENDPOINT = "https://" + HOST + "/priv/v1/webui-native"
+PRIVATE = "https://alive-account-private-kv.vault.azure.net/secrets/"
+ADMISSION = "account-webui-private-token"
+SECRETS = {
+    "native-identity": files.VAULT + "hhc-ai-webui-native-identity-key",
+    "native-embedding": files.VAULT + "hhc-ai-webui-native-token",
+    ADMISSION: PRIVATE + ADMISSION,
+    "native-oidc-client": files.VAULT + "hhc-webui-native-client-secret",
+    "native-scim": PRIVATE + "account-webui-scim-token",
+}
+# Each tuple records the exact source and destination state of both apps.
+OLD, BRIDGE, NATIVE = (False, False), (True, False), (True, True)
+STAGES = {
+    "native-official-inference": ("inference", OLD, BRIDGE),
+    "native-official-webui": ("webui", BRIDGE, NATIVE),
+    "native-official-webui-rollback": ("webui", NATIVE, BRIDGE),
+    "native-official-inference-rollback": ("inference", BRIDGE, OLD),
+}
+ROLES = {"inference": "runtime", "webui": "caller-webui"}
+ALIASES = ["hhc-chat", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
+CALLER_ENV = {"AI_WEBUI_NATIVE_JWT_SECRET": "native-identity", "AI_WEBUI_ACCOUNT_ADMISSION_TOKEN": ADMISSION}
+SECRET_ENV = {
+    "inference": {**CALLER_ENV, "AI_WEBUI_NATIVE_TOKEN": "native-embedding"},
+    "account": CALLER_ENV,
+    "chat": {
+        "FORWARD_USER_INFO_HEADER_JWT_SECRET": "native-identity",
+        "OAUTH_CLIENT_SECRET": "native-oidc-client",
+        "EMBEDDING_OPENAI_API_KEY": "native-embedding",
+        "SCIM_TOKEN": "native-scim",
+    },
+}
+# Keep each replaced setting in its original slot so a rollback is exact.
+COMPACT = worker.compact
+MCP = worker.NATIVE_INTEGRATED_ENV["TOOL_SERVER_CONNECTIONS"]
+AUTH = {
+    "PORT": "8080",
+    "CORS_ALLOW_ORIGIN": ORIGIN,
+    "OAUTH_CLIENT_ID": "hhc-webui-native",
+    "OPENID_PROVIDER_URL": "https://account.alive.org.tw/.well-known/openid-configuration",
+    "OPENID_REDIRECT_URI": ORIGIN + "/oauth/oidc/login/callback",
+    "OAUTH_TOKEN_ENDPOINT_AUTH_METHOD": "client_secret_basic",
+    "OAUTH_CODE_CHALLENGE_METHOD": "S256",
+    "OAUTH_SCOPES": "openid profile email offline_access",
+    "ENABLE_OAUTH_SIGNUP": "true",
+    "OAUTH_AUTO_REDIRECT": "true",
+    "OAUTH_EMAIL_CLAIM": "hhc_webui_email",
+    "OAUTH_MERGE_ACCOUNTS_BY_EMAIL": "false",
+    "OAUTH_UPDATE_EMAIL_ON_LOGIN": "false",
+    "OAUTH_UPDATE_NAME_ON_LOGIN": "true",
+    "ENABLE_OAUTH_ROLE_MANAGEMENT": "true",
+    "OAUTH_ALLOWED_ROLES": "admin,user",
+    # Non-matching sentinel: an omitted/empty ACA variable could restore 'admin'.
+    "OAUTH_ADMIN_ROLES": "__no_local_admin__",
+    "BYPASS_ADMIN_ACCESS_CONTROL": "false",
+    "ENABLE_OAUTH_PERSISTENT_CONFIG": "false",
+    "ENABLE_OAUTH_ID_TOKEN_COOKIE": "false",
+    "ENABLE_SCIM": "true",
+    "SCIM_AUTH_PROVIDER": "oidc",
+    "WEBUI_AUTH_COOKIE_SAME_SITE": "lax",
+    "WEBUI_SESSION_COOKIE_SAME_SITE": "lax",
+    "FORWARD_USER_INFO_HEADER_JWT_EXPIRES_SECONDS": "60",
+    "USER_PERMISSIONS_FEATURES_AUTOMATIONS": "true",
+    "USER_PERMISSIONS_AUTOMATIONS_ALLOW_SHARING": "false",
+    "ENABLE_AUTOMATION_WEBHOOKS": "false",
+}
+REQUIRED = {
+    "WEBUI_URL": ORIGIN, "HOST": "127.0.0.1", "WEBUI_AUTH": "true",
+    "WEBUI_AUTH_COOKIE_SECURE": "true", "WEBUI_SESSION_COOKIE_SECURE": "true",
+    "ENABLE_LOGIN_FORM": "false", "ENABLE_SIGNUP": "false", "ENABLE_INITIAL_ADMIN_SIGNUP": "false",
+    "ENABLE_API_KEYS": "false", "DEFAULT_USER_ROLE": "pending", "ENABLE_ADMIN_CHAT_ACCESS": "false",
+    "ENABLE_FUNCTIONS": "false", "ENABLE_TOOLS": "false", "ENABLE_CODE_EXECUTION": "false",
+    "USER_PERMISSIONS_CHAT_SHARE": "false", "ENABLE_FORWARD_USER_INFO_HEADERS": "true",
+    "JWT_EXPIRES_IN": "15m",
+}
+OLD_VALUES = {
+    "WEBUI_AUTH_TRUSTED_EMAIL_HEADER": "X-Staff-Email",
+    "WEBUI_AUTH_TRUSTED_ROLE_HEADER": "X-Staff-Role",
+    "OPENAI_API_KEYS": "local-only",
+    "OPENAI_API_BASE_URLS": "http://127.0.0.1:8082",
+    "EMBEDDING_OPENAI_API_BASE_URL": "http://127.0.0.1:8082",
+    "EMBEDDING_OPENAI_API_KEY": "local-only",
+    "ENABLE_PASSWORD_AUTH": "true", "ENABLE_WEBSOCKET_SUPPORT": "false",
+    "TOOL_SERVER_CONNECTIONS": MCP, "ENABLE_AUTOMATIONS": "false",
+}
+NEW_VALUES = {
+    "ENABLE_PASSWORD_AUTH": "false", "ENABLE_WEBSOCKET_SUPPORT": "true",
+    "OPENAI_API_CONFIGS": COMPACT({"0": {"auth_type": "system_oauth", "model_ids": ALIASES}}),
+    "OPENAI_API_BASE_URLS": ENDPOINT, "EMBEDDING_OPENAI_API_BASE_URL": ENDPOINT,
+    "TOOL_SERVER_CONNECTIONS": COMPACT([dict(json.loads(MCP)[0], auth_type="system_oauth")]),
+    "WEBUI_NAME": "助理｜哈利路亞家教會",
+    "ENABLE_AUTOMATIONS": "true", **AUTH,
+}
+
+
+def settings(name, enabled):
+    values = {}
+    if name == "chat":
+        values = dict(NEW_VALUES if enabled else OLD_VALUES)
+        metadata = json.loads(worker.browser_python_settings()[1]["DEFAULT_MODEL_METADATA"])
+        metadata["builtinTools"].update(subagents=True, automations=enabled)
+        values["DEFAULT_MODEL_METADATA"] = COMPACT(metadata)
+    elif name == "account" and enabled:
+        values["WEBUI_MCP_NATIVE_OIDC"] = "true"
+    entries = [dict(name=k, value=v) for k, v in values.items()]
+    if name == "account" and not enabled:
+        entries.append(dict(name="ACCOUNT_CLIENT_SECRET", secretRef="oidc"))
+    if enabled:
+        entries.extend(dict(name=k, secretRef=v) for k, v in SECRET_ENV.get(name, {}).items())
+    return files.index(entries)
+
+
+def overlay(container, enabled, dest):
+    name = container["name"]
+    before, after = settings(name, enabled), settings(name, dest)
+    keys = settings(name, False).keys() | settings(name, True).keys()
+    env = container.get("env") or []
+    actual = files.index(env)
+    require({k: v for k, v in actual.items() if k in keys} == before)
+    for key, item in actual.items():
+        if item.get("secretRef") in SECRETS.keys() | {"oidc"} or key in {k for mapping in SECRET_ENV.values() for k in mapping}:
+            require(key in before and item == before[key])
+        if key in {"WEBUI_MCP_NATIVE_OIDC", "ACCOUNT_CLIENT_SECRET"}:
+            require(name == "account" and key in before)
+        if name == "chat" and key.startswith(("WEBUI_AUTH_TRUSTED_", "OAUTH_", "OPENID_", "SCIM_",
+                                              "FORWARD_USER_INFO_", "OPENAI_", "EMBEDDING_OPENAI_", "BROWSER_SESSION_",
+                                              "ENABLE_OAUTH_", "ENABLE_SCIM", "WEBUI_AUTH_TRUSTED")):
+            require(key in before)
+    if name == "chat":
+        for key, value in REQUIRED.items():
+            require(actual.get(key) == dict(name=key, value=value))
+        for key, secret in {"DATABASE_URL": "database", "WEBUI_SECRET_KEY": "session"}.items():
+            require(actual[key] == dict(name=key, secretRef=secret))
+    if enabled == dest:
+        return
+    removed = [key for key in before if key not in after]
+    added = [key for key in after if key not in before]
+    replacements = dict(zip(removed, added))
+    result = []
+    for item in env:
+        key = item["name"]
+        if key in removed:
+            if key in replacements:
+                result.append(after[replacements[key]])
+        else:
+            result.append(after.get(key, item))
+    result.extend(after[key] for key in added[len(removed):])
+    if before or after:
+        container["env"] = result
+
+
+def snapshot(app):
+    p = app["properties"]
+    return [app["id"].lower(), files.normalized_identity(app["identity"]),
+            p["latestReadyRevisionName"], files.normalized_config(p["configuration"]),
+            files.normalize(p["template"])]
+
+
+class Release:
+    def __init__(self, env, images):
+        self.stage, self.sha, self.sub = env["STAGE"], env["GITHUB_SHA"], env["SUBSCRIPTION"]
+        self.kind, self.source, self.destination = STAGES[self.stage]
+        self.rollback = self.stage.endswith("-rollback")
+        require(not env.get("MIGRATION_EXECUTION") and re.fullmatch("[0-9a-f]{40}", self.sha))
+        self.images = images
+        require(len({API, ACCOUNT, CHAT, images["api"], images["webui"]}) == 5)
+        self.pins = mcp.pin_json(env["NATIVE_OFFICIAL_PINS"])
+        require(self.pins.keys() == SECRETS.keys() and len(set(self.pins.values())) == len(SECRETS) and all(
+            isinstance(v, str) and re.fullmatch("[0-9a-f]{32}", v) for v in self.pins.values()))
+        self.change = worker.Transition(
+            mcp.SUBAGENT_UI[0], self.sub, ACCOUNT, env["WORKER_BINDING"], env["MCP_VERSION_PINS"],
+            native_base=env["NATIVE_BASE"], runtime_target=CHAT, runtime_base=worker.PYTHON_CHAT_BASE)
+        require(self.change.usage == usage.USAGE and self.change.api == API)
+        self.bindings = files.binding(env["NAS_BINDING"]), dict(nas.binding(env["NAS_RO_BINDING"]), guide=env["NAS_GUIDE"])
+
+    def refs(self, kind):
+        names = set(SECRET_ENV["inference"].values()) if kind == "inference" else set(SECRETS)
+        return [dict(name=k, identity=files.identity(self.sub, ROLES[kind]),
+                     keyVaultUrl=SECRETS[k] + "/" + self.pins[k]) for k in sorted(names)]
+
+    def project(self, app, kind, enabled, dest, strip=False):
+        """Only the new bindings, exact environment delta and two release images can change."""
+        p = app["properties"]
+        cfg = p["configuration"]
+        identity = files.identity(self.sub, ROLES[kind]).lower()
+        assigned = files.normalized_identity(app["identity"])["userAssignedIdentities"]
+        require(identity in assigned and app["identity"]["type"] == "UserAssigned")
+        if kind == "inference":
+            require(set(assigned) == {identity} and cfg["ingress"]["fqdn"] == HOST)
+        ui.check(p, self.images["api"] if enabled else (API if kind == "inference" else ACCOUNT),
+                 kind == "inference", self.images["webui"] if enabled else CHAT)
+        existing = files.index(files.normalized_config(cfg)["secrets"])
+        expected = files.index([dict(s, identity=identity) for s in self.refs(kind)])
+        observed = {k: v for k, v in existing.items() if k in SECRETS}
+        # A completed rollback deliberately leaves the same unused versioned
+        # references in place until all older revisions are inactive.
+        require(observed == expected or (not enabled and not observed))
+        for k, ref in existing.items():
+            require(set(ref) == {"name", "keyVaultUrl", "identity"})
+            if k not in expected:
+                require(not ref["keyVaultUrl"].lower().startswith(tuple(v.lower() + "/" for v in SECRETS.values())))
+        if strip:
+            cfg["secrets"] = [s for s in cfg["secrets"] if s["name"] not in expected]
+        elif dest and not observed:
+            cfg["secrets"].extend(self.refs(kind))
+        for volume in p["template"].get("volumes") or []:
+            require(not any(item["secretRef"] in SECRETS for item in volume.get("secrets") or []))
+        for c in p["template"]["containers"]:
+            overlay(c, enabled, dest)
+            if c["name"] == "document-worker":
+                continue
+            if c["name"] == "chat":
+                c["image"] = ui.image("chat", self.images["webui"] if dest else CHAT)
+            else:
+                c["image"] = ui.image(c["name"], self.images["api"] if dest else (API if kind == "inference" else ACCOUNT))
+
+    def verify(self, apps, state):
+        baseline = deepcopy(apps)
+        for kind, enabled in zip(ROLES, state):
+            self.project(baseline[kind], kind, enabled, False, strip=True)
+            usage.verify_app(baseline[kind], self.sub, kind, API if kind == "inference" else ACCOUNT,
+                             kind == "webui", self.bindings, self.change, after=True)
+        ai = baseline["inference"]["properties"]["configuration"]
+        web = baseline["webui"]["properties"]
+        account = files.index(files.index(web["template"]["containers"])["account"]["env"])
+        require(account["HHC_AI_URL"]["value"] == "https://" + HOST and account["AI_WEBUI_TOKEN"]["secretRef"] == "chat")
+        require(files.index(ai["secrets"])["webui"]["keyVaultUrl"]
+                == files.index(web["configuration"]["secrets"])["chat"]["keyVaultUrl"])
+
+    def preview(self, apps):
+        self.verify(apps, self.source)
+        projected = deepcopy(apps)
+        idx = int(self.kind == "webui")
+        self.project(projected[self.kind], self.kind, self.source[idx], self.destination[idx])
+        self.verify(projected, self.destination)
+        p = projected[self.kind]["properties"]
+        delta = dict(template=p["template"])
+        if p["configuration"]["secrets"] != apps[self.kind]["properties"]["configuration"]["secrets"]:
+            delta["configuration"] = {"secrets": p["configuration"]["secrets"]}
+        body = {"properties": delta}
+        evidence = [self.sha, self.stage, self.images, self.pins, body] + [snapshot(apps[k]) for k in ROLES]
+        digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return digest, body, projected
+
+    def active(self, apps, state, reverting=False):
+        for name, enabled in zip(ROLES, state):
+            p = apps[name]["properties"]
+            rev = read(self.sub, name, "/revisions/" + p["latestReadyRevisionName"])
+            digest = self.images["api"] if enabled else (API if name == "inference" else ACCOUNT)
+            rollback = reverting and self.kind == name
+            if name == "webui":
+                files.verify_active(rev, p["template"], digest, rollback,
+                                    chat_digest=self.images["webui"] if enabled else CHAT)
+            else:
+                ui.serving(rev, digest, True, rollback)
+                live = rev["properties"]["template"]
+                require(not live.get("initContainers"))
+                for k in ("args", "command", "env", "volumeMounts"):
+                    require(live["containers"][0].get(k) == p["template"]["containers"][0].get(k))
+
+    def prepare(self):
+        apps = {k: read(self.sub, k) for k in ROLES}
+        plan = self.preview(apps)
+        for role, expected in [("nas-files", self.bindings[0]), (mcp.ROLE, self.change.mcp.ids)] + [
+                (role, files.normalized_identity(apps[k]["identity"])["userAssignedIdentities"][
+                    files.identity(self.sub, role).lower()]) for k, role in ROLES.items()]:
+            actual = b.az("identity", "show", "--name", "hhc-ai-api-" + role, "--resource-group", b.GROUP)
+            require(actual["id"].lower() == files.identity(self.sub, role).lower()
+                    and all(expected.get(k) and actual[k] == expected[k] for k in mcp.IDS))
+        self.active(apps, self.source, self.rollback)
+        return plan
+
+    def ready(self, projected):
+        current = {k: read(self.sub, k) for k in ROLES}
+        p = current[self.kind]["properties"]
+        if (p["latestReadyRevisionName"] == projected[self.kind]["properties"]["latestReadyRevisionName"]
+                or p["latestRevisionName"] != p["latestReadyRevisionName"]
+                or p["provisioningState"] != "Succeeded" or p["runningStatus"] != "Running"):
+            return False
+        for k in ROLES:
+            expected = snapshot(projected[k])
+            if k == self.kind:
+                expected[2] = p["latestReadyRevisionName"]
+            require(snapshot(current[k]) == expected)
+        self.verify(current, self.destination)
+        self.active(current, self.destination)
+        return True
+
+
+def url(sub, kind, path=""):
+    return "https://management.azure.com" + b.resource_id(sub, kind) + path + "?api-version=" + b.API
+
+
+def read(sub, kind, path=""):
+    return b.az("rest", "--method", "get", "--url", url(sub, kind, path))
+
+
+def main():
+    env = os.environ
+    require(b.az("account", "show")["id"] == env["SUBSCRIPTION"])
+    require(Path("receipt/revision").read_text().strip() == env["GITHUB_SHA"])
+    release = Release(env, b.images(Path("receipt/images").read_text().splitlines()))
+    digest, body, projected = release.prepare()
+    for kind, app in projected.items():
+        p = app["properties"]
+        print(kind, p["latestReadyRevisionName"], "target", [(c["name"], c["image"]) for c in p["template"]["containers"]])
+    print(release.stage, "pinned references", [(ref["name"], release.pins[ref["name"]]) for ref in release.refs(release.kind)])
+    print("No identity, ingress, DB, quota, route or mount change. Rollback retains pinned references.")
+    print("Review SHA256", digest, flush=True)
+    if not env["REVIEWED"]:
+        return
+    require(env["REVIEWED"] == digest and release.prepare()[0] == digest)
+    files.patch(url(release.sub, release.kind), body)
+    b.wait(lambda: release.ready(projected))
+    print("Verified official rollout stage", release.stage)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        raise SystemExit("Native release stopped. Check both revisions before retrying.") from None

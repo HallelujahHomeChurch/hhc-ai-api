@@ -107,7 +107,10 @@ func (g *accessGate) workerAdmin(ctx context.Context, j splitJob) bool {
 		}
 	}
 	g.mu.Unlock()
-	if key == "" || g.workerActor(v) != j.Actor {
+	if key == "" {
+		return g.workerOIDCAdmin(ctx, j)
+	}
+	if g.workerActor(v) != j.Actor {
 		return false
 	}
 	r := &http.Request{Header: make(http.Header)}

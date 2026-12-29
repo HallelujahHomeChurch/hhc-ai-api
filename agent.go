@@ -146,6 +146,8 @@ type agentJob struct {
 	g               *accessGate
 	r               *http.Request
 	v               accessSession
+	native          *nativeMCPPrincipal
+	delegatedToken  string
 	tool            agentTool
 	values          map[string]string
 	profile, grants agentRow
@@ -185,7 +187,7 @@ func (j *agentJob) request(change agentChange) any {
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("Authorization", "Bearer "+j.v.access)
+	req.Header.Set("Authorization", "Bearer "+j.accessToken())
 	req.Header.Set("Accept", "application/json")
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -232,6 +234,12 @@ func (j *agentJob) request(change agentChange) any {
 	j.failed = false
 	return value
 }
+func (j *agentJob) accessToken() string {
+	if j.native != nil {
+		return j.delegatedToken
+	}
+	return j.v.access
+}
 func (j *agentJob) get(path string) any { return j.request(agentChange{Method: "GET", Path: path}) }
 func (j *agentJob) detail(path string) agentRow {
 	m, ok := j.get(path).(map[string]any)
@@ -271,7 +279,7 @@ func (j *agentJob) allowed(t agentTool) bool {
 }
 func (j *agentJob) authorize(scoped bool) bool {
 	req, _ := http.NewRequestWithContext(j.r.Context(), "GET", accountBase+"/me", nil)
-	req.Header.Set("Authorization", "Bearer "+j.v.access)
+	req.Header.Set("Authorization", "Bearer "+j.accessToken())
 	var p agentRow
 	if !j.g.read(req, &p) || p.str("id")+"@staff.invalid" != j.v.user || p["is_active"] != true || p["is_email_verified"] != true || !p.has("roles", "admin") {
 		return false
@@ -279,6 +287,9 @@ func (j *agentJob) authorize(scoped bool) bool {
 	j.profile = p
 	if scoped {
 		j.grants = j.detail("/operations/me/access")
+	}
+	if j.native != nil {
+		return !j.failed && j.native.active(j.r.Context()) && j.v.role == "admin" && j.delegatedToken != ""
 	}
 	return !j.failed && j.g.session(j.r, false) == j.v && j.v.role == "admin" && j.v.access != ""
 }

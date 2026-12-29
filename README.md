@@ -193,3 +193,15 @@ Ezra（以斯拉）是 Open WebUI 的共用人格，直接在聊天使用。四�
 ### 我的 MCP
 
 同工與全域管理員可從左側「教會設定與服務 → 我的 MCP」自行登錄相容的遠端服務、設定個人認證及長期 OAuth 連結。原生聊天可探索並調用本人已連結的工具。個人工具與共用工具分屬不同授權，現有 AI API、模型、額度和業務服務維持原契約。詳細支援範圍及安全邊界見 [個人遠端工具](MCP.md#我的-mcp個人遠端工具)。
+
+### 官方 Open WebUI OIDC 切換契約
+
+`WEBUI_MCP_NATIVE_OIDC=true` 時，官方 Open WebUI 直接管理登入工作階段、聊天、記憶、Skills 及一般 Agent 功能。既有 sidecar 在 8081 只轉送官方介面並保留固定教會派工與 OAuth 回呼路徑，教會 MCP 在 127.0.0.1:8082/mcp 接收原生 Streamable HTTP。未啟用時仍使用既有登入模式。
+
+- 官方模型連線 `/priv/v1/webui-native` 使用 `system_oauth`。聊天與本人模型查詢驗證 HHC OIDC access token、Account 即時資格和官方簽署的使用者 JWT；原用量帳本與額度路由沿用既有合約。向量使用另設的服務憑證，並以官方簽署的身分資訊核對本人資格。LINE、CMS 與其他工作量路由沿用各自服務帳號。
+- 推論端需同時配置 `AI_WEBUI_NATIVE_TOKEN`、`AI_WEBUI_NATIVE_JWT_SECRET`、`AI_WEBUI_ACCOUNT_ADMISSION_TOKEN`。MCP 端需後兩項，官方 Open WebUI 使用 `FORWARD_USER_INFO_HEADER_JWT_SECRET` 與 `system_oauth`。HHC OIDC 的 `hhc_webui_email` 保持既有不可變識別碼。
+- MCP 從原生聊天自動探索本人已啟用的工具。`hhc_cloud_connections` 與 `hhc_cloud_connection` 管理 Google Drive、OneDrive、Canva 等平台已登錄的 OAuth 連結。`my_mcp_list`、`my_mcp_add` 與 `my_mcp_manage` 管理本人遠端工具，沿用現有加密連結資料與註冊規則。
+- 私人 MCP 的 Bearer、API Key 或 confidential OAuth client secret，透過原生 URL elicitation 開啟一次性同網域認證表單。只有原始已授權 HHC 身分與本人的官方 Open WebUI 瀏覽器工作階段能送出；工具參數、對話及工具結果皆不包含秘密。
+- NAS、教會後台及 Windows 派工仍由各工具查核 HHC 角色與資格。教會後台的短期委派 token 僅供核准的既有工具呼叫。需要確認的操作透過原生 MCP form elicitation，未確認不執行。
+
+此契約需先完成 Account OIDC、實際官方映像和各工具的切換驗收後才啟用。
