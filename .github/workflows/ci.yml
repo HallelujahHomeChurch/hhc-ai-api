@@ -43,6 +43,7 @@ jobs:
           python3 -B infra/test_nas_files_release.py
           python3 -B infra/test_nas_service_release.py
           python3 -B infra/test_usage_release.py
+          python3 -B infra/test_native_rollout.py
           python3 -B -m unittest discover -s worker
           python3 -B infra/test_nas_probe.py "$RUNNER_TEMP/nas.json"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
@@ -59,10 +60,19 @@ jobs:
       - run: docker build -t hhc-ai-api:check .
       - run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 hhc-ai-api:check
       - run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 hhc-ai-documents:check
-      - name: Build the pinned and patched Open WebUI
+      - name: Build the official full Open WebUI with security dependency updates
         run: docker build --pull -t hhc-ai-webui:check -f infra/Dockerfile.webui infra
-      - name: Verify native foreground Subagent contract from the built image
-        run: docker run --rm --read-only --network=none -v "$PWD/infra:/fixture:ro" --entrypoint python hhc-ai-webui:check -B /fixture/test_native_subagents_patch.py /app/backend/open_webui --already-patched
+      - name: Match the official v0.14.3 backend, frontend and startup files
+        run: |
+          # SHA-256 of the sorted file checksums from the pinned upstream amd64 image.
+          docker run --rm --read-only --network=none --entrypoint bash hhc-ai-webui:check -euo pipefail -c '
+            test "$(id -u)" = 10001
+            test "$STATIC_DIR" = /app/runtime-static
+            test "$WEBUI_BUILD_HASH" = dd63cdd5ee1124ca10ac73bdea8fae7744dc5be5
+            cd /app
+            find backend/open_webui build backend/start.sh -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum |
+              sha256sum | grep -Fx "032656e44ad1e4133796a067f185a67299becbdce2e75357fb8f418d4793a508  -"
+          '
       - run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 hhc-ai-webui:check
       - name: Verify full WebUI with PostgreSQL and the production memory budget
         env:
@@ -87,6 +97,27 @@ jobs:
           INSERT INTO document_chunk VALUES ('existing-memory-fixture', array_fill(0.01::real, ARRAY[1536])::vector, 'fixture-memory', 'synthetic existing preference', '{}');
           SQL
           docker network connect --alias pg-fixture "$webui_net" "$PG_FIXTURE"
+          # Separate disposable database, same least-privilege role and existing vector table.
+          docker exec -i "$PG_FIXTURE" psql -v ON_ERROR_STOP=1 -U fixture -d ai_test <<'SQL'
+          CREATE DATABASE webui_oidc TEMPLATE webui_test;
+          REVOKE ALL ON DATABASE webui_oidc FROM PUBLIC;
+          GRANT CONNECT ON DATABASE webui_oidc TO webui_fixture;
+          ALTER ROLE webui_fixture IN DATABASE webui_oidc SET search_path TO chat;
+          CREATE DATABASE hhc_webui TEMPLATE webui_test;
+          REVOKE ALL ON DATABASE hhc_webui FROM PUBLIC;
+          GRANT CONNECT ON DATABASE hhc_webui TO webui_fixture;
+          ALTER ROLE webui_fixture IN DATABASE hhc_webui SET search_path TO chat;
+          SQL
+          docker run --rm --network "$webui_net" --memory 3g --cpus 1.5 \
+            -e DATABASE_URL=postgresql://webui_fixture@pg-fixture:5432/hhc_webui \
+            -e OFFLINE_MODE=true -e VECTOR_DB=pgvector -e CORS_ALLOW_ORIGIN=http://127.0.0.1:8080 \
+            -v "$PWD/infra:/fixture/infra:ro" -v "$PWD/SOUL.md:/fixture/SOUL.md:ro" \
+            --entrypoint python hhc-ai-webui:check -Buc 'import os,secrets,runpy; os.environ["WEBUI_SECRET_KEY"]=secrets.token_hex(32); import open_webui.config; runpy.run_path("/fixture/infra/test_native_model_policy.py",run_name="__main__")'
+          docker run --rm --network "$webui_net" --memory 3g --cpus 1.5 \
+            -e DATABASE_URL=postgresql://webui_fixture@pg-fixture:5432/webui_oidc \
+            -v "$PWD/infra/test_official_webui.py:/fixture/test.py:ro" \
+            -v "$PWD/infra/native_oidc_prebind.sql:/fixture/native_oidc_prebind.sql:ro" \
+            --entrypoint python hhc-ai-webui:check -Bu /fixture/test.py
           docker run -d --name "$webui_container" --network "$webui_net" --memory 3g --cpus 1.5 --rm \
             -e WEBUI_SECRET_KEY=synthetic-offline-check-only \
             -e DATABASE_URL=postgresql://webui_fixture@pg-fixture:5432/webui_test \

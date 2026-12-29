@@ -89,8 +89,21 @@ func userContent(text, image string) json.RawMessage {
 // fixed and the reader gets one additional image's credit as each is removed.
 // Only the newest user image can leave this loopback hop.
 func nativeReplay(src io.Reader) ([]byte, bool) {
+	return nativeReplayInput(src, false)
+}
+
+func nativeReplayInput(src io.Reader, direct bool) ([]byte, bool) {
 	const budget = 1 << 20
-	reader := &io.LimitedReader{R: src, N: int64(budget + nativeImageURLLimit + 1)}
+	imageLimit := nativeImageURLLimit
+	content := nativeContent
+	var total *io.LimitedReader
+	if direct {
+		// Direct official image uploads can be larger than the old normalized
+		// chat files, but metadata-safe conversion still accepts only bounded data.
+		total = &io.LimitedReader{R: src, N: 20<<20 + 1}
+		src, imageLimit, content = total, directImageURLLimit, directNativeContent
+	}
+	reader := &io.LimitedReader{R: src, N: int64(budget + imageLimit + 1)}
 	d := json.NewDecoder(reader)
 	start, e := d.Token()
 	if e != nil || start != json.Delim('{') {
@@ -126,14 +139,14 @@ func nativeReplay(src io.Reader) ([]byte, bool) {
 				return nil, false
 			}
 			if workerString(fields, "role") == "user" {
-				text, url, ok := nativeContent(fields["content"])
+				text, url, ok := content(fields["content"])
 				if !ok {
 					return nil, false
 				}
 				if url != "" {
 					latest = len(messages)
 					switch {
-					case strings.HasPrefix(url, nativeImagePrefix) && len(url) <= nativeImageURLLimit:
+					case !direct && strings.HasPrefix(url, nativeImagePrefix) && len(url) <= nativeImageURLLimit, direct && directImageURL(url):
 						credited += int64(len(url))
 						reader.N += int64(len(url))
 						pixels = msg
@@ -158,6 +171,19 @@ func nativeReplay(src io.Reader) ([]byte, bool) {
 			return nil, false
 		}
 		if pixels != nil {
+			if direct {
+				var fields map[string]json.RawMessage
+				if !strictChatDecode(pixels, &fields) {
+					return nil, false
+				}
+				text, url, ok := content(fields["content"])
+				url = normalizeDirectImage(url)
+				if !ok || url == "" {
+					return nil, false
+				}
+				fields["content"] = userContent(text, url)
+				pixels, _ = json.Marshal(fields)
+			}
 			messages[latest] = pixels
 		}
 		body[key], _ = json.Marshal(messages)
@@ -166,7 +192,7 @@ func nativeReplay(src io.Reader) ([]byte, bool) {
 		return nil, false
 	}
 	// At EOF the spare credit for the next image must still be unused.
-	if d.Decode(new(json.RawMessage)) != io.EOF || reader.N <= int64(nativeImageURLLimit) {
+	if d.Decode(new(json.RawMessage)) != io.EOF || reader.N <= int64(imageLimit) || total != nil && total.N <= 0 {
 		return nil, false
 	}
 	for k, v := range body {

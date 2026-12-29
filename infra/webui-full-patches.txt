@@ -1,4 +1,4 @@
-# Fixed versions required by the full v0.14.2 image vulnerability gate.
+# Fixed versions required by the full v0.14.3 image vulnerability gate.
 filelock==4.2.1 --hash=sha256:7be2662e9e826b9bba28afc0f843a123280d799a2ea44bb5d35ccec67905ae44
 fsspec==2026.6.0 --hash=sha256:02e0b71817df9b2169dc30a16832045764def1191b43dcff5bb85bdee212d2a1
 pyarrow==24.0.0 --hash=sha256:6165461f55ef6314f026de6638d661188e3455d3ec49834556a0ebbdbace18bb

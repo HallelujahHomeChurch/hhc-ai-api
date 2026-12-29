@@ -38,6 +38,7 @@ type accessSession struct {
 type accessGate struct {
 	uploading      atomic.Bool
 	subagents      bool
+	nativeOIDC     *nativeMCPConfig
 	nativeRuns     map[string]*nativeRunGrant
 	worker         *workerQueue
 	mcp            *mcpRegistry
@@ -548,7 +549,8 @@ func webuiAccess() error {
 	if !chatOrigin.MatchString(ai) || !validToken.MatchString(token) {
 		return ErrUnavailable
 	}
-	if origin != uiOrigin || len(secret) < 32 || (phase != "bootstrap" && phase != "staff") {
+	nativeMode := os.Getenv("WEBUI_MCP_NATIVE_OIDC") == "true"
+	if origin != uiOrigin || !nativeMode && (len(secret) < 32 || (phase != "bootstrap" && phase != "staff")) {
 		return ErrUnavailable
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
@@ -606,8 +608,22 @@ func webuiAccess() error {
 	if err := g.initNAS(); err != nil {
 		return err
 	}
-	server := http.Server{Addr: ":8081", Handler: gatewayOnly(g), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
-	bridge := http.Server{Addr: "127.0.0.1:8082", Handler: g.chatBridge(ai, token, tr), ReadHeaderTimeout: server.ReadHeaderTimeout, ReadTimeout: server.ReadTimeout, WriteTimeout: server.WriteTimeout, IdleTimeout: server.IdleTimeout, ErrorLog: server.ErrorLog}
+	if err := g.initNativeMCP(os.Getenv); err != nil {
+		return err
+	}
+	var ingress http.Handler = gatewayOnly(g)
+	bridgeHandler := g.chatBridge(ai, token, tr)
+	if g.nativeOIDC != nil {
+		ingress = gatewayOnly(g.nativeIngress(local, tr))
+		bridgeHandler = http.HandlerFunc(g.nativeMCP)
+	}
+	server := http.Server{Addr: ":8081", Handler: ingress, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	bridge := http.Server{Addr: "127.0.0.1:8082", Handler: bridgeHandler, ReadHeaderTimeout: server.ReadHeaderTimeout, ReadTimeout: server.ReadTimeout, WriteTimeout: server.WriteTimeout, IdleTimeout: server.IdleTimeout, ErrorLog: server.ErrorLog}
+	if g.nativeOIDC != nil {
+		// Official WebUI owns streaming, downloads and WebSocket lifetimes.
+		server.WriteTimeout = 0
+		server.ReadTimeout = 0
+	}
 	stopped := make(chan error, 2)
 	go func() { stopped <- bridge.ListenAndServe() }()
 	go func() { stopped <- server.ListenAndServe() }()

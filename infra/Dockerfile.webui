@@ -1,5 +1,5 @@
-# Open WebUI v0.14.2 (full), linux/amd64. Keep upstream branding and startup.
-FROM ghcr.io/open-webui/open-webui@sha256:28430c93ed958e0b4a7e9cd5e55591a125e0936277cfa010db204ee77427d9d3
+# Open WebUI v0.14.3 (full), linux/amd64. Keep upstream branding and startup.
+FROM ghcr.io/open-webui/open-webui@sha256:ae2ef439620b3f3b1feeddcbf2ef153710788b7a0092b97095358518bff0851f
 USER 0:0
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --only-upgrade -y \
         libc6 libc-bin libmariadb-dev libmariadb3 libssl3t64 login.defs mariadb-common openssl openssl-provider-legacy passwd \
@@ -13,7 +13,9 @@ RUN python -m pip install --disable-pip-version-check --no-cache-dir --only-bina
     && python -m pip check \
     && python -c 'import torch, torchvision, torchaudio, pyarrow, datasets; from sentence_transformers import SentenceTransformer, CrossEncoder; from transformers import AutoModel, AutoTokenizer, PreTrainedModel; from pypdf import PdfReader; assert torch.version.cuda is None and datasets.Dataset.from_dict({"value":[1]})[0]["value"] == 1; assert torchvision.ops.nms(torch.zeros((1,4)), torch.ones(1), 0.5).numel() == 1' \
     && rm /tmp/webui-full-patches.txt
-COPY patch_native_subagents.py /tmp/patch_native_subagents.py
-RUN python /tmp/patch_native_subagents.py /app/backend/open_webui && rm /tmp/patch_native_subagents.py
-ENV HOME=/app/backend/data PYTHONDONTWRITEBYTECODE=1
+# Upstream refreshes the static directory on startup. Keep its source read-only
+# and let the non-root worker refresh a separate copy including the bundled docs.
+RUN cp -a /app/backend/open_webui/static /app/runtime-static \
+    && chown -R 10001:10001 /app/runtime-static
+ENV HOME=/app/backend/data PYTHONDONTWRITEBYTECODE=1 STATIC_DIR=/app/runtime-static
 USER 10001:10001

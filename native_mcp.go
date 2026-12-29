@@ -24,9 +24,13 @@ type nativeMCPPrincipal struct {
 	cookie  string
 	session accessSession
 	child   string
+	direct  *nativeOIDCBinding
 }
 
 func (g *accessGate) nativeMCPPrincipal(r *http.Request) (nativeMCPPrincipal, bool) {
+	if g.nativeOIDC != nil {
+		return g.nativeOIDCPrincipal(r)
+	}
 	if nativeChildHeaders(r) {
 		return g.nativeChildPrincipal(r)
 	}
@@ -57,12 +61,18 @@ func (g *accessGate) nativeMCPPrincipal(r *http.Request) (nativeMCPPrincipal, bo
 }
 
 func (p nativeMCPPrincipal) present() bool {
+	if p.direct != nil {
+		return p.g.nativeOIDC != nil && time.Now().Before(p.session.expiry)
+	}
 	p.g.mu.Lock()
 	defer p.g.mu.Unlock()
 	return p.childPresentLocked() && time.Now().Before(p.session.expiry) && p.g.sessions[p.cookie] == p.session
 }
 
 func (p nativeMCPPrincipal) active(ctx context.Context) bool {
+	if p.direct != nil {
+		return p.activeOIDC(ctx)
+	}
 	if ctx.Err() != nil || !p.present() {
 		return false
 	}
@@ -172,6 +182,25 @@ func (g *accessGate) nativePersonalTools(ctx context.Context, server *mcp.Server
 				if !current() {
 					return nativeMCPUnavailable()
 				}
+				if p.direct != nil && !tool.ReadOnly {
+					var args map[string]json.RawMessage
+					if json.Unmarshal(req.Params.Arguments, &args) != nil || args == nil {
+						return nativeMCPUnavailable()
+					}
+					canonical, err := json.Marshal(args)
+					if err != nil {
+						return nativeMCPUnavailable()
+					}
+					digest := agentHash(state.revision, connection.ID, connection.URL, tool, canonical)
+					purpose := "personal-tool:" + name
+					if req.Params.RequestState == "" {
+						return g.nativeConfirmation(p, purpose, "執行本人 MCP "+connection.Name+" 的 "+tool.Name+"？\n"+string(canonical), agentProposal{digest: digest})
+					}
+					prior, approved, valid := g.nativeConfirmed(p, purpose, req.Params)
+					if !valid || !approved || prior.digest != digest || !current() {
+						return nativeMCPUnavailable()
+					}
+				}
 				ep, err := s.personalCredential(ctx, key, state.revision, connection.ID, active)
 				if err != nil || !current() {
 					return nativeMCPUnavailable()
@@ -199,15 +228,24 @@ func (g *accessGate) nativeSharedTools(ctx context.Context, server *mcp.Server, 
 			continue
 		}
 		b.Role, b.Revision = role, selection.revision
-		skill, ok := g.mcpSkill(ctx, p.session, b)
-		if !ok {
-			continue
+		var skill policyRecord
+		if p.direct == nil {
+			var ok bool
+			skill, ok = g.mcpSkill(ctx, p.session, b)
+			if !ok {
+				continue
+			}
 		}
 		// Registry updates, grant revocation, HHC role and native identity
 		// are all checked again at execution time.
 		valid := func(ctx context.Context) bool {
 			if !p.active(ctx) || !g.mcp.current(ctx, b) {
 				return false
+			}
+			if p.direct != nil {
+				// The protected, versioned MCP registry owns tool availability. Native
+				// Skills can be edited without acting as an authorization database.
+				return p.present()
 			}
 			now, ok := g.mcpSkill(ctx, p.session, b)
 			return ok && now.Version == skill.Version && now.Text == skill.Text && p.present()
@@ -313,8 +351,15 @@ func (g *accessGate) nativeNASTools(ctx context.Context, server *mcp.Server, p n
 	if n == nil || n.ro == nil || !n.admits(p.session) || g.desk == nil {
 		return
 	}
-	rules, err := g.policyText(ctx, "nas")
-	if err != nil || !validPolicy(rules) {
+	rules := n.ro.guide.NASRules
+	if p.direct == nil {
+		var err error
+		rules, err = g.policyText(ctx, "nas")
+		if err != nil {
+			return
+		}
+	}
+	if !validPolicy(rules) {
 		return
 	}
 	index := map[string][]string{}
@@ -371,7 +416,7 @@ func (g *accessGate) nativeNASTools(ctx context.Context, server *mcp.Server, p n
 		defer cancel()
 		stop := context.AfterFunc(entry.life, cancel)
 		defer stop()
-		session, err := openNAS(ctx, n.tr, args["root"], owner, "svc-hhc-ai-ro", password, "", expiry, g.nasActive(k, p.session), true)
+		session, err := openNAS(ctx, n.tr, args["root"], owner, "svc-hhc-ai-ro", password, "", expiry, p.nativeNASActive(k), true)
 		if err != nil {
 			return nativeMCPUnavailable()
 		}
@@ -485,6 +530,13 @@ func (g *accessGate) nativeBackendJob(ctx context.Context, p nativeMCPPrincipal,
 	}
 	r.AddCookie(chatCookie(p.cookie))
 	j := agentJob{g: g, r: r, v: p.session}
+	if p.direct != nil {
+		j.native = &p
+		j.delegatedToken = p.delegatedAccess(ctx)
+		if j.delegatedToken == "" {
+			return agentJob{}, false
+		}
+	}
 	if operation == "" {
 		return j, true
 	}
@@ -510,6 +562,9 @@ func nativeBackendResult(result any) (*mcp.CallToolResult, error) {
 // Store continuation state in the same bounded, single-use proposal registry
 // that the reviewed backend workflow already uses.
 func nativeConfirmationOwner(p nativeMCPPrincipal, purpose string) [32]byte {
+	if p.direct != nil {
+		return agentHash("native-mcp-oidc", purpose, p.session.user, p.session.role, p.cookie)
+	}
 	return agentHash("native-mcp", purpose, p.session.user, p.session.access, p.session.localToken, p.cookie)
 }
 
@@ -822,12 +877,11 @@ func (g *accessGate) nativeWorkerTools(server *mcp.Server, p nativeMCPPrincipal)
 		}
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		j, ok := g.nativeBackendJob(ctx, p, "")
-		if !ok || !g.isCurrentAdmin(ctx, j.r, p.session) {
+		if !p.workerActive(ctx) {
 			return nativeMCPUnavailable()
 		}
 		result := g.desk.workerCall(ctx, workerCommand{Action: "list", Actor: g.workerActor(p.session)})
-		if result.Status != 200 || !g.isCurrentAdmin(ctx, j.r, p.session) || !p.present() {
+		if result.Status != 200 || !p.workerActive(ctx) || !p.present() {
 			return nativeMCPUnavailable()
 		}
 		for i := range result.Jobs {
@@ -850,11 +904,10 @@ func (g *accessGate) nativeWorkerTools(server *mcp.Server, p nativeMCPPrincipal)
 		}
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		j, ok := g.nativeBackendJob(ctx, p, "")
-		if !ok || !g.isCurrentAdmin(ctx, j.r, p.session) {
+		if !p.workerActive(ctx) {
 			return nativeMCPUnavailable()
 		}
-		actor, tab := g.workerActor(p.session), tabID(j.r)
+		actor, tab := g.workerActor(p.session), p.workerSession()
 		source := args["source_id"]
 		digest := agentHash(splitTool, source, actor, tab)
 		if req.Params.RequestState == "" {
@@ -870,11 +923,11 @@ func (g *accessGate) nativeWorkerTools(server *mcp.Server, p nativeMCPPrincipal)
 		if !approved {
 			return nativeMCPText("已取消派工。"), nil
 		}
-		if !g.isCurrentAdmin(ctx, j.r, p.session) || !time.Now().Before(prior.expires) {
+		if !p.workerActive(ctx) || !time.Now().Before(prior.expires) || !p.rememberWorker(tab) {
 			return nativeMCPUnavailable()
 		}
 		result := g.desk.workerCall(ctx, workerCommand{Action: "submit", Actor: actor, Session: tab, Source: source, Until: prior.expires.Unix()})
-		if result.Status != 200 || !g.isCurrentAdmin(ctx, j.r, p.session) || !p.present() {
+		if result.Status != 200 || !p.workerActive(ctx) || !p.present() {
 			return nativeOutcomeUnknown()
 		}
 		id, err := uuid.Parse(result.Job.ID)
@@ -898,7 +951,12 @@ func (g *accessGate) nativeMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	p, ok := g.nativeMCPPrincipal(r)
 	if !ok {
-		denyUI(w)
+		if g.nativeOIDC != nil {
+			// Let the official OAuth client obtain current credentials on expiry.
+			http.Error(w, "Authorization required", http.StatusUnauthorized)
+		} else {
+			denyUI(w)
+		}
 		return
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "hhc", Version: "1"}, &mcp.ServerOptions{Logger: slog.New(slog.DiscardHandler)})
@@ -907,6 +965,10 @@ func (g *accessGate) nativeMCP(w http.ResponseWriter, r *http.Request) {
 		// independent NAS, backend or workstation tool from being discovered.
 		g.nativeSharedTools(r.Context(), server, p)
 		g.nativePersonalTools(r.Context(), server, p)
+		if p.direct != nil {
+			g.nativeCloudTools(server, p)
+			g.nativePersonalManagement(server, p)
+		}
 	}
 	g.nativeNASTools(r.Context(), server, p)
 	g.nativeBackendTools(server, p)

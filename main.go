@@ -179,6 +179,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	inference, err := nativeInferenceHandler(srv, os.Getenv)
+	if err != nil {
+		return err
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" && r.URL.Path == "/healthz" {
 			w.WriteHeader(204)
@@ -194,7 +198,7 @@ func run() error {
 			w.WriteHeader(204)
 			return
 		}
-		srv.ServeHTTP(w, r)
+		inference.ServeHTTP(w, r)
 	})
 	port := os.Getenv("PORT")
 	if port == "" {
