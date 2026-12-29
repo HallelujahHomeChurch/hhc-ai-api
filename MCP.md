@@ -40,6 +40,17 @@
 
 隔離驗收使用一次性 PostgreSQL 的 AI_TEST_DATABASE_URL 執行 `go test -race -count=1 ./...`。設定 NAS_TEST_PLAYWRIGHT 與 MCP_TEST_PLAYWRIGHT 指向本機 Playwright，另執行 `node hybrid.browser.test.js`、`node mcp.browser.test.js` 和 `node renewal.browser.test.js`。正式驗收須分開核對推論及 WebUI 的修訂、拒絕未授權存取與本人選項。合成測試不代表真實供應商相容性。
 
+## NAS 受控寫入核心（離線）
+
+`nas_rw.go` 僅提供受控新增、原位修改及復原的內部交易核心，目前沒有 MCP 工具登錄、正式 SMB 連線、環境開關或自動建表。正式站仍使用 RO。測試範圍是核准共用目錄下的固定子樹及 64 KiB 以內 TXT、Markdown。
+
+- 由原生 HHC OIDC 取得當前 admin，拒絕一般同工、舊登入代理或 child principal。以原生 MCP 表單呈現完整前後差異、目標、建立或修改、版本及大小，將 server-side plan 綁定本人、SID、auth version、操作 ID、內容雜湊與兩分鐘期限。只有本人明確接受後才可呼叫 `confirm`，執行前再驗權。復原也必須重新預覽及確認。
+- 使用既有 `hhc_ai` PostgreSQL 的獨立 `nas_rw.sql` 遷移。專用帳號只需表 SELECT、`INSERT(id,actor,state,sealed)`、`UPDATE(state,outcome,updated_at)`。原檔位元組、路徑及前後版本資料使用獨立 256-bit AES-GCM 金鑰加密，金鑰需能解密保留期限內舊備份。交易先提交 before-image 與 `unknown` 紀錄，再發送一次中繼操作。重複 ID 不再派送，即使已斷線或回報結算失敗。 retention、獨立金鑰與正式單表授權待核准。
+- 既有主 Bastion 需另建固定端點的最小 RW 中繼實作 `nasRWRelay`，與 RO 的 listener、憑證、密碼及 session 隔離。限制私網雙向 TLS 及 Tailscale TCP 445、固定 SMB 3.1.1 加密、固定核准根目錄與子樹。回傳從同一實體檔案取得的 parent ID、file ID、change token、大小與 SHA-256，拒絕 DFS、reparse、非預期掛載與別名。新增採 CREATE_NEW 且不可覆蓋，既有檔以獨占原物件 handle 比對完整預期版本、原位寫入、截斷、flush、讀回；只在確定未寫入時回報 `conflict`，只在讀回完全相符時回報 `verified`，其餘保留 `unknown`。無刪除、改名或取代命令，也無 HTTP 或 SMB 自動重送。
+- 失敗後的操作管理需顯示未知收據並等待人工核對；同一路徑不得用自動工具重試。恢復已確認的操作需要其精確讀回版本仍在，未知結果須重新讀取實際現況、呈現當前資料與備份差異並取得新確認。兩者都以新操作 ID 持久化當前 before-image，再以排他版本比對復原。新檔半成品不能由 AI 刪除。實機驗收需另確認中繼的獨占與路徑語意、各有效 ACL 和恢復流程。
+
+離線測試 `go test -race -count=1 -run '^TestNASRW' .` 搭配一次性 PostgreSQL，使用合成 relay 測試權限、加密備份、重播、同時修改、版本衝突、撤權、部分寫入及 DB 中斷。它沒有連 NAS、驗證 SMB 權限、安裝中繼或變更正式資料。
+
 ## 身分與協定
 
 使用專用唯讀服務憑證。服務只可在驗證該憑證和來源後採信下表，並依其政策再次驗權。瀏覽器及模型均不可指定這些欄位。
