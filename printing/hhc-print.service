@@ -1,0 +1,23 @@
+[Unit]
+Description=Private single-device print relay
+After=network-online.target tailscaled.service
+
+[Service]
+User=hhc-print
+Group=hhc-print
+EnvironmentFile=/etc/hhc-print/relay.env
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/hhc-print/relay.py
+StateDirectory=hhc-print
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=640M
+TasksMax=16
+Restart=no

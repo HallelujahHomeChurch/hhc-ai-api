@@ -109,3 +109,11 @@ Google Drive 是第一個個人 OAuth 來源。沿用相同目錄、共用 Skill
 原生模式新登錄的 Skill 欄位可省略。已發布的 Open WebUI Skills 保持原有用途，適合描述工作流程或選擇工具。既有 Google Drive 及 OneDrive 目錄項與授權識別碼應原樣沿用。新供應商只須有核准的 catalog 設定、對應憑證及管理員開通，已支援的認證與工具契約無須改程式。
 
 啟用 OAuth 工具只表示平台允許本人授權。實際供應商驗收須由各使用者完成，包含首次登入、檔名或標題探索、原生聊天跨回合使用、重新登入、逾期續期和解除授權。對於 Canva，首批使用官方 `https://api.canva.com/connect/v1/mcp`、`design:meta:read` 和 `search-designs`，以實際 OAuth scope、唯讀工具註記與結果驗證為準。
+
+## 原生 PDF 校樣與單次交付
+
+[原生文字 Skill](printing/SKILL.md) 經審核後另行匯入。預設不登錄列印工具，不更動官方前端。先支援現有 NAS 唯讀 PDF。一般使用者和全域管理員均能選擇黑白或彩色，工作綁定本人。原生附件與 AI 成品尚未接入，不能用路徑或 URL 代替檔案權限。
+
+- 校樣由 account 的 WEBUI_MCP_PRINT_PREVIEW=true 啟用。hhc_print_preview 要求 search_id、handle、color、fold。共用 NAS 容量與文件轉換器。瀏覽器表單顯示文件、預期頁序、選項和摘要，確認後重讀來源再核對雜湊。這是文字校樣，未做實機色彩或機械驗收。
+- 送印與校樣分開。僅在完成指定設備實測、專用 mTLS 和固定轉換器驗收後，才可另行配置 PRINT_RELAY_IP、PRINT_C_PROFILE 及專用憑證。未配置時不提供 hhc_print_submit 或 hhc_print_status。送印只接受 color + set，一份，不提供裝訂或自訂設備。確認前可取消，兩分鐘到期。沒有背景等待佇列。
+- [中繼](printing/relay.py) 只接固定 PDF 請求。專用身分、目的地及固定紙盤的轉換器均由主機提供。需預先安裝已驗收的離線 render_c.py 與核准的固定紙盤設定，未提供時不能啟動。不得直接使用一般 PDF 解譯器作為轉換器。先持久記錄 unknown 再嘗試一次，重播只讀原收據。sent 不代表出紙。維護與回復保留私有帳本。禁止自動重送。

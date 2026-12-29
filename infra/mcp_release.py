@@ -68,42 +68,13 @@ def only_current(revisions, current):
     require(live == [current])
 
 
-class Binding:
-    def __init__(self, stage, sub, target, raw):
-        pins = pin_json(raw)
-        required = NAMES.keys() | set(IDS)
-        optional = {CATALOG_REF, CANVA} if stage in NATIVE_UI else set()
-        require(required <= pins.keys() <= required | optional)
-        self.pins = pins.copy()
-        catalog_ref = pins.pop(CATALOG_REF, None)
-        if CATALOG_REF in self.pins:
-            require(catalog_ref == alias("catalog", pins["catalog"]))
-        self.names = dict(NAMES, catalog=catalog_ref or NAMES["catalog"])
-        if CANVA in pins:
-            self.names[CANVA] = alias(CANVA, pins[CANVA])
-        self.role = files.identity(sub, ROLE)
-        self.ids = {k: pins.pop(k) for k in IDS}
-        require(all(isinstance(v, str) and re.fullmatch("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", v)
-                    for v in self.ids.values()) and self.ids["clientId"] != self.ids["principalId"])
-        require(all(isinstance(v, str) and re.fullmatch("[0-9a-f]{32}", v) for v in pins.values()))
-        require(target != BASE)
-        self.source, self.destination = STATES[stage]
-        self.before = target if self.source == "mounted" else BASE
-        self.after = target if self.destination == "mounted" else BASE
-        self.refs = [dict(name=name, identity=self.role,
-                          keyVaultUrl=files.VAULT + "hhc-webui-mcp-" + key + "/" + pins[key])
-                     for key, name in self.names.items()]
-        self.volume = dict(name=MOUNT["volumeName"], storageType="Secret", secrets=sorted([
-            dict(secretRef=self.names[key], path=key + ".json" if key == "catalog" else key)
-            for key in ("catalog", "google-client-secret", "onedrive-client-secret", CANVA) if key in self.names
-        ], key=lambda item: item["secretRef"]))
-
+class AccountMount:
     def verify_role(self, resource):
         require(resource["id"].lower() == self.role.lower())
         require(all(resource.get(k) == v for k, v in self.ids.items()))
 
     def project(self, app, after):
-        """On the verifier's copy remove exactly the expected MCP additions."""
+        """On the verifier's copy remove exactly the expected account additions."""
         p = app["properties"]
         state = self.destination if after else self.source
         ids = files.normalized_identity(app["identity"])["userAssignedIdentities"]
@@ -125,14 +96,14 @@ class Binding:
         # Reject reserved env names, duplicate or aliased references, including
         # references outside container env such as rules, registries and probes.
         rest = json.dumps([p["configuration"], p["template"]]).lower()
-        require(self.role.lower() not in rest and "hhc_mcp_" not in rest and MOUNT["mountPath"] not in rest
-                and all(name not in rest for name in (*NAMES.values(), "mcp-cat-", "mcp-cva-")))
+        require(self.role.lower() not in rest and self.mount["mountPath"] not in rest
+                and all(name not in rest for name in self.reserved))
 
     def detach(self, template):
         account = files.index(template["containers"])["account"]
-        for entry in ENV:
+        for entry in self.env:
             account["env"].remove(entry)
-        account["volumeMounts"].remove(MOUNT)
+        account["volumeMounts"].remove(self.mount)
         # Azure may reorder the items returned inside a secret volume.
         volume = files.index(template["volumes"]).get(self.volume["name"])
         require(volume and {**volume, "secrets": sorted(volume["secrets"], key=lambda v: v["secretRef"])} == self.volume)
@@ -187,11 +158,45 @@ class Binding:
         if self.destination == "mounted":
             secrets.extend(deepcopy(self.refs))
             template["volumes"].append(deepcopy(self.volume))
-            account["volumeMounts"].append(MOUNT.copy())
-            account["env"].extend(deepcopy(ENV))
+            account["volumeMounts"].append(self.mount.copy())
+            account["env"].extend(deepcopy(self.env))
             return {"template": template, "configuration": {"secrets": secrets}}
         self.detach(template)
         return {"template": template}
+
+
+class Binding(AccountMount):
+    mount, env = MOUNT, ENV
+    reserved = (*NAMES.values(), "mcp-cat-", "mcp-cva-", "hhc_mcp_")
+
+    def __init__(self, stage, sub, target, raw):
+        pins = pin_json(raw)
+        required = NAMES.keys() | set(IDS)
+        optional = {CATALOG_REF, CANVA} if stage in NATIVE_UI else set()
+        require(required <= pins.keys() <= required | optional)
+        self.pins = pins.copy()
+        catalog_ref = pins.pop(CATALOG_REF, None)
+        if CATALOG_REF in self.pins:
+            require(catalog_ref == alias("catalog", pins["catalog"]))
+        self.names = dict(NAMES, catalog=catalog_ref or NAMES["catalog"])
+        if CANVA in pins:
+            self.names[CANVA] = alias(CANVA, pins[CANVA])
+        self.role = files.identity(sub, ROLE)
+        self.ids = {k: pins.pop(k) for k in IDS}
+        require(all(isinstance(v, str) and re.fullmatch("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", v)
+                    for v in self.ids.values()) and self.ids["clientId"] != self.ids["principalId"])
+        require(all(isinstance(v, str) and re.fullmatch("[0-9a-f]{32}", v) for v in pins.values()))
+        require(target != BASE)
+        self.source, self.destination = STATES[stage]
+        self.before = target if self.source == "mounted" else BASE
+        self.after = target if self.destination == "mounted" else BASE
+        self.refs = [dict(name=name, identity=self.role,
+                          keyVaultUrl=files.VAULT + "hhc-webui-mcp-" + key + "/" + pins[key])
+                     for key, name in self.names.items()]
+        self.volume = dict(name=MOUNT["volumeName"], storageType="Secret", secrets=sorted([
+            dict(secretRef=self.names[key], path=key + ".json" if key == "catalog" else key)
+            for key in ("catalog", "google-client-secret", "onedrive-client-secret", CANVA) if key in self.names
+        ], key=lambda item: item["secretRef"]))
 
 
 def remove_ref(secrets, actual, ref):
