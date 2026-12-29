@@ -50,9 +50,11 @@ jobs:
         run: |
           set -euo pipefail
           cd release
-          sha256sum *.tar *.json revision | cmp - SHA256SUMS
+          sha256sum *.tar *.json revision image-configs.txt | cmp - SHA256SUMS
           test "$(cat revision)" = "$TESTED_COMMIT"
           for name in hhc-ai-api hhc-ai-documents hhc-ai-webui; do
+            config_id="$(python3 ../infra/image_config_digest.py "$name.tar" "$name:check")"
+            grep -Fx "$name $config_id" image-configs.txt
             docker load -i "$name.tar"
             docker inspect --type=image "$name:check" >/dev/null
           done
@@ -75,7 +77,7 @@ jobs:
           az keyvault secret show --vault-name alive-vault --name hhc-ai-acr-publish --query value -o tsv --only-show-errors |
             docker login alive.azurecr.io --username hhc-ai-publish --password-stdin
           mkdir receipt
-          cp release/{main.json,webui.json,nas.json} receipt/
+          cp release/{main.json,webui.json,nas.json,image-configs.txt} receipt/
           printf '%s\n' "$GITHUB_SHA" > receipt/revision
           printf '%s\n' "$TESTED_COMMIT" > receipt/tested-revision
           for name in hhc-ai-api hhc-ai-documents hhc-ai-webui; do
@@ -87,6 +89,8 @@ jobs:
             test "$(docker inspect --format '{{.Id}}' "$tag")" = "$(docker inspect --format '{{.Id}}' "$name:check")"
             digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" | grep -E "^$repo@sha256:[0-9a-f]{64}$")
             test "$(echo "$digest" | wc -l)" -eq 1
+            config_id="$(awk -v image="$name" '$1 == image {print $2}' release/image-configs.txt)"
+            python3 infra/image_config_digest.py --verify-serving "$digest" "$config_id"
             echo "$digest" >> "$GITHUB_STEP_SUMMARY"
             echo "$digest" >> receipt/images
           done

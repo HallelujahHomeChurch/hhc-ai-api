@@ -91,6 +91,8 @@ class ReleaseAdmission(TestCase):
         self.assertIn('artifact-ids: ${{ steps.verify.outputs.image_artifact_id }}', publish)
         self.assertIn('digest-mismatch: error', publish)
         self.assertIn('receipt/tested-revision', publish)
+        self.assertIn('image-configs.txt', ci)
+        self.assertIn('image_config_digest.py --verify-serving', publish)
         self.assertNotIn('docker build', publish)
         self.assertNotIn('go test', publish)
 

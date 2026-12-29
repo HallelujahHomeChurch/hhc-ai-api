@@ -41,6 +41,7 @@ jobs:
           done
           python3 infra/check.py "$RUNNER_TEMP/main.json" "$RUNNER_TEMP/webui.json"
           python3 -B infra/test_release_ci.py
+          python3 -B infra/test_image_config_digest.py
           python3 -B infra/test_bootstrap.py
           python3 -B infra/test_webui_account.py
           python3 -B infra/test_nas_files_release.py
@@ -160,10 +161,12 @@ jobs:
           cp "$RUNNER_TEMP"/{main,webui,nas}.json release/
           for name in hhc-ai-api hhc-ai-documents hhc-ai-webui; do
             docker save -o "release/$name.tar" "$name:check"
-          done
+            config_id="$(python3 infra/image_config_digest.py "release/$name.tar" "$name:check")"
+            printf '%s %s\n' "$name" "$config_id"
+          done > release/image-configs.txt
           cd release
           printf '%s\n' "$GITHUB_SHA" > revision
-          sha256sum *.tar *.json revision > SHA256SUMS
+          sha256sum *.tar *.json revision image-configs.txt > SHA256SUMS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: github.repository_id == '1500814871' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.repository_id) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
         with:
