@@ -26,7 +26,7 @@ MEMORY_ACCOUNT_BASE = "9215876e67c6b8796064f4093265c17d1b666ab5bac9c33b1a70a8b0c
 BRANDING_ACCOUNT_BASE = "257337c3814bf8fb40dd5250ecd4d0c23394de5b1ebbfcae7ecfe2ae4d889db5"
 FULL_ACCOUNT_BASE = "45e3cceb11a2f15a75dbd88d19e5ff478e3391a7e3504847064b53c771fc8c27"
 # Replace only with the verified #48 account image from its production receipt.
-FILES_ACCOUNT_BASE = "pending-verified-48-receipt"
+FILES_ACCOUNT_BASE = "2dae1540af15643c69c84d5cc94c42f3acfb742b9bb9f4066a57bc62b926b1b3"
 MODE = "DEFAULT_MODEL_PARAMS"
 INTERFACE = "DEFAULT_INTERFACE_SETTINGS"
 MEMORY_OFF, MEMORY_ON = '{"memory":false}', '{"memory":true}'
