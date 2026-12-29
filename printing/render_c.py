@@ -1,17 +1,22 @@
 """Local C renderer for the reviewed Ghostscript PCL XL dialect only."""
 from hashlib import sha256
 from pathlib import Path
+import ctypes
+import resource
 import subprocess
 import sys
 
 GS = Path("/usr/bin/gs")
+LIBGS = Path("/lib/x86_64-linux-gnu/libgs.so.10")
 UEL = b"\x1b%-12345X"
 ENTER = b"@PJL ENTER LANGUAGE=PCLXL\r\n"
 START = UEL + b"@PJL SET RENDERMODE=COLOR\n@PJL SET RESOLUTION=600\n@PJL ENTER LANGUAGE = PCLXL\n"
 END = b"@PJL EOJ\r\n" + UEL
-# No device profile until an independently verified fixed-tray driver capture
-# and no-switch acceptance. Windows RawKind is not an XL MediaSource.
-TRAY = None
+# Fixed-tray OEM capture, not a Windows RawKind. LEF is the driver field,
+# while the device must report SEF for the physical A3 stock.
+TRAY = (19, ('JOBATTR="@TRCH=OFF"', 'JOBATTR="@SPSE=OFF"', 'JOBATTR="@SPLA=DEVICE"',
+             'JOBATTR="@APSP=THIN"', 'PAPERDIRECTION=LEF'))
+ACCEPTED = False
 
 
 def require(ok):
@@ -21,14 +26,14 @@ def require(ok):
 
 def header(tray):
     source, settings = tray
-    require(2 <= source <= 255)
+    require(tray == TRAY)
     common = ("RESOLUTION=600", "DUPLEX=ON", "BINDING=SHORTEDGE", "RENDERMODE=COLOR",
               "OUTBIN=BOOKLETTRAY", "FINISH=ON", "STAPLE=NONE", "PUNCH=NONE",
               'JOBATTR="@FOLD=BIFOLDMULTIINSIDE"', "COPIES=1", "QTY=1",
               'JOBATTR="@BKLT=OFF"', "MEDIACOLOR=WHITE")
     fields = common + settings
     keys = [f.removeprefix('JOBATTR="@').split("=")[0] for f in fields]
-    require(len(keys) == len(set(keys)) and "PAPERDIRECTION=SEF" in settings)
+    require(len(keys) == len(set(keys)) and source == 19)
     require(all("\n" not in f and "\r" not in f for f in fields))
     return UEL + b"@PJL JOB MODE=PRINTER\r\n" + b"".join(
         b"@PJL SET " + f.encode("ascii") + b"\r\n" for f in fields) + ENTER
@@ -94,14 +99,31 @@ def render(pdf, tray):
     return result
 
 
+def offline():
+    # Child-only controls survive exec. Never inherit the relay socket or TLS files.
+    resource.setrlimit(resource.RLIMIT_AS, (512 << 20, 512 << 20))
+    resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    lib = ctypes.CDLL("libseccomp.so.2")
+    lib.seccomp_init.restype = ctypes.c_void_p
+    ctx = ctypes.c_void_p(lib.seccomp_init(0x7fff0000))
+    require(ctx.value)
+    for name in (b"socket", b"connect", b"socketpair", b"io_uring_setup"):
+        nr = lib.seccomp_syscall_resolve_name(name)
+        require(nr >= 0 and lib.seccomp_rule_add(ctx, 0x00050001, nr, 0) == 0)
+    require(lib.seccomp_load(ctx) == 0)
+    lib.seccomp_release(ctx)
+
+
 def profile(device):
-    require(TRAY is not None)
+    require(ACCEPTED)
     version = subprocess.check_output([str(GS), "--version"], timeout=2, env={}).strip()
     require(version == b"10.02.1")
-    return sha256(device.packed + version + sha256(GS.read_bytes()).digest() +
+    return sha256(device.packed + version + sha256(GS.read_bytes()).digest() + sha256(LIBGS.read_bytes()).digest() +
                   sha256(Path(__file__).read_bytes()).digest()).hexdigest()
 
 
 if __name__ == "__main__":
-    require(TRAY is not None)
+    require(ACCEPTED)
+    offline()
     sys.stdout.buffer.write(render(sys.stdin.buffer.read(8 << 20), TRAY))

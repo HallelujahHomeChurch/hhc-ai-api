@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Exercise the real wire contract and SQLite through loopback. Neither the
@@ -46,7 +48,7 @@ with relay.Relay(("127.0.0.1",0),relay.Handler) as s:
     s.tls, s.client_pin = tls, sys.argv[2]
     s.profile, s.db = "a"*64, relay.open_db("receipts")
     s.prepare_job = lambda pdf: pdf
-    s.send_job = lambda data: open("calls","ab").write(data)
+    s.send_job = lambda data, until: open("calls","ab").write(data)
     print(s.server_port, flush=True)
     s.serve_forever()
 `
@@ -101,5 +103,30 @@ with relay.Relay(("127.0.0.1",0),relay.Handler) as s:
 	got, err := os.ReadFile(filepath.Join(dir, "calls"))
 	if err != nil || string(got) != string(pdf) {
 		t.Fatal("expected one handoff")
+	}
+}
+
+func TestPrintAmbiguousTimeout(t *testing.T) {
+	fx := setupNativeOIDCMCP(t, &accessGate{desk: &desk{master: []byte("fixture")}})
+	b := fx.principal(t, fx.bob, nativeFixtureBob, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	count := 0
+	id := uuid.NewString()
+	fx.g.nativeOIDC.delivery = &printDelivery{strings.Repeat("a", 64), localIAM(func(r *http.Request) (*http.Response, error) {
+		count++
+		cancel()
+		return nil, context.DeadlineExceeded
+	})}
+	if b.printRequest(ctx, "submit", id, []byte("%PDF-test"), time.Now().Add(-time.Second)) != "failed" || count != 0 {
+		t.Fatal("expired request reached transport")
+	}
+	result, err := b.printReceipt(ctx, "submit", id, []byte("%PDF-test"), time.Now().Add(time.Minute))
+	if err != nil || result.IsError || count != 1 {
+		t.Fatal("lost outcome", err)
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(text, id) || !strings.Contains(text, "unknown") || !strings.Contains(text, "hhc_print_status") {
+		t.Fatal("missing status lookup")
 	}
 }

@@ -70,6 +70,7 @@ func (g *accessGate) printHandler(p nativeMCPPrincipal, send bool) mcp.ToolHandl
 		}
 
 		return g.withNativeNAS(ctx, p, args["search_id"], func(ctx context.Context, s *nasSession, owner string) (*mcp.CallToolResult, error) {
+			deliveryCtx := ctx
 			ctx, done, err := s.begin(ctx, owner)
 			if err != nil {
 				return nativeMCPUnavailable()
@@ -137,7 +138,7 @@ func (g *accessGate) printHandler(p nativeMCPPrincipal, send bool) mcp.ToolHandl
 				return nativeMCPUnavailable()
 			}
 			if send {
-				return p.printReceipt(ctx, "submit", prior.printID, result.Data, prior.expires)
+				return p.printReceipt(deliveryCtx, "submit", prior.printID, result.Data, prior.expires)
 			}
 			return nativeBackendResult(map[string]any{"state": "proof_checked", "dispatchAllowed": false, "sheets": sheets, "copies": 1, "color": args["color"], "fold": args["fold"], "layout": layout, "proof": fmt.Sprintf("%x", hash[:8]), "message": "已核對校樣，未排入佇列，未送印。"})
 		})

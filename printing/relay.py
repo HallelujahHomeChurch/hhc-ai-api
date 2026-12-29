@@ -42,9 +42,11 @@ def submit(db, job, owner, proof, until, pdf, render, send):
             require(prior[:2] == (owner, proof))
             return prior[2]
         # Even a newly issued ID must not repeat an unresolved delivery.
-        if db.execute("SELECT 1 FROM jobs WHERE owner=? AND proof=? AND state='unknown'", (owner, proof)).fetchone():
+        pending = db.execute("SELECT original FROM jobs WHERE owner=? AND proof=? AND state='unknown' LIMIT 1",
+                             (owner, proof)).fetchone()
+        db.execute("INSERT INTO jobs VALUES (?,?,?,'unknown',?)", (job, owner, proof, pending[0] if pending else job))
+        if pending:
             return "unknown"
-        db.execute("INSERT INTO jobs VALUES (?,?,?,'unknown')", (job, owner, proof))
     # Commit unknown before any output. A process crash is never retried.
     try:
         payload = render(pdf)
@@ -53,10 +55,9 @@ def submit(db, job, owner, proof, until, pdf, render, send):
         state = "failed"
     else:
         try:
-            send(payload)
+            state = "sent" if send(payload, until) else "failed"
         except Exception:
             return "unknown"
-        state = "sent"
     with db:
         db.execute("UPDATE jobs SET state=? WHERE id=?", (state, job))
     return state
@@ -65,7 +66,8 @@ def submit(db, job, owner, proof, until, pdf, render, send):
 def open_db(path):
     db = sqlite3.connect(path)
     db.execute("PRAGMA synchronous=FULL")
-    db.execute("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,owner TEXT,proof TEXT,state TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,owner TEXT,proof TEXT,state TEXT,original TEXT NOT NULL)")
+    db.execute("CREATE INDEX IF NOT EXISTS pending ON jobs(owner, proof) WHERE state='unknown'")
     return db
 
 
@@ -88,7 +90,11 @@ def verify_paper(device):
             return json.loads(response.read(128 << 10))
         finally:
             conn.close()
-    require(read("home-display-model")["ExposingProductName"] == "Apeos C4571")
+    model = read("home-display-model")
+    require(model["ExposingProductName"] == "Apeos C4571" and model["FinisherName"] == "GC")
+    about = read("about")
+    require(about["IPv4PrimaryAddress"] == device and about["DeviceStatus"] in ("READY", "READY_SAVE"))
+    require({"Finisher C ROM", "Booklet ROM"} <= {v["Name"] for v in read("device-configuration")["SoftwareVersions"]})
     trays = read("paper-tray")["PaperTrays"]
     tray, = (t for t in trays if t["PhysicalNum"] == 3)
     require(tray["LogicalNum"] == 3 and tray["MediumSize"] == "A3" and tray["Color"] == "WHITE"
@@ -151,9 +157,15 @@ class Relay(HTTPServer):
         verify_paper(self.device)
         return payload
 
-    def send_job(self, payload):
-        with socket.create_connection((self.device, 9100), timeout=5) as conn:
+    def send_job(self, payload, until):
+        remaining = until - time.time()
+        if remaining <= 0:
+            return False
+        with socket.create_connection((self.device, 9100), timeout=min(5, remaining)) as conn:
+            if time.time() >= until:
+                return False
             conn.sendall(payload)
+            return True
 
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@ func printTransport(env func(string) string) (*printDelivery, error) {
 // cannot distinguish a lost acknowledgement from a lost request.
 func (p nativeMCPPrincipal) printRequest(ctx context.Context, action, id string, pdf []byte, expires time.Time) string {
 	d := p.g.nativeOIDC.delivery
-	if d == nil || !nasTab.MatchString(id) || !p.active(ctx) {
+	if d == nil || (action != "status" && action != "submit") || !nasTab.MatchString(id) || !p.active(ctx) {
 		return "unknown"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -55,6 +55,9 @@ func (p nativeMCPPrincipal) printRequest(ctx context.Context, action, id string,
 	req.Header.Set("X-Owner", fmt.Sprintf("%x", p.g.desk.key(p.session.user, "print-owner")))
 	req.Header.Set("X-Profile", d.profile)
 	if action == "submit" {
+		if time.Now().Unix() >= expires.Unix() || ctx.Err() != nil {
+			return "failed"
+		}
 		req.Header.Set("X-Until", strconv.FormatInt(expires.Unix(), 10))
 		req.Header.Set("X-Proof", fmt.Sprintf("%x", sha256.Sum256(pdf)))
 	}
@@ -76,8 +79,13 @@ func (p nativeMCPPrincipal) printRequest(ctx context.Context, action, id string,
 func (p nativeMCPPrincipal) printReceipt(ctx context.Context, action, id string, pdf []byte, expires time.Time) (*mcp.CallToolResult, error) {
 	state := p.printRequest(ctx, action, id, pdf, expires)
 	if !p.active(ctx) {
-		return nativeMCPUnavailable()
+		if action != "submit" {
+			return nativeMCPUnavailable()
+		}
+		// The caller already saw this opaque ID in the browser confirmation.
+		// Never disclose status after revocation or imply a retry is safe.
+		state = "unknown"
 	}
-	message := map[string]string{"sent": "已傳送，未確認出紙。請核對實體成品。", "failed": "交付前停止，未送出。", "unknown": "結果不明，只查原工作，禁止重送。", "not_found": "未找到本人收據，禁止據此重送。"}[state]
+	message := map[string]string{"sent": "已傳送，未確認出紙。請核對實體成品。", "failed": "交付前停止，未送出。", "unknown": "結果不明，只可使用 hhc_print_status 查詢此 job_id，禁止重送。", "not_found": "未找到本人收據，禁止據此重送。"}[state]
 	return nativeBackendResult(map[string]string{"job_id": id, "state": state, "message": message})
 }
