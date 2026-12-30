@@ -71,6 +71,21 @@ else:
             worker.poll(self.root, self.api, worker.split)
             invoke.assert_not_called()
 
+    def test_matroska_audio_approval(self):
+        for name in ("silent.mka", "silent.MKA"):
+            with self.subTest(name=name):
+                media = self.root / name
+                media.write_bytes(self.video.read_bytes())
+                self.doc["source"] = name
+                source = self.approve()
+                self.doc["source"] = str(media)
+                self.assertEqual(self.approve(), source)
+        media = self.root / "silent.flac"
+        media.write_bytes(self.video.read_bytes())
+        self.doc["source"] = str(media)
+        with self.assertRaises(ValueError):
+            self.approve()
+
     def test_manifest_restrictions(self):
         original = self.doc.copy()
         for changed in ({"source": "../other.wav"}, {"url": "bad"}, {"tracks": []},

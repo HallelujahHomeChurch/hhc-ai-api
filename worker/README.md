@@ -25,7 +25,7 @@ python -I -B -S -X utf8 native_check.py
 
 ## 核准本機清單
 
-準備既有分檔程式的 JSON 清單。來源限定本機素材的絕對路徑或清單同目錄中的單一檔名，支援 mp4、mkv、mov、wav、m4a、mp3。日期、講者及謄稿者留在本機，僅 `sourceId` 交給管理員。每份 1 到 200 軌，依序編號，時間以秒計且不能重疊。確認片段均在來源長度內，保留足夠磁碟空間。
+準備既有分檔程式的 JSON 清單。來源限定本機素材的絕對路徑或清單同目錄中的單一檔名，支援 mp4、mkv、mov、wav、m4a、mp3、mka。日期、講者及謄稿者留在本機，僅 `sourceId` 交給管理員。每份 1 到 200 軌，依序編號，時間以秒計且不能重疊。確認片段均在來源長度內，保留足夠磁碟空間。
 
 ```json
 {"date":"20990104","source":"silent.wav","tail_seconds":0,"tracks":[{"order":1,"speaker":"TestA","transcriber":"TestB","segments":[{"start":0,"end":2}]}]}
@@ -92,6 +92,6 @@ python -B prepare_weekly_publisher.py --source <original-bridge-workflows-church
 
 核准後才在受保護的安裝目錄備妥 print-a3.json，禁止提交實機值。HHC_WORKER_PRINT_PROFILE 為該檔精確位元組 SHA-256 小寫十六進位，兩端須一致。欄位為 host（電腦名）、queue（核准的本機佇列名）、ip、mac（小寫連字號分隔）、driver（DriverPath 檔案 SHA-256）、script（已審 PowerShell 檔 SHA-256）、acceptance（含上述人工核對的驗收紀錄 SHA-256）、validUntil（UTC 秒）及 modes（已逐項驗收的 a3:color、a3:mono、a3_short:color、a3_short:mono 子集）。不放帳密。未提供此檔及摘要時不可自動建立。先驗證啟動器與 worker.py 原 SHA-256 及無視窗旗標，保留原音訊工具、工作帳本、目錄 ACL 與執行身分。回復移除列印能力前先停止接單及核對未結工作，保留原帳本。
 
-未提供 `lpr` 時只接受 RAW 9100。若既有本機佇列使用 LPR，另在同一份受保護設定加上 `lpr` 物件，僅含 `queue`（LPR 目的佇列，區分大小寫）及 `byteCount`（布林）。由 [Win32_TCPIPPrinterPort](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-tcpipprinterport) 核對既有連接埠。此時只接受 LPR 515 與兩欄精確相符，不會改埠、開 socket 送資料或跨協定重試。另驗原廠 DriverVersion 7.0.8.3，因 DriverPath 可能是共用的 UNIDRV.DLL。
+未提供 `lpr` 時只接受 RAW 9100。若既有本機佇列使用 LPR，另在同一份受保護設定加上 `lpr` 物件，僅含 `queue`（LPR 目的佇列，區分大小寫）及 `byteCount`（布林）。由 [Win32_TCPIPPrinterPort](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-tcpipprinterport) 核對既有連接埠。此時只接受 LPR 515 與兩欄精確相符，不會改埠、開 socket 送資料或跨協定重試。用 Get-PrinterDriver 確認原廠 DriverVersion 7.0.8.3，再以名稱、驅動模型主版本和平台核對唯一的 [Win32_PrinterDriver](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-printerdriver) 記錄。只取該筆的本機 DriverPath 核對 UNIDRV.DLL 摘要。該 DLL 可能由多個驅動共用，不可只比對檔案。
 
 離線只執行 Python unittest 和 pwsh -NoProfile -NonInteractive -File worker/test_print.ps1。後者只測合成連接埠、紙盤與 XML，不呼叫 Windows 佇列、Writer 或網路。正式發布順序見 [受保護發布](../infra/README.md#原生-windows-列印工作機)。

@@ -50,6 +50,18 @@ function Check-Port($port,$device) {
         Require ($port.Protocol -eq 1 -and $port.PortNumber -eq 9100)
     }
 }
+function Get-CheckedDriverPath($driver,$rows) {
+    Require ($driver.Name -ceq 'FF Apeos C4570 PCL 6' -and $driver.PrinterEnvironment -ceq 'Windows x64')
+    Require ([uint64]$driver.DriverVersion -eq 0x0007000000080003L) # 7.0.8.3
+    # Win32_PrinterDriver uses a compound key. Version here is the driver model, not the package version.
+    $key = "$($driver.Name),$($driver.MajorVersion),$($driver.PrinterEnvironment)"
+    $selected = @($rows | Where-Object Name -ceq $key)
+    Require ($selected.Count -eq 1 -and $selected[0].Version -eq $driver.MajorVersion -and
+        $selected[0].SupportedPlatform -ceq $driver.PrinterEnvironment)
+    $path = $selected[0].DriverPath
+    Require ($path -match '^[A-Za-z]:\\[^:]+\\UNIDRV\.DLL$')
+    return $path
+}
 function Check-Queue {
     $q = Get-CimInstance -Query "SELECT Name, DriverName, PortName, Local, WorkOffline FROM Win32_Printer WHERE Name='$($device.queue)'"
     Require ($q.Name -ceq $device.queue -and $q.Local -and !$q.WorkOffline -and $q.DriverName -ceq 'FF Apeos C4570 PCL 6')
@@ -57,9 +69,11 @@ function Check-Queue {
         Where-Object Name -ceq $q.PortName)
     Require ($ports.Count -eq 1)
     Check-Port $ports[0] $device
-    $driver = Get-PrinterDriver -Name $q.DriverName
-    Require ([uint64]$driver.DriverVersion -eq 0x0007000000080003L) # 7.0.8.3; DriverPath can be shared UNIDRV.DLL.
-    Require ((Get-FileHash -LiteralPath $driver.DriverPath -Algorithm SHA256).Hash -eq $device.driver)
+    $drivers = @(Get-PrinterDriver -Name $q.DriverName -PrinterEnvironment 'Windows x64')
+    Require ($drivers.Count -eq 1)
+    $rows = @(Get-CimInstance Win32_PrinterDriver -Filter "Name LIKE 'FF Apeos C4570 PCL 6,%'" -Property Name,Version,SupportedPlatform,DriverPath)
+    $path = Get-CheckedDriverPath $drivers[0] $rows
+    Require ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $device.driver)
 }
 
 function New-TicketXml($job) {

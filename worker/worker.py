@@ -313,7 +313,7 @@ def load_manifest(path):
     if not media.is_absolute():
         require(len(media.parts) == 1)
         media = path.parent / media
-    require(media.suffix.lower() in (".mp4", ".mkv", ".mov", ".wav", ".m4a", ".mp3"))
+    require(media.suffix.lower() in (".mp4", ".mkv", ".mov", ".wav", ".m4a", ".mp3", ".mka"))
     doc["source"] = str(local(media))
     return doc
 
