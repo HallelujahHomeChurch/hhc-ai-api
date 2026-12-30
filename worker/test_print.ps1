@@ -29,6 +29,23 @@ foreach ($bad in @{HostAddress='192.0.2.2'; Protocol=1; PortNumber=9100; Queue='
     $changed[$bad.Key] = $bad.Value
     Rejected { Check-Port $changed $lpr }
 }
+$driver = @{Name='FF Apeos C4570 PCL 6'; PrinterEnvironment='Windows x64'; MajorVersion=3; DriverVersion=0x0007000000080003L}
+$row = @{Name='FF Apeos C4570 PCL 6,3,Windows x64'; Version=3; SupportedPlatform='Windows x64'; DriverPath='C:\test\UNIDRV.DLL'}
+Require ((Get-CheckedDriverPath $driver @($row)) -ceq $row.DriverPath)
+Rejected { Get-CheckedDriverPath $driver @() }
+Rejected { Get-CheckedDriverPath $driver @($row,$row) }
+foreach ($path in '', 'UNIDRV.DLL', 'C:\test\other.dll') {
+    $changed = $row.Clone()
+    $changed.DriverPath = $path
+    Rejected { Get-CheckedDriverPath $driver @($changed) }
+}
+foreach ($bad in @{Name='Other,3,Windows x64'; Version=4; SupportedPlatform='Windows NT x86'; DriverPath='\\server\share\UNIDRV.DLL'}.GetEnumerator()) {
+    $changed = $row.Clone()
+    $changed[$bad.Key] = $bad.Value
+    Rejected { Get-CheckedDriverPath $driver @($changed) }
+}
+$driver.DriverVersion++
+Rejected { Get-CheckedDriverPath $driver @($row) }
 $device = @{ip='192.0.2.1'}
 $model = @{ExposingProductName='Apeos C4571'; FinisherName='GC'}
 $status = @{IPv4PrimaryAddress=$device.ip; DeviceStatus='READY'}
