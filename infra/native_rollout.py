@@ -215,7 +215,7 @@ def weekly_settings(path):
 
 def legacy_document(digest):
     return {"name": "document-worker", "image": ui.image("document-worker", digest),
-            "imageType": "ContainerImage", "resources": deepcopy(DOCUMENT_RESOURCES)}
+            "resources": deepcopy(DOCUMENT_RESOURCES)}
 
 
 def baseline_document_image(template, digest, integrated=False):
