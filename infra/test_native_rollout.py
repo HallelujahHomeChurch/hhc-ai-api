@@ -210,6 +210,7 @@ class Native(unittest.TestCase):
         self.assertEqual(body, {"properties": {"template": expected["webui"]["properties"]["template"]}})
         self.assertEqual(self.official_update("resources-rollback", OFFICIAL_RELEASE_BASE=json.dumps(pins)).preview(compact)[2], installed)
         compact_pins = dict(pins, compact_resources=True)
+        self.check_print_pair(deepcopy(compact), compact_pins.copy())
         future = self.official_update("skill-sharing", OFFICIAL_RELEASE_BASE=json.dumps(compact_pins))
         updated = future.preview(compact)[2]
         for name in ("account", "chat"):
@@ -261,6 +262,29 @@ class Native(unittest.TestCase):
         self.assertEqual(release("-enable-rollback").preview(active)[2],installed)
         with self.assertRaises(ValueError):
             release("-enable-rollback",WORKER_PRINT_PROFILE="c2"*32).preview(active)
+
+    def check_print_pair(self, compact, compact_pins):
+        # The integrated worker may toggle only its profile on the reviewed split pair.
+        compact_pins["inference"], compact_pins["account"] = n.PRINT_INTEGRATED_PAIR
+        for kind, name in (("inference", "inference"), ("webui", "account")):
+            container(compact, kind, name)["image"] = n.ui.image(name, compact_pins[name])
+        container(compact, "webui", "account")["env"].append(deepcopy(n.PRINT_ENV))
+        def toggle(suffix="", **changes):
+            return self.official_update("print-worker-enable"+suffix, WORKER_PRINT_PROFILE="f1"*32,
+                                        OFFICIAL_RELEASE_BASE=json.dumps(dict(compact_pins, **changes)))
+        enabled = toggle().preview(compact)[2]
+        expected = deepcopy(compact)
+        container(expected, "webui", "account")["env"].append(dict(name=n.PRINT_PROFILE, value="f1"*32))
+        self.assertEqual(enabled, expected)
+        self.assertEqual(toggle("-rollback").preview(enabled)[2], compact)
+        for key in ("inference", "account"):
+            with self.assertRaises(ValueError):
+                toggle(**{key: "ef"*32})
+            with patch.dict(container(compact, "webui" if key == "account" else key, key),
+                            image=n.ui.image(key, "ef"*32)), self.assertRaises(ValueError):
+                toggle().preview(compact)
+        with self.assertRaises(ValueError):
+            toggle(documents_integrated=False, compact_resources=False)
 
     def test_delivery_binding(self):
         self.advance("inference")
