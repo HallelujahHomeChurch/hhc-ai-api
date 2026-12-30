@@ -14,3 +14,10 @@
 !nas.js
 !brand-icon.ico
 !brand-icon*.png
+
+!documents/
+documents/*
+!documents/requirements.txt
+!documents/convert.py
+!documents/weekly_snapshot.py
+!documents/serve.py

@@ -164,6 +164,42 @@ class Native(unittest.TestCase):
         with self.assertRaises(ValueError):
             back.preview(installed)
 
+    def test_document_consolidation_and_future_releases(self):
+        self.advance("inference")
+        self.advance("webui")
+        account = container(self.apps, "webui", "account")
+        account["resources"] = deepcopy(n.ACCOUNT_RESOURCES)
+        doc = container(self.apps, "webui", "document-worker")
+        doc.clear()
+        doc.update(n.legacy_document(n.ui.BASELINE["document-worker"]))
+        pins = dict(inference=IMAGES["api"], account=IMAGES["api"], chat=IMAGES["webui"],
+                    documents=n.ui.BASELINE["document-worker"])
+        release = self.official_update("documents", OFFICIAL_RELEASE_BASE=json.dumps(pins))
+        digest, body, installed = release.preview(self.apps)
+        self.assertEqual(digest, release.preview(self.apps)[0])
+        expected = deepcopy(self.apps)
+        new = container(expected, "webui", "account")
+        new.update(image=n.ui.image("account", "d2"*32), resources=n.DOCUMENT_RESOURCES)
+        expected["webui"]["properties"]["template"]["containers"].remove(doc)
+        self.assertEqual(installed, expected)
+        self.assertEqual(body, {"properties": {"template": expected["webui"]["properties"]["template"]}})
+        back = self.official_update("documents-rollback", OFFICIAL_RELEASE_BASE=json.dumps(pins))
+        self.assertEqual(back.preview(installed)[2], self.apps)
+        with patch.dict(doc, resources={"cpu": 1, "memory": "2Gi"}), self.assertRaises(ValueError):
+            release.preview(self.apps)
+        pins.update(account="d2"*32, documents_integrated=True)
+        later = self.official_update("skill-sharing", OFFICIAL_RELEASE_BASE=json.dumps(pins))
+        after = later.preview(installed)[2]
+        self.assertEqual(after["inference"], self.apps["inference"])
+        self.assertNotIn("document-worker", n.files.index(after["webui"]["properties"]["template"]["containers"]))
+        with patch.dict(container(installed, "webui", "account"), resources=n.ACCOUNT_RESOURCES), self.assertRaises(ValueError):
+            later.preview(installed)
+        rev = {"properties": {"healthState": "Healthy", "active": True, "trafficWeight": 100,
+                              "template": after["webui"]["properties"]["template"]}}
+        n.ui.serving(rev, pins["account"], chat_digest=pins["chat"], document_digest="integrated")
+        with self.assertRaises(ValueError):
+            n.ui.serving(rev, pins["account"], chat_digest=pins["chat"], document_digest=pins["documents"])
+
     def test_print_worker_staged(self):
         self.advance("inference")
         self.advance("webui")

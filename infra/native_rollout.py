@@ -48,6 +48,9 @@ PRINT_PROFILE = "HHC_WORKER_PRINT_PROFILE"
 PRINT_UPDATES = ("native-official-print-preview", "native-official-print-preview-rollback")
 PRINT_ENV = dict(name="WEBUI_MCP_PRINT_PREVIEW", value="true")
 ACCOUNT_UPDATES = ("native-official-account", "native-official-account-rollback")
+DOCUMENT_UPDATES = ("native-official-documents", "native-official-documents-rollback")
+ACCOUNT_RESOURCES = {"cpu": 0.25, "memory": "0.5Gi", "ephemeralStorage": "1Gi"}
+DOCUMENT_RESOURCES = {"cpu": 0.5, "memory": "1Gi", "ephemeralStorage": "2Gi"}
 INFERENCE_REFRESH = ("native-official-inference-refresh", "native-official-inference-refresh-rollback")
 MCP_UPDATES = dict(zip((
     "native-official-mcp-config", "native-official-mcp-config-cleanup",
@@ -90,7 +93,7 @@ PERSONAL_PRODUCTIVITY_TOOLS = ("notes", "canvas", "calendar", "artifacts", "todo
 PERSONAL_PRODUCTIVITY_ENV = dict(name="ENABLE_TASKS", value="true")
 WEEKLY_UPDATES = ("native-official-weekly", "native-official-weekly-rollback")
 WEEKLY_ENV_NAMES = ("HHC_WEEKLY_READ_ENABLED", "HHC_WEEKLY_NAS_PATH")
-OFFICIAL_UPDATES = (PRINT_MIGRATE, PRINT_INFERENCE, *PRINT_IMAGES, *PRINT_ENABLE, *ACCOUNT_UPDATES, *INFERENCE_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
+OFFICIAL_UPDATES = (PRINT_MIGRATE, PRINT_INFERENCE, *PRINT_IMAGES, *PRINT_ENABLE, *ACCOUNT_UPDATES, *DOCUMENT_UPDATES, *INFERENCE_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
                     *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
                     *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES, *WEEKLY_UPDATES, *nas_rw.STAGES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
@@ -210,7 +213,17 @@ def weekly_settings(path):
     return {key: dict(name=key, value=value) for key, value in zip(WEEKLY_ENV_NAMES, ("true", path))}
 
 
-def baseline_document_image(template, digest):
+def legacy_document(digest):
+    return {"name": "document-worker", "image": ui.image("document-worker", digest),
+            "imageType": "ContainerImage", "resources": deepcopy(DOCUMENT_RESOURCES)}
+
+
+def baseline_document_image(template, digest, integrated=False):
+    containers = files.index(template["containers"])
+    if integrated:
+        require(set(containers) == {"account", "chat"} and containers["account"]["resources"] == DOCUMENT_RESOURCES)
+        containers["account"]["resources"] = deepcopy(ACCOUNT_RESOURCES)
+        template["containers"].append(legacy_document(digest))
     document = files.index(template["containers"])["document-worker"]
     require(document["image"] == ui.image("document-worker", digest))
     document["image"] = ui.image("document-worker", ui.BASELINE["document-worker"])
@@ -421,8 +434,15 @@ class OfficialUpdate(Release):
         require(stage in OFFICIAL_UPDATES)
         self.base = mcp.pin_json(env["OFFICIAL_RELEASE_BASE"])
         core = {"inference", "account", "chat"}
-        require(self.base.keys() in (core, core | {"documents"}) and all(
-            isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin) for pin in self.base.values()))
+        require(self.base.keys() in (core, core | {"documents"}, core | {"documents", "documents_integrated"}) and all(
+            isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin)
+            for key, pin in self.base.items() if key != "documents_integrated"))
+        self.integrated_before = self.integrated_after = self.base.get("documents_integrated", False)
+        require(type(self.integrated_before) is bool)
+        self.consolidating = stage in DOCUMENT_UPDATES
+        if self.consolidating:
+            require("documents" in self.base and not self.integrated_before)
+            self.integrated_before, self.integrated_after = (True, False) if stage.endswith("-rollback") else (False, True)
         document_base = self.base.get("documents", ui.BASELINE["document-worker"])
         runtime = {"api": self.base["inference"], "webui": self.base["chat"], "documents": document_base}
         self.execution = env.get("MIGRATION_EXECUTION", "")
@@ -439,7 +459,8 @@ class OfficialUpdate(Release):
             require("documents" in self.base and self.base["inference"] == publication["api"])
         if self.worker_enable:
             require(re.fullmatch("[0-9a-f]{64}",self.profile) and
-                    self.base["account"] == publication["api"] and self.base["documents"] == publication["documents"])
+                    self.base["account"] == publication["api"] and
+                    (self.integrated_before or self.base["documents"] == publication["documents"]))
         super().__init__(dict(env, STAGE="native-official-webui", MIGRATION_EXECUTION=""), runtime)
         self.stage = stage
         self.source = self.destination = NATIVE
@@ -477,11 +498,11 @@ class OfficialUpdate(Release):
             config_stage = MCP_UPDATES[stage]
             self.config = mcp.ConfigChange(config_stage, self.sub, ACCOUNT, env["MCP_VERSION_PINS"], desired)
             self.cleanup = config_stage in mcp.CONFIG_CLEANUPS
-        elif stage in ACCOUNT_UPDATES or self.print_preview or self.worker_images:
+        elif stage in ACCOUNT_UPDATES or self.consolidating or self.print_preview or self.worker_images:
             target = publication["api"]
             require(target != self.base["account"] and re.fullmatch("[0-9a-f]{64}", target))
             self.after = target
-            if self.print_preview or self.worker_images:
+            if (self.print_preview or self.worker_images) and not self.integrated_after:
                 self.documents_after = publication["documents"]
             if self.rollback:
                 self.documents_before, self.documents_after = self.documents_after, self.documents_before
@@ -495,7 +516,8 @@ class OfficialUpdate(Release):
         elif self.weekly and not self.rollback:
             require(all(re.fullmatch("[0-9a-f]{64}", publication[key]) for key in ("api", "documents")))
             self.after = publication["api"]
-            self.documents_after = publication["documents"]
+            if not self.integrated_after:
+                self.documents_after = publication["documents"]
 
     def verify(self, apps, state, account_digest=None, config=None, after=False, inference_digest=None):
         # The sharing profile is independently reversible. Account and MCP
@@ -516,7 +538,8 @@ class OfficialUpdate(Release):
             require(not any(m.get("volumeName") == nas_rw.MOUNT["volumeName"] or m.get("mountPath") == nas_rw.MOUNT["mountPath"] for m in c.get("volumeMounts", []) or []))
         require(not any(v["name"] == nas_rw.VOLUME["name"] or any(ref["secretRef"] in nas_rw.NAMES for ref in v.get("secrets", [])) for v in inference["properties"]["template"].get("volumes", []) or []))
         template = baseline["webui"]["properties"]["template"]
-        baseline_document_image(template, self.documents_after if after else self.documents_before)
+        integrated = self.integrated_after if after else self.integrated_before
+        baseline_document_image(template, self.documents_after if after else self.documents_before, integrated)
         containers = files.index(template["containers"])
         chat = containers["chat"]
         account_env = containers["account"]["env"]
@@ -686,6 +709,20 @@ class OfficialUpdate(Release):
             image_enabled = entries["ENABLE_IMAGE_GENERATION"]["value"] == "true"
             entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(image_enabled, not self.rollback)
             body = {"properties": {"template": template}}
+        elif self.consolidating:
+            template = projected["webui"]["properties"]["template"]
+            containers = files.index(template["containers"])
+            account = containers["account"]
+            account["image"] = ui.image("account", self.after)
+            if self.rollback:
+                account["resources"] = deepcopy(ACCOUNT_RESOURCES)
+                template["containers"].append(legacy_document(self.documents_after))
+            else:
+                document = containers["document-worker"]
+                require(document == legacy_document(self.documents_before) and account["resources"] == ACCOUNT_RESOURCES)
+                account["resources"] = deepcopy(DOCUMENT_RESOURCES)
+                template["containers"].remove(document)
+            body = {"properties": {"template": template}}
         elif self.weekly:
             template = projected["webui"]["properties"]["template"]
             containers = files.index(template["containers"])
@@ -694,7 +731,8 @@ class OfficialUpdate(Release):
                 account["env"] = [entry for entry in account["env"] if entry["name"] not in WEEKLY_ENV_NAMES]
             else:
                 account["image"] = ui.image("account", self.after)
-                containers["document-worker"]["image"] = ui.image("document-worker", self.documents_after)
+                if not self.integrated_after:
+                    containers["document-worker"]["image"] = ui.image("document-worker", self.documents_after)
                 account["env"].extend(deepcopy(list(self.weekly_profile.values())))
             body = {"properties": {"template": template}}
         else:
@@ -706,7 +744,7 @@ class OfficialUpdate(Release):
                     containers["account"]["env"].remove(PRINT_ENV)
                 else:
                     containers["account"]["env"].append(deepcopy(PRINT_ENV))
-            if self.print_preview or self.worker_images:
+            if (self.print_preview or self.worker_images) and not self.integrated_after:
                 containers["document-worker"]["image"] = ui.image("document-worker", self.documents_after)
             body = {"properties": {"template": template}}
         self.verify(projected, NATIVE, self.after, self.config, after=True, inference_digest=self.inference_after)
@@ -731,7 +769,8 @@ class OfficialUpdate(Release):
             actual = b.az("identity", "show", "--name", "hhc-ai-api-" + nas_rw.ROLE, "--resource-group", b.GROUP)
             require(actual["id"].lower() == self.nas_rw.role.lower() and
                     all(actual[k] == self.nas_rw.pins[k] for k in mcp.IDS))
-        self.active(apps, NATIVE, self.rollback, self.before, self.inference_before, self.documents_before)
+        self.active(apps, NATIVE, self.rollback, self.before, self.inference_before,
+                    "integrated" if self.integrated_before else self.documents_before)
         if self.cleanup:
             mcp.only_current(read(self.sub, "webui", "/revisions"),
                              apps["webui"]["properties"]["latestReadyRevisionName"])
@@ -765,7 +804,7 @@ class OfficialUpdate(Release):
             require(snapshot(current[k]) == expected)
         self.verify(current, NATIVE, self.after, self.config, after=True, inference_digest=self.inference_after)
         self.active(current, NATIVE, account_digest=self.after, inference_digest=self.inference_after,
-                    documents_digest=self.documents_after)
+                    documents_digest="integrated" if self.integrated_after else self.documents_after)
         if self.cleanup:
             mcp.only_current(read(self.sub, "webui", "/revisions"), p["latestReadyRevisionName"])
         return True
@@ -826,6 +865,9 @@ def main():
     elif isinstance(release, OfficialUpdate) and release.image_webui:
         print("Native image generation chat settings only;", "removed" if release.rollback else "enabled")
         print("Preserve all images, settings outside this profile and native image inference pin.")
+    elif isinstance(release, OfficialUpdate) and release.consolidating:
+        print("Account image and bounded document execution; legacy container", "restored" if release.rollback else "removed")
+        print("Application allocation decreases from 2.25 vCPU/4.5 GiB to 2 vCPU/4 GiB on consolidation; inference and chat pinned.")
     elif isinstance(release, OfficialUpdate) and release.nas_rw_update:
         print("NAS RW pilot configuration only; preserve all images, other profiles and RO bindings.")
         print("Only account receives the dedicated mount and environment. Rollback removes them; cleanup detaches pinned refs and identity after older revisions are inactive.")

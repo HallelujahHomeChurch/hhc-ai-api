@@ -69,9 +69,9 @@ python -B weekly_snapshot.py --database <existing-original-db> --output <approve
 
 正式交付建議由原 Windows publisher 在已確認的正式發布交易之後，使用原 Windows 帳號既有的 NAS 寫入許可，將單一 `published.json` 原子替換到文字事工內核准的專屬資料夾（待核准的例子 `/文字事工/AI週報索引/published.json`）。同目錄暫存檔寫完並 fsync 後才替換，匯出失敗保留先前資料。已核對舊 Gateway 手動發布、更正與排程都呼叫 `Weekly.publish()`；[publisher hook 交付與預覽](worker/README.md#原-weekly-publisher-的已發布資料匯出) 保留三個成功 commit 的回傳語意，包含冪等重送。未提交的資料不得匯出。實際 Windows 到 NAS 的替換及讀取隔離須用合成檔驗收。
 
-讀端沿用既有 Bastion 15444 mTLS 及 `svc-hhc-ai-ro` 登入，每次查詢只讀這個部署指定檔案；前後比對檔案路徑、真實位置、大小、修改時間及非掛載物件。主 Bastion 必須先接受相同固定檔案的 path SHA-256 設定及限定 `getinfo`／`download`；現有 NAS 一般搜尋、PDF/DOCX 選擇不開放 JSON。Linux `document-worker` 只接收此次查詢的檔案 bytes，檢查格式後回傳該期紀錄，不掛載 NAS、不保留來源檔或持有憑證。若路徑被更換或下載途中 metadata 不符就停止，不自動重試。
+讀端沿用既有 Bastion 15444 mTLS 及 `svc-hhc-ai-ro` 登入，每次查詢只讀這個部署指定檔案；前後比對檔案路徑、真實位置、大小、修改時間及非掛載物件。主 Bastion 必須先接受相同固定檔案的 path SHA-256 設定及限定 `getinfo`／`download`；現有 NAS 一般搜尋、PDF/DOCX 選擇不開放 JSON。AI API MCP 端的隔離 Python 子程序只接收此次查詢的檔案 bytes，檢查格式後回傳該期紀錄，不掛載 NAS、不保留來源檔或持有憑證。若路徑被更換或下載途中 metadata 不符就停止，不自動重試。
 
-獨立發布預覽需確認來源出刊目錄、publisher 權限、僅唯讀 SA 可讀取、非共享連結或掛載的實際中繼路徑，以及 account 與 Bastion 完全相同的核准路徑。`HHC_WEEKLY_READ_ENABLED=true` 及 `HHC_WEEKLY_NAS_PATH` 只在原生 OIDC account 容器一併設定，回復時同時移除。先核對持久資料交付和既有中繼，再用 `native-official-weekly` 預覽必要的 account、document-worker 固定映像與兩項設定，驗收後更新映像基準。`native-official-weekly-rollback` 移除兩項開關並保留當前映像與其他原生工具。無有效來源時維持停用，無需新的資料庫、Blob 容器或服務容器。
+獨立發布預覽需確認來源出刊目錄、publisher 權限、僅唯讀 SA 可讀取、非共享連結或掛載的實際中繼路徑，以及 account 與 Bastion 完全相同的核准路徑。`HHC_WEEKLY_READ_ENABLED=true` 及 `HHC_WEEKLY_NAS_PATH` 只在原生 OIDC account 容器一併設定，回復時同時移除。先核對持久資料交付和既有中繼，再用 `native-official-weekly` 預覽必要的 account 固定映像與兩項設定（舊三容器版本另含文件映像），驗收後更新映像基準。`native-official-weekly-rollback` 移除兩項開關並保留當前映像與其他原生工具。無有效來源時維持停用，無需新的資料庫、Blob 容器或服務容器。
 
 查詢僅接受 `{"issue":"latest"}` 或 `{"issue":"1753"}` 一個固定參數。回傳快照時間及該期目前版本，無紀錄時 `record:null`；latest 指該份快照內的最新資料，不能當成網站即時發布狀態。每次查詢前後重新查驗本人 HHC 授權，不把帳號、Token 或角色傳給文件容器。合成測試涵蓋原 SQLite WAL 交易、舊版及草稿隔離、更新失敗保留前版、兩角色、跨角色錯誤輸入、期間撤權、來源和狀態、缺少或損毀的快照及 Linux 離線唯讀 worker。未讀取真實週報資料、未建立正式快照。
 
@@ -79,7 +79,7 @@ python -B weekly_snapshot.py --database <existing-original-db> --output <approve
 
 - `split-sunday-video-to-mp3` 現行 Windows Worker 已能領受 HHC admin 確認的 `sourceId`，直接執行原 `media_pipeline.py export`／`validate`，需先在本機用原分檔流程產生已批准的 manifest，再 `worker.py prepare`。原 Skill 的錄影選擇、ASR 切點、分配表、輪值快照及正式套件發布仍由原安裝流程負責；將這些前後步驟納入 ai-chat 時，沿用既有派工識別碼和原始工具，實測原生 Windows 的兩個工作區及中斷恢復。分檔完成不等於輪值已登記或 OneDrive 已發布。
 - `weekly-report-draft` 沿用本機分檔與 `transcribe-weekly-report` 的文字審查及 Word 工具，原始 Skill 的 Gemini 暫時對話需取得發起人專用瀏覽器的本人登入授權與 HHC 身分對應。共用 Google Drive 的唯讀 OAuth 不授予 Gemini 網頁登入或上傳 MP3。正式 OneDrive 套件發布仍需原 `publish_bundle.py` 的 hash、輪值及收據查驗。原 Skill 的去識別設定待逐一補上已核准來源。
-- `church-lyrics-ppt` 原 `scripts/build_lyrics.py` 可在 Linux 執行，不依賴 Windows Office；固定原版範本、合法標楷體字型及逐頁渲染驗收仍需要實際交付。沿用 `document-worker` 產檔，復用 #33 已測的同名衝突、短效確認、來源雜湊與不確定結果邏輯，但現行 OneDrive 使用本人 `Files.Read`，`Files.ReadWrite` 對目標的委派同意需另行交付，原連結及範圍維持。文件容器僅產檔，既有 OAuth broker 持本人憑證並固定已核准雲端資料夾；建立組織檢視分享連結、更新既有檔案及 eTag 比對應依原 Skill 另驗收。
+- `church-lyrics-ppt` 原 `scripts/build_lyrics.py` 可在 Linux 執行，不依賴 Windows Office；固定原版範本、合法標楷體字型及逐頁渲染驗收仍需要實際交付。沿用 AI API MCP 端的文件子程序產檔，復用 #33 已測的同名衝突、短效確認、來源雜湊與不確定結果邏輯，但現行 OneDrive 使用本人 `Files.Read`，`Files.ReadWrite` 對目標的委派同意需另行交付，原連結及範圍維持。文件容器僅產檔，既有 OAuth broker 持本人憑證並固定已核准雲端資料夾；建立組織檢視分享連結、更新既有檔案及 eTag 比對應依原 Skill 另驗收。
 
 ## 身分與協定
 
