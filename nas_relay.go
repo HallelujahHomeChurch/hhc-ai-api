@@ -28,6 +28,7 @@ func checkNASRelay() error {
 // Identity directories are selected separately by each caller.
 func nasRelayTransport(name, ip, dir string, dial func(context.Context, string, string) (net.Conn, error)) (*http.Transport, error) {
 	port, clientCN, minTLS := "15443", "", uint16(tls.VersionTLS12)
+	handshakeTimeout := 5 * time.Second
 	switch name {
 	case relayName:
 	case nasFilesName:
@@ -36,6 +37,8 @@ func nasRelayTransport(name, ip, dir string, dial func(context.Context, string, 
 		port, clientCN = "15446", "hhc-print"
 	case nasRWRelayName:
 		port, clientCN, minTLS = "15445", "hhc-nas-rw", tls.VersionTLS13
+		// The isolated writer starts a new process for each accepted socket.
+		handshakeTimeout = 15 * time.Second
 	default:
 		return nil, ErrUnavailable
 	}
@@ -58,7 +61,7 @@ func nasRelayTransport(name, ip, dir string, dial func(context.Context, string, 
 			if network != "tcp" || dest != name+":"+port {
 				return nil, ErrUnavailable
 			}
-			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 			defer cancel()
 			conn, err := dial(ctx, "tcp", net.JoinHostPort(addr.String(), port))
 			if err != nil {
