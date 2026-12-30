@@ -162,6 +162,7 @@ jobs:
                 -e DATABASE_URL=postgresql://webui_fixture@pg-fixture:5432/webui_test \
                 -e WEBUI_SECRET_KEY=synthetic-offline-check-only -e VECTOR_DB=pgvector \
                 -e OFFLINE_MODE=true -e ENABLE_PERSISTENT_CONFIG=false -e ENABLE_LOCAL_WEB_FETCH=false \
+                -e PYTHONPATH=/app/backend \
                 -v "$PWD/infra/test_native_web_search.py:/fixture.py:ro" \
                 --entrypoint python hhc-ai-webui:check -B /fixture.py
               docker cp infra/test_native_personal_files.py "$webui_container":/tmp/test_native_personal_files.py
