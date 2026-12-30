@@ -371,3 +371,9 @@ MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 C
 `native-official-documents` 只更新既有 WebUI account（AI API MCP 執行端）映像，把文件轉換和發佈週報解析改為按需啟動的隔離 Python 子程序，移除 `document-worker`。子程序不繼承應用程式環境，不監聽網路，單次限 15 秒、單工，沿用轉換器的 seccomp 和 CPU／記憶體上限。account 使用 0.5 vCPU／1 GiB，整體 WebUI 由 2.25 vCPU／4.5 GiB 降為 2 vCPU／4 GiB。推論容器、官方 WebUI、OIDC、既有資料、NAS、模型與額度均維持已驗證的設定。
 
 以目前四欄 `AI_NATIVE_OFFICIAL_BASE` 和同一 main 的成功發布收據進行預覽，核對差異僅為 account 的映像與資源及移除 document-worker。若失敗，沿用同一份舊基準與收據，使用 `native-official-documents-rollback` 還原原三容器配置。正式驗收後把 account 摘要更新至新值，保留舊 documents 摘要供歷史回復並新增 `"documents_integrated": true`；後續官方發布階段使用兩容器配置。既有歷史 bootstrap Bicep 和文件映像仍保留供舊部署、測試和回復使用。
+
+### WebUI 資源收斂
+
+`native-official-resources` 僅在已整併文件處理的兩容器正式版本使用。account 與 chat 各調整為 0.25 vCPU／0.5 GiB，整體 0.5 vCPU／1 GiB，兩份既有映像、設定、身分、掛載與推論服務固定。CI 以相同 CPU、記憶體上限及禁用 swap 驗證文件處理、兩份接近 8 MiB 的 MCP 文件、兩份並行 25 MiB 附件、四個並行小檔與十份附件，維持原格式及檔案上限。
+
+使用同一份整併後但尚未縮減的基準及本次核准發布收據進行預覽、驗收。若失敗，用 `native-official-resources-rollback` 恢復 2 vCPU／4 GiB。通過後保留四個映像基準以及 `documents_integrated: true`，另設定 `compact_resources: true`，後續官方階段核對並維持低配資源。

@@ -74,10 +74,10 @@ jobs:
         run: |
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/document-test" .
           chmod 755 "$RUNNER_TEMP/document-test"
-          docker run --rm --read-only --network=none --memory 1g --cpus 0.5 \
+          docker run --rm --read-only --network=none --memory 512m --memory-swap 512m --cpus 0.25 \
             -e HHC_DOCUMENT_INTEGRATION=1 -v "$RUNNER_TEMP/document-test:/document-test:ro" \
             --entrypoint /document-test hhc-ai-api:check -test.run '^TestIntegratedDocumentRuntime$' -test.v
-          docker run --rm --read-only --network=none --memory 1g --cpus 0.5 \
+          docker run --rm --read-only --network=none --memory 512m --memory-swap 512m --cpus 0.25 \
             -v "$PWD/documents/test_convert.py:/worker/test_convert.py:ro" \
             --entrypoint python hhc-ai-api:check -B -m unittest -v
       - run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 hhc-ai-api:check
@@ -130,18 +130,18 @@ jobs:
           GRANT CONNECT ON DATABASE hhc_webui TO webui_fixture;
           ALTER ROLE webui_fixture IN DATABASE hhc_webui SET search_path TO chat;
           SQL
-          docker run --rm --network "$webui_net" --memory 3g --cpus 1.5 \
+          docker run --rm --network "$webui_net" --memory 512m --memory-swap 512m --cpus 0.25 \
             -e DATABASE_URL=postgresql://webui_fixture@pg-fixture:5432/hhc_webui \
             -e OFFLINE_MODE=true -e VECTOR_DB=pgvector -e CORS_ALLOW_ORIGIN=http://127.0.0.1:8080 \
             -v "$PWD/infra:/fixture/infra:ro" -v "$PWD/SOUL.md:/fixture/SOUL.md:ro" \
             --entrypoint python hhc-ai-webui:check -Buc 'import os,secrets,runpy; os.environ["WEBUI_SECRET_KEY"]=secrets.token_hex(32); import open_webui.config; runpy.run_path("/fixture/infra/test_native_model_policy.py",run_name="__main__")'
-          docker run --rm --network "$webui_net" --memory 3g --cpus 1.5 \
+          docker run --rm --network "$webui_net" --memory 512m --memory-swap 512m --cpus 0.25 \
             -e DATABASE_URL=postgresql://webui_fixture@pg-fixture:5432/webui_oidc \
             -v "$PWD/infra/test_official_webui.py:/fixture/test.py:ro" \
             -v "$PWD/infra/native_oidc_prebind.sql:/fixture/native_oidc_prebind.sql:ro" \
             --entrypoint python hhc-ai-webui:check -Bu /fixture/test.py
-          docker run -d --name "$webui_container" --network "$webui_net" --memory 3g --cpus 1.5 --rm \
-            -e WEBUI_SECRET_KEY=synthetic-offline-check-only \
+          docker run -d --name "$webui_container" --network "$webui_net" --memory 512m --memory-swap 512m --cpus 0.25 --rm \
+            -e WEBUI_SECRET_KEY=synthetic-offline-check-only -e HOST=0.0.0.0 \
             -e DATABASE_URL=postgresql://webui_fixture@pg-fixture:5432/webui_test \
             -e VECTOR_DB=pgvector -e EMBEDDING_ENGINE=openai -e EMBEDDING_MODEL=text-embedding-3-small \
             -e EMBEDDING_OPENAI_API_BASE_URL=http://127.0.0.1:8082 -e EMBEDDING_OPENAI_API_KEY=local-only \
@@ -158,10 +158,20 @@ jobs:
           for _ in {1..90}; do
             if docker exec "$webui_container" python -c 'import os,urllib.request as u;assert os.getuid()!=0 and u.urlopen("http://127.0.0.1:8080/health",timeout=2).status==200' 2>/dev/null; then
               docker exec -i "$webui_container" python - < infra/test_policy_webui.py
-              docker exec -i "$webui_container" python - < infra/test_native_web_search.py
+              docker run --rm --network "$webui_net" --memory 512m --memory-swap 512m --cpus 0.25 \
+                -e DATABASE_URL=postgresql://webui_fixture@pg-fixture:5432/webui_test \
+                -e WEBUI_SECRET_KEY=synthetic-offline-check-only -e VECTOR_DB=pgvector \
+                -e OFFLINE_MODE=true -e ENABLE_PERSISTENT_CONFIG=false -e ENABLE_LOCAL_WEB_FETCH=false \
+                -e PYTHONPATH=/app/backend \
+                -v "$PWD/infra/test_native_web_search.py:/fixture.py:ro" \
+                --entrypoint python hhc-ai-webui:check -B /fixture.py
               docker cp infra/test_native_personal_files.py "$webui_container":/tmp/test_native_personal_files.py
               docker run --rm --network none --entrypoint python hhc-ai-documents:check -c 'from convert import render; import json; print(json.dumps({kind:render(text,kind)["data"] for kind,text in [("docx","PublicFixture DOCX"),("pptx","PublicFixture PPTX"),("xlsx","Marker,Count\nPublicFixture XLSX,7")]}))' | docker exec -i "$webui_container" python /tmp/test_native_personal_files.py
-              docker exec -i "$webui_container" python - < infra/test_native_attachment_capacity.py
+              # Keep fixture generation outside the constrained application cgroup.
+              docker run --rm --network "$webui_net" -e "FIXTURE_URL=http://$webui_container:8080" \
+                -v "$PWD/infra/test_native_attachment_capacity.py:/fixture.py:ro" \
+                --entrypoint python hhc-ai-documents:check -B /fixture.py
+              test "$(docker inspect -f '{{.State.OOMKilled}}' "$webui_container")" = false
               docker exec "$PG_FIXTURE" psql -v ON_ERROR_STOP=1 -U webui_fixture -d webui_test -tAc "SELECT text || ':' || vector_dims(vector) FROM document_chunk WHERE id='existing-memory-fixture'" | grep -Fx 'synthetic existing preference:1536'
               docker stats --no-stream --format '{{.MemUsage}}' "$webui_container"
               exit 0

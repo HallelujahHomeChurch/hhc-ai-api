@@ -7,6 +7,7 @@ No model request is made and no real file or cloud service is accessed.
 from concurrent.futures import ThreadPoolExecutor
 import io
 import json
+import os
 import urllib.error
 import urllib.request
 import uuid
@@ -16,7 +17,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 
-URL = 'http://127.0.0.1:8080'
+URL = os.environ.get('FIXTURE_URL', 'http://127.0.0.1:8080')
 MIB = 1024 * 1024
 SIZE = 25 * MIB
 ALICE = 'capacity-alice@staff.invalid'
@@ -105,17 +106,24 @@ config = call(ALICE, '/api/config', a['token'])['file']
 assert config['max_size'] == 25 and config['max_count'] == 10 and config['full_context']
 print('Native config: 25 MiB per file, 10 selection limit, full context.', flush=True)
 
-ids = []
-for filename, build, media, marker in [('capacity.pdf', pdf, 'application/pdf', 'CapacityFixturePDF'), ('capacity.docx', office, OFFICE, 'CapacityFixtureDOCX')]:
+def large(fixture):
+    filename, build, media, marker = fixture
     raw = exact(build)
     item = upload(filename, raw, media)
-    ids.append(confirm(item, SIZE, marker))
-    fetched = call(ALICE, '/api/v1/files/'+ids[-1]+'/content?attachment=true', a['token'], binary=True)
+    fid = confirm(item, SIZE, marker)
+    fetched = call(ALICE, '/api/v1/files/'+fid+'/content?attachment=true', a['token'], binary=True)
     assert fetched == raw
     del fetched
     upload(filename, raw + b'x', media, status=413)
     del raw
     print(filename, 'exact 25 MiB roundtrip and +1 rejection passed.', flush=True)
+    return fid
+
+
+with ThreadPoolExecutor(max_workers=2) as pool:
+    ids = list(pool.map(large, [('capacity.pdf', pdf, 'application/pdf', 'CapacityFixturePDF'),
+                               ('capacity.docx', office, OFFICE, 'CapacityFixtureDOCX')]))
+print('Two concurrent large uploads and extractions passed.', flush=True)
 
 
 def small(index):
@@ -123,12 +131,12 @@ def small(index):
     return confirm(upload(f'capacity-{index}.txt', raw, 'text/plain'), len(raw), raw.decode())
 
 
-with ThreadPoolExecutor(max_workers=2) as pool:
+with ThreadPoolExecutor(max_workers=4) as pool:
     ids.extend(pool.map(small, range(8)))
 assert len(ids) == len(set(ids)) == 10
 assert call(ALICE, '/api/v1/files/user/count', a['token']) == 10
 assert call(BOB, '/api/v1/files/user/count', b['token']) == 0
-print('Ten distinct owner-only files retained, including concurrent small uploads.', flush=True)
+print('Ten distinct owner-only files retained, including four concurrent small uploads.', flush=True)
 
 for filename, raw, media in [('capacity-zip-expansion.docx', office(26*MIB, bomb=True), OFFICE), ('capacity-pdf-expansion.pdf', pdf(oversized_text_stream=True), 'application/pdf')]:
     item = upload(filename, raw, media)
