@@ -40,14 +40,25 @@ function Check-Stock($model,$status,$stock) {
         }
     }
 }
+function Check-Port($port,$device) {
+    Require ($port.HostAddress -ceq $device.ip)
+    if ($device.PSObject.Properties['lpr']) {
+        Require ($port.Protocol -eq 2 -and $port.PortNumber -eq 515 -and
+            $port.Queue -ceq $device.lpr.queue -and $port.ByteCount -is [bool] -and
+            $port.ByteCount -eq $device.lpr.byteCount)
+    } else {
+        Require ($port.Protocol -eq 1 -and $port.PortNumber -eq 9100)
+    }
+}
 function Check-Queue {
     $q = Get-CimInstance -Query "SELECT Name, DriverName, PortName, Local, WorkOffline FROM Win32_Printer WHERE Name='$($device.queue)'"
-    Require ($q.Local -and !$q.WorkOffline -and $q.DriverName -ceq 'FF Apeos C4570 PCL 6')
-    $ports = @(Get-CimInstance -Query 'SELECT Name, HostAddress, Protocol, PortNumber FROM Win32_TCPIPPrinterPort' |
-        Where-Object Name -eq $q.PortName)
-    Require ($ports.Count -eq 1 -and $ports[0].HostAddress -eq $device.ip -and
-        $ports[0].Protocol -eq 1 -and $ports[0].PortNumber -eq 9100)
+    Require ($q.Name -ceq $device.queue -and $q.Local -and !$q.WorkOffline -and $q.DriverName -ceq 'FF Apeos C4570 PCL 6')
+    $ports = @(Get-CimInstance -Query 'SELECT Name, HostAddress, Protocol, PortNumber, Queue, ByteCount FROM Win32_TCPIPPrinterPort' |
+        Where-Object Name -ceq $q.PortName)
+    Require ($ports.Count -eq 1)
+    Check-Port $ports[0] $device
     $driver = Get-PrinterDriver -Name $q.DriverName
+    Require ([uint64]$driver.DriverVersion -eq 0x0007000000080003L) # 7.0.8.3; DriverPath can be shared UNIDRV.DLL.
     Require ((Get-FileHash -LiteralPath $driver.DriverPath -Algorithm SHA256).Hash -eq $device.driver)
 }
 

@@ -16,6 +16,19 @@ foreach ($color in 'mono','color') {
     }
 }
 Rejected { New-TicketXml @{mode='set'; color='color'} }
+$raw = [pscustomobject]@{ip='192.0.2.1'}
+$lpr = [pscustomobject]@{ip=$raw.ip; lpr=@{queue='test'; byteCount=$false}}
+$port = @{HostAddress=$raw.ip; Protocol=1; PortNumber=9100}
+Check-Port $port $raw
+Rejected { Check-Port $port $lpr }
+$port = @{HostAddress=$raw.ip; Protocol=2; PortNumber=515; Queue='test'; ByteCount=$false}
+Check-Port $port $lpr
+Rejected { Check-Port $port $raw }
+foreach ($bad in @{HostAddress='192.0.2.2'; Protocol=1; PortNumber=9100; Queue='TEST'; ByteCount=$true}.GetEnumerator()) {
+    $changed = $port.Clone()
+    $changed[$bad.Key] = $bad.Value
+    Rejected { Check-Port $changed $lpr }
+}
 $device = @{ip='192.0.2.1'}
 $model = @{ExposingProductName='Apeos C4571'; FinisherName='GC'}
 $status = @{IPv4PrimaryAddress=$device.ip; DeviceStatus='READY'}

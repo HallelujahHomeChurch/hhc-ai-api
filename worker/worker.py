@@ -389,7 +389,11 @@ def print_profile(job):
             raw = f.read(4097)
         require(len(raw) <= 4096 and hashlib.sha256(raw).hexdigest() == job["profile"])
         device = json.loads(raw, object_pairs_hook=unique)
-        require(set(device) == {"ip", "mac", "script", "driver", "acceptance", "validUntil", "queue", "host", "modes"})
+        require(set(device) - {"lpr"} == {"ip", "mac", "script", "driver", "acceptance", "validUntil", "queue", "host", "modes"})
+        if "lpr" in device:
+            lpr = device["lpr"]
+            require(isinstance(lpr, dict) and set(lpr) == {"queue", "byteCount"})
+            require(re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", lpr["queue"]) and type(lpr["byteCount"]) is bool)
         require(device["host"] == os.environ["COMPUTERNAME"] and re.fullmatch(r"[A-Za-z0-9 -]{1,100}", device["queue"]))
         modes = device["modes"]
         require(isinstance(modes, list) and set(modes) <= {"a3:color", "a3:mono", "a3_short:color", "a3_short:mono"})
