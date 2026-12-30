@@ -216,6 +216,36 @@ class Native(unittest.TestCase):
             self.assertEqual(container(updated, "webui", name)["resources"], n.ACCOUNT_RESOURCES)
         with patch.dict(container(compact, "webui", "chat"), resources=n.CHAT_RESOURCES), self.assertRaises(ValueError):
             future.preview(compact)
+        refresh = self.official_update("chat-refresh", OFFICIAL_RELEASE_BASE=json.dumps(compact_pins))
+        digest, body, refreshed = refresh.preview(updated)
+        expected = deepcopy(updated)
+        container(expected, "webui", "chat")["image"] = n.ui.image("chat", "d3"*32)
+        self.assertEqual(digest, refresh.preview(updated)[0])
+        self.assertEqual(refreshed, expected)
+        self.assertEqual(body, {"properties": {"template": expected["webui"]["properties"]["template"]}})
+        back = self.official_update("chat-refresh-rollback", OFFICIAL_RELEASE_BASE=json.dumps(compact_pins))
+        self.assertEqual(back.preview(refreshed)[2], updated)
+        def live_revision(sub, kind, path):
+            return {"properties": {"healthState": "Healthy", "active": True, "trafficWeight": 100,
+                                   "template": refreshed[kind]["properties"]["template"]}}
+        with patch.object(n, "read", live_revision):
+            refresh.active(refreshed, n.NATIVE, account_digest=compact_pins["account"],
+                           inference_digest=compact_pins["inference"], documents_digest="integrated",
+                           chat_digest=refresh.chat_after)
+            with self.assertRaises(ValueError):
+                refresh.active(refreshed, n.NATIVE, account_digest=compact_pins["account"],
+                               inference_digest=compact_pins["inference"], documents_digest="integrated",
+                               chat_digest=refresh.chat_before)
+        with self.assertRaises(ValueError):
+            refresh.preview(refreshed)
+        for name, key in (("account", "image"), ("chat", "resources")):
+            with patch.dict(container(updated, "webui", name), {key: "drift"}), self.assertRaises(ValueError):
+                refresh.preview(updated)
+        new_pins = dict(compact_pins, chat="d3"*32)
+        future = self.official_update("skill-sharing-rollback", OFFICIAL_RELEASE_BASE=json.dumps(new_pins))
+        restored_sharing = future.preview(refreshed)[2]
+        self.assertEqual(container(restored_sharing, "webui", "chat")["image"], n.ui.image("chat", "d3"*32))
+        self.assertEqual(container(restored_sharing, "webui", "chat")["resources"], n.ACCOUNT_RESOURCES)
 
     def test_print_worker_staged(self):
         self.advance("inference")
