@@ -187,6 +187,9 @@ def verify_active(revision, template, digest, rollback=False, chat_digest=None, 
     for c in desired["containers"]:
         require(all(containers[c["name"]].get(k) == c.get(k)
                     for k in ("image", "args", "command", "env", "volumeMounts")))
+        if document_digest == "integrated":
+            require(all(containers[c["name"]]["resources"].get(k) == c["resources"].get(k)
+                        for k in ("cpu", "memory")))
 
 
 def patch(url, body):

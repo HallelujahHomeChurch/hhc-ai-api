@@ -147,12 +147,12 @@ def serving(revision, digest, inference=False, rollback_source=False, chat_diges
             and cs[0]["image"] == image("inference", digest)
         )
         return
-    require(
-        len(cs) == 3
-        and {c["name"]: c["image"] for c in cs}
-        == {k: image(k, v) for k, v in dict(BASELINE, account=digest, chat=chat_digest or BASELINE["chat"],
-                                            **{"document-worker": document_digest or BASELINE["document-worker"]}).items()}
-    )
+    expected = dict(BASELINE, account=digest, chat=chat_digest or BASELINE["chat"],
+                    **{"document-worker": document_digest or BASELINE["document-worker"]})
+    if document_digest == "integrated":
+        del expected["document-worker"]
+    require(len(cs) == len(expected) and {c["name"]: c["image"] for c in cs} ==
+            {k: image(k, v) for k, v in expected.items()})
 
 
 def patch_template(url, body):

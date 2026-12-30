@@ -11,6 +11,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from weekly_snapshot import MAX_SNAPSHOT, decode, encode, query_published
 
 
+def query_weekly(source):
+    request = decode(source)
+    if type(request) is not dict or set(request) != {"issue", "snapshot"} or not isinstance(request["snapshot"], str):
+        raise ValueError()
+    snapshot = base64.b64decode(request["snapshot"], validate=True)
+    return encode(query_published(snapshot, request["issue"]))
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -27,11 +35,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(source) != n:
                 raise ValueError()
             if self.path == "/weekly/query":
-                request = decode(source)
-                if type(request) is not dict or set(request) != {"issue", "snapshot"} or not isinstance(request["snapshot"], str):
-                    raise ValueError()
-                snapshot = base64.b64decode(request["snapshot"], validate=True)
-                body = encode(query_published(snapshot, request["issue"]))
+                body = query_weekly(source)
             else:
                 result = subprocess.run(
                     [sys.executable, "-IB", "convert.py"], input=source, env={},
@@ -50,4 +54,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    HTTPServer(("127.0.0.1", 8084), Handler).serve_forever()
+    if sys.argv[1:] == ["--weekly-query"]:
+        from convert import restrict
+        restrict()
+        limit = (MAX_SNAPSHOT + 2) // 3 * 4 + 256
+        source = sys.stdin.buffer.read(limit + 1)
+        if not 0 < len(source) <= limit:
+            raise ValueError()
+        sys.stdout.buffer.write(query_weekly(source))
+    else:
+        HTTPServer(("127.0.0.1", 8084), Handler).serve_forever()

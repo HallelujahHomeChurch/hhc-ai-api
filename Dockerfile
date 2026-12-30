@@ -5,8 +5,13 @@ RUN go mod download && go mod verify
 COPY *.go chat-policy.md SOUL.md schema.sql session.js workspace.js agent.js nas.html nas.js brand-icon.ico brand-icon*.png ./
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /hhc-ai-api .
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:f5b485ea962d9bd1186b2f6b3a061191539b905b82ec395de78cbfae51f20e35
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+RUN apt-get -o APT::Update::Error-Mode=any update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+WORKDIR /worker
+COPY documents/requirements.txt .
+RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+COPY documents/convert.py documents/weekly_snapshot.py documents/serve.py ./
 COPY --from=build /hhc-ai-api /hhc-ai-api
-USER nonroot
+USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/hhc-ai-api"]

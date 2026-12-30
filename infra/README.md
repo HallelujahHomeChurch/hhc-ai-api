@@ -365,3 +365,9 @@ MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 C
 2. native-official-print-worker-inference 必須帶前項成功的 migration_execution 並驗證相同映像及 Job。僅更新 inference。新版 readyz 要求新欄位，切勿跳過遷移。驗收健康與原音訊派工，再更新 inference 基準。回復用 native-official-inference-refresh-rollback。
 3. native-official-print-worker 僅更新 account 和 document-worker 映像，要求先前已啟用 WEBUI_MCP_PRINT_PREVIEW，拒絕已掛載的 Linux 中繼。核對舊校樣、A3 單雙面、User/Admin、無送印工具、音訊仍限 admin，更新 account 和 documents 基準。回復用 native-official-print-worker-rollback。
 4. 到此保持關閉。另行核准 Windows 安裝及實機驗收後，依 [工作機說明](../worker/README.md) 核對兩端摘要。只有額外審查 native-official-print-worker-enable 才能將保護變數 AI_WORKER_PRINT_PROFILE 注入 account 的 HHC_WORKER_PRINT_PROFILE。此階段只改該一項，不更新映像。啟用前確認實機僅有一個可取件的 account 副本、正確排程和既有身分。停用先做 native-official-print-worker-enable-rollback，停收新工作、確認未結工作及本機收據後再依序回復 Windows、應用與推論。保留資料表、未知收據和原校樣。
+
+### 文件處理整併
+
+`native-official-documents` 只更新既有 WebUI account（AI API MCP 執行端）映像，把文件轉換和發佈週報解析改為按需啟動的隔離 Python 子程序，移除 `document-worker`。子程序不繼承應用程式環境，不監聽網路，單次限 15 秒、單工，沿用轉換器的 seccomp 和 CPU／記憶體上限。account 使用 0.5 vCPU／1 GiB，整體 WebUI 由 2.25 vCPU／4.5 GiB 降為 2 vCPU／4 GiB。推論容器、官方 WebUI、OIDC、既有資料、NAS、模型與額度均維持已驗證的設定。
+
+以目前四欄 `AI_NATIVE_OFFICIAL_BASE` 和同一 main 的成功發布收據進行預覽，核對差異僅為 account 的映像與資源及移除 document-worker。若失敗，沿用同一份舊基準與收據，使用 `native-official-documents-rollback` 還原原三容器配置。正式驗收後把 account 摘要更新至新值，保留舊 documents 摘要供歷史回復並新增 `"documents_integrated": true`；後續官方發布階段使用兩容器配置。既有歷史 bootstrap Bicep 和文件映像仍保留供舊部署、測試和回復使用。
