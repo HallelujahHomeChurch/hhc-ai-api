@@ -45,6 +45,11 @@ PRINT_INFERENCE = "native-official-print-worker-inference"
 PRINT_IMAGES = ("native-official-print-worker", "native-official-print-worker-rollback")
 PRINT_ENABLE = ("native-official-print-worker-enable", "native-official-print-worker-enable-rollback")
 PRINT_PROFILE = "HHC_WORKER_PRINT_PROFILE"
+# Verified worker contract from publications 52571118496 and 52685450037.
+PRINT_INTEGRATED_PAIR = (
+    "6425e70bde5d1f1dd0a9ac9f804a192b414dc934e5d4a8f3ac99083c02ebe70d",
+    "ed3a8be2aa58c4650bf974f20e9e90ee72ea9557b7ab0a34a9f28f2d99ca1ed9",
+)
 PRINT_UPDATES = ("native-official-print-preview", "native-official-print-preview-rollback")
 PRINT_ENV = dict(name="WEBUI_MCP_PRINT_PREVIEW", value="true")
 ACCOUNT_UPDATES = ("native-official-account", "native-official-account-rollback")
@@ -471,12 +476,14 @@ class OfficialUpdate(Release):
         self.worker_images = stage in PRINT_IMAGES
         self.worker_enable = stage in PRINT_ENABLE
         self.profile = env.get("WORKER_PRINT_PROFILE", "")
-        if self.worker_enable or self.worker_images:
+        if self.worker_images:
             require("documents" in self.base and self.base["inference"] == publication["api"])
         if self.worker_enable:
-            require(re.fullmatch("[0-9a-f]{64}",self.profile) and
-                    self.base["account"] == publication["api"] and
-                    (self.integrated_before or self.base["documents"] == publication["documents"]))
+            require("documents" in self.base and re.fullmatch("[0-9a-f]{64}", self.profile))
+            pair = (self.base["inference"], self.base["account"])
+            require(pair == (publication["api"], publication["api"]) or
+                    (self.integrated_before and pair == PRINT_INTEGRATED_PAIR))
+            require(self.integrated_before or self.base["documents"] == publication["documents"])
         super().__init__(dict(env, STAGE="native-official-webui", MIGRATION_EXECUTION=""), runtime)
         self.stage = stage
         self.source = self.destination = NATIVE

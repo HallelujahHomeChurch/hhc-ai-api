@@ -107,6 +107,17 @@ class Print(unittest.TestCase):
         with patch.object(worker, "__file__", str(self.root/"worker.py")), \
                 patch.dict(os.environ, COMPUTERNAME="TEST", SystemRoot=str(self.root)), \
                 patch.object(subprocess,"CREATE_NO_WINDOW",0,create=True):
+            self.assertEqual(worker.print_profile(j), device)
+            for lpr in (None, {}, dict(queue="", byteCount=True), dict(queue="test", byteCount=0),
+                        dict(queue="test", byteCount=True, port=515)):
+                invalid = json.dumps(dict(device, lpr=lpr)).encode()
+                (self.root / "print-a3.json").write_bytes(invalid)
+                with self.assertRaises(worker.Rejected):
+                    worker.print_profile(dict(j, profile=hashlib.sha256(invalid).hexdigest()))
+            device["lpr"] = dict(queue="test", byteCount=False)
+            raw = json.dumps(device).encode()
+            (self.root / "print-a3.json").write_bytes(raw)
+            j["profile"] = hashlib.sha256(raw).hexdigest()
             run.return_value.returncode = 0
             worker.print_a3(j, worker.print_profile(j), PDF)
             self.assertTrue(run.call_args.kwargs["input"].endswith(PDF))
