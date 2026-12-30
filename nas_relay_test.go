@@ -56,6 +56,56 @@ func relayFixture(t *testing.T, name string) (tls.Certificate, []byte, []byte) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: b})
 }
 
+func TestNASRelayHandshakeDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name, client, port string
+		want               time.Duration
+	}{
+		{relayName, "client.invalid", "15443", 5 * time.Second},
+		{nasFilesName, "hhc-nas-files", "15444", 5 * time.Second},
+		{printHost, "hhc-print", "15446", 5 * time.Second},
+		{nasRWRelayName, "hhc-nas-rw", "15445", 15 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			_, root, _ := relayFixture(t, tc.name)
+			_, client, key := relayFixture(t, tc.client)
+			for name, contents := range map[string][]byte{"server-ca.pem": root, "client.pem": client, "client.key": key} {
+				if err := os.WriteFile(filepath.Join(dir, name), contents, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var observed time.Time
+			tr, err := nasRelayTransport(tc.name, "10.0.0.9", dir, func(ctx context.Context, network, address string) (net.Conn, error) {
+				if network != "tcp" || address != "10.0.0.9:"+tc.port {
+					t.Fatal("unexpected relay destination")
+				}
+				var ok bool
+				observed, ok = ctx.Deadline()
+				if !ok {
+					t.Fatal("missing handshake deadline")
+				}
+				return nil, ErrUnavailable
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			_, _ = tr.DialTLSContext(context.Background(), "tcp", tc.name+":"+tc.port)
+			if elapsed := observed.Sub(start); elapsed < tc.want || elapsed > tc.want+time.Second {
+				t.Fatalf("handshake deadline = %v, want %v", elapsed, tc.want)
+			}
+			parent, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			deadline, _ := parent.Deadline()
+			_, _ = tr.DialTLSContext(parent, "tcp", tc.name+":"+tc.port)
+			if !observed.Equal(deadline) {
+				t.Fatal("extended the parent deadline")
+			}
+		})
+	}
+}
+
 func TestNASRelay(t *testing.T) {
 	dir := t.TempDir()
 	server, root, _ := relayFixture(t, relayName)
