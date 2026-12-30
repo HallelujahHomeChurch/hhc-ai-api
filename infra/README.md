@@ -379,3 +379,7 @@ MCP 設定四步沿用 `AI_MCP_CONFIG_DESIRED` 及 [共用 MCP 設定更新及 C
 `native-official-resources` 僅在已整併文件處理的兩容器正式版本使用。account 與 chat 各調整為 0.25 vCPU／0.5 GiB，整體 0.5 vCPU／1 GiB，兩份既有映像、設定、身分、掛載與推論服務固定。CI 以相同 CPU、記憶體上限及禁用 swap 驗證文件處理、兩份接近 8 MiB 的 MCP 文件、兩份並行 25 MiB 附件、四個並行小檔與十份附件，維持原格式及檔案上限。
 
 使用同一份整併後但尚未縮減的基準及本次核准發布收據進行預覽、驗收。若失敗，用 `native-official-resources-rollback` 恢復 2 vCPU／4 GiB。通過後保留四個映像基準以及 `documents_integrated: true`，另設定 `compact_resources: true`，後續官方階段核對並維持低配資源。
+
+### 官方 WebUI 安全映像更新
+
+`native-official-chat-refresh` 以已成功的 main 發布收據及 `AI_NATIVE_OFFICIAL_BASE` 只更換官方 chat 映像，保留 account、推論、兩容器資源、資料、環境設定、登記身分及掛載。使用同一份舊基準和收據的 `native-official-chat-refresh-rollback` 可回復。正式驗收成功後只更新基準的 `chat` 摘要，保留 `documents_integrated` 和 `compact_resources` 等既有欄位。

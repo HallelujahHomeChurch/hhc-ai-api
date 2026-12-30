@@ -59,6 +59,7 @@ CHAT_RESOURCES = {"cpu": 1.5, "memory": "3Gi", "ephemeralStorage": "8Gi"}
 ACCOUNT_RESOURCES = {"cpu": 0.25, "memory": "0.5Gi", "ephemeralStorage": "1Gi"}
 DOCUMENT_RESOURCES = {"cpu": 0.5, "memory": "1Gi", "ephemeralStorage": "2Gi"}
 INFERENCE_REFRESH = ("native-official-inference-refresh", "native-official-inference-refresh-rollback")
+CHAT_REFRESH = ("native-official-chat-refresh", "native-official-chat-refresh-rollback")
 MCP_UPDATES = dict(zip((
     "native-official-mcp-config", "native-official-mcp-config-cleanup",
     "native-official-mcp-config-rollback", "native-official-mcp-config-rollback-cleanup",
@@ -100,7 +101,7 @@ PERSONAL_PRODUCTIVITY_TOOLS = ("notes", "canvas", "calendar", "artifacts", "todo
 PERSONAL_PRODUCTIVITY_ENV = dict(name="ENABLE_TASKS", value="true")
 WEEKLY_UPDATES = ("native-official-weekly", "native-official-weekly-rollback")
 WEEKLY_ENV_NAMES = ("HHC_WEEKLY_READ_ENABLED", "HHC_WEEKLY_NAS_PATH")
-OFFICIAL_UPDATES = (PRINT_MIGRATE, PRINT_INFERENCE, *PRINT_IMAGES, *PRINT_ENABLE, *ACCOUNT_UPDATES, *DOCUMENT_UPDATES, *RESOURCE_UPDATES, *INFERENCE_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
+OFFICIAL_UPDATES = (PRINT_MIGRATE, PRINT_INFERENCE, *PRINT_IMAGES, *PRINT_ENABLE, *ACCOUNT_UPDATES, *DOCUMENT_UPDATES, *RESOURCE_UPDATES, *INFERENCE_REFRESH, *CHAT_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
                     *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
                     *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES, *WEEKLY_UPDATES, *nas_rw.STAGES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
@@ -308,7 +309,7 @@ class Release:
         return [dict(name=k, identity=files.identity(self.sub, ROLES[kind]),
                      keyVaultUrl=SECRETS[k] + "/" + self.pins[k]) for k in sorted(names)]
 
-    def project(self, app, kind, enabled, dest, strip=False, account_digest=None, inference_digest=None):
+    def project(self, app, kind, enabled, dest, strip=False, account_digest=None, inference_digest=None, chat_digest=None):
         """Only the new bindings, exact environment delta and two release images can change."""
         p = app["properties"]
         cfg = p["configuration"]
@@ -318,8 +319,9 @@ class Release:
         if kind == "inference":
             require(set(assigned) == {identity} and cfg["ingress"]["fqdn"] == HOST)
         target = (inference_digest or self.images["api"]) if kind == "inference" else (account_digest or self.images["api"])
+        webui_digest = chat_digest or self.images["webui"]
         ui.check(p, target if enabled else (API if kind == "inference" else ACCOUNT),
-                 kind == "inference", self.images["webui"] if enabled else CHAT)
+                 kind == "inference", webui_digest if enabled else CHAT)
         existing = files.index(files.normalized_config(cfg)["secrets"])
         expected = files.index([dict(s, identity=identity) for s in self.refs(kind)])
         observed = {k: v for k, v in existing.items() if k in SECRETS}
@@ -341,15 +343,15 @@ class Release:
             if c["name"] == "document-worker":
                 continue
             if c["name"] == "chat":
-                c["image"] = ui.image("chat", self.images["webui"] if dest else CHAT)
+                c["image"] = ui.image("chat", webui_digest if dest else CHAT)
             else:
                 c["image"] = ui.image(c["name"], target if dest else (API if kind == "inference" else ACCOUNT))
 
-    def verify(self, apps, state, account_digest=None, config=None, after=False, inference_digest=None):
+    def verify(self, apps, state, account_digest=None, config=None, after=False, inference_digest=None, chat_digest=None):
         baseline = deepcopy(apps)
         for kind, enabled in zip(ROLES, state):
             self.project(baseline[kind], kind, enabled, False, strip=True,
-                         account_digest=account_digest, inference_digest=inference_digest)
+                         account_digest=account_digest, inference_digest=inference_digest, chat_digest=chat_digest)
             change = self.change
             if kind == "webui" and config:
                 # Verify the precise old/new MCP projection, including any
@@ -388,7 +390,7 @@ class Release:
         digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         return digest, body, projected
 
-    def active(self, apps, state, reverting=False, account_digest=None, inference_digest=None, documents_digest=None):
+    def active(self, apps, state, reverting=False, account_digest=None, inference_digest=None, documents_digest=None, chat_digest=None):
         for name, enabled in zip(ROLES, state):
             p = apps[name]["properties"]
             rev = read(self.sub, name, "/revisions/" + p["latestReadyRevisionName"])
@@ -397,7 +399,8 @@ class Release:
             rollback = reverting and self.kind == name
             if name == "webui":
                 files.verify_active(rev, p["template"], digest, rollback,
-                                    chat_digest=self.images["webui"] if enabled else CHAT, document_digest=documents_digest)
+                                    chat_digest=(chat_digest or self.images["webui"]) if enabled else CHAT,
+                                    document_digest=documents_digest)
             else:
                 ui.serving(rev, digest, True, rollback)
                 live = rev["properties"]["template"]
@@ -495,6 +498,7 @@ class OfficialUpdate(Release):
         self.attachment_capacity = stage in ATTACHMENT_CAPACITY_UPDATES
         self.image_inference = stage in IMAGE_INFERENCE_UPDATES
         self.inference_refresh = stage in INFERENCE_REFRESH or stage == PRINT_INFERENCE
+        self.chat_refresh = stage in CHAT_REFRESH
         self.image_webui = stage in IMAGE_WEBUI_UPDATES
         self.personal_productivity = stage in PERSONAL_PRODUCTIVITY_UPDATES
         self.nas_rw_update = stage in nas_rw.STAGES
@@ -506,6 +510,7 @@ class OfficialUpdate(Release):
         self.kind = "inference" if self.image_inference or self.inference_refresh else "webui"
         self.before = self.after = self.base["account"]
         self.inference_before = self.inference_after = self.base["inference"]
+        self.chat_before = self.chat_after = self.base["chat"]
         self.documents_before = self.documents_after = document_base
         self.delivery = stage in printing.STATES
         self.cleanup = stage in (printing.CLEANUP, nas_rw.CLEANUP)
@@ -533,6 +538,12 @@ class OfficialUpdate(Release):
             self.inference_after = target
             if self.rollback:
                 self.inference_before, self.inference_after = self.inference_after, self.inference_before
+        elif self.chat_refresh:
+            target = publication["webui"]
+            require(target != self.base["chat"] and re.fullmatch("[0-9a-f]{64}", target))
+            self.chat_after = target
+            if self.rollback:
+                self.chat_before, self.chat_after = self.chat_after, self.chat_before
         elif self.weekly and not self.rollback:
             require(all(re.fullmatch("[0-9a-f]{64}", publication[key]) for key in ("api", "documents")))
             self.after = publication["api"]
@@ -655,7 +666,8 @@ class OfficialUpdate(Release):
                            if entry["name"] not in IMAGE_WEBUI_PROFILE or entry["name"] in IMAGE_WEBUI_BASE]
             entries["ENABLE_IMAGE_GENERATION"]["value"] = "false"
         entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(False)
-        super().verify(baseline, state, account_digest, config, after, inference_digest)
+        super().verify(baseline, state, account_digest, config, after, inference_digest,
+                       chat_digest=self.chat_after if after else self.chat_before)
 
     def preview(self, apps):
         self.verify(apps, NATIVE, self.before, self.config, inference_digest=self.inference_before)
@@ -732,6 +744,10 @@ class OfficialUpdate(Release):
             image_enabled = entries["ENABLE_IMAGE_GENERATION"]["value"] == "true"
             entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(image_enabled, not self.rollback)
             body = {"properties": {"template": template}}
+        elif self.chat_refresh:
+            template = projected["webui"]["properties"]["template"]
+            files.index(template["containers"])["chat"]["image"] = ui.image("chat", self.chat_after)
+            body = {"properties": {"template": template}}
         elif self.resizing:
             template = projected["webui"]["properties"]["template"]
             containers = files.index(template["containers"])
@@ -799,7 +815,8 @@ class OfficialUpdate(Release):
             require(actual["id"].lower() == self.nas_rw.role.lower() and
                     all(actual[k] == self.nas_rw.pins[k] for k in mcp.IDS))
         self.active(apps, NATIVE, self.rollback, self.before, self.inference_before,
-                    "integrated" if self.integrated_before else self.documents_before)
+                    "integrated" if self.integrated_before else self.documents_before,
+                    chat_digest=self.chat_before)
         if self.cleanup:
             mcp.only_current(read(self.sub, "webui", "/revisions"),
                              apps["webui"]["properties"]["latestReadyRevisionName"])
@@ -833,7 +850,8 @@ class OfficialUpdate(Release):
             require(snapshot(current[k]) == expected)
         self.verify(current, NATIVE, self.after, self.config, after=True, inference_digest=self.inference_after)
         self.active(current, NATIVE, account_digest=self.after, inference_digest=self.inference_after,
-                    documents_digest="integrated" if self.integrated_after else self.documents_after)
+                    documents_digest="integrated" if self.integrated_after else self.documents_after,
+                    chat_digest=self.chat_after)
         if self.cleanup:
             mcp.only_current(read(self.sub, "webui", "/revisions"), p["latestReadyRevisionName"])
         return True
@@ -888,6 +906,8 @@ def main():
         print("Preserve all images, PDF extraction and inference limits, other features and bindings.")
     elif isinstance(release, OfficialUpdate) and release.inference_refresh:
         print("Inference image only; preserve feature flags, account, chat, identities, quota and bindings.")
+    elif isinstance(release, OfficialUpdate) and release.chat_refresh:
+        print("Official chat image only; preserve all resources, settings, account, inference, identities and mounts.")
     elif isinstance(release, OfficialUpdate) and release.image_inference:
         print("Inference image + native image generation flag only;", "removed" if release.rollback else "enabled")
         print("Preserve account, official chat, all identity bindings, quota and other runtime settings.")
