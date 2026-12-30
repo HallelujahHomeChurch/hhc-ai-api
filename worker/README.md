@@ -25,7 +25,7 @@ python -I -B -S -X utf8 native_check.py
 
 ## 核准本機清單
 
-準備既有分檔程式的 JSON 清單。來源限定本機素材的絕對路徑或清單同目錄中的單一檔名，支援 mp4、mkv、mov、wav、m4a、mp3。日期、講者及謄稿者留在本機，僅 `sourceId` 交給管理員。每份 1 到 200 軌，依序編號，時間以秒計且不能重疊。確認片段均在來源長度內，保留足夠磁碟空間。
+準備既有分檔程式的 JSON 清單。來源限定本機素材的絕對路徑或清單同目錄中的單一檔名，支援 mp4、mkv、mov、wav、m4a、mp3、mka。日期、講者及謄稿者留在本機，僅 `sourceId` 交給管理員。每份 1 到 200 軌，依序編號，時間以秒計且不能重疊。確認片段均在來源長度內，保留足夠磁碟空間。
 
 ```json
 {"date":"20990104","source":"silent.wav","tail_seconds":0,"tracks":[{"order":1,"speaker":"TestA","transcriber":"TestB","segments":[{"start":0,"end":2}]}]}
