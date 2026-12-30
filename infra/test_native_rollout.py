@@ -169,6 +169,7 @@ class Native(unittest.TestCase):
         self.advance("webui")
         account = container(self.apps, "webui", "account")
         account["resources"] = deepcopy(n.ACCOUNT_RESOURCES)
+        container(self.apps, "webui", "chat")["resources"] = deepcopy(n.CHAT_RESOURCES)
         doc = container(self.apps, "webui", "document-worker")
         doc.clear()
         doc.update(n.legacy_document(n.ui.BASELINE["document-worker"]))
@@ -199,6 +200,22 @@ class Native(unittest.TestCase):
         n.ui.serving(rev, pins["account"], chat_digest=pins["chat"], document_digest="integrated")
         with self.assertRaises(ValueError):
             n.ui.serving(rev, pins["account"], chat_digest=pins["chat"], document_digest=pins["documents"])
+        resize = self.official_update("resources", OFFICIAL_RELEASE_BASE=json.dumps(pins))
+        resize_digest, body, compact = resize.preview(installed)
+        self.assertEqual(resize_digest, resize.preview(installed)[0])
+        expected = deepcopy(installed)
+        for name in ("account", "chat"):
+            container(expected, "webui", name)["resources"] = deepcopy(n.ACCOUNT_RESOURCES)
+        self.assertEqual(compact, expected)
+        self.assertEqual(body, {"properties": {"template": expected["webui"]["properties"]["template"]}})
+        self.assertEqual(self.official_update("resources-rollback", OFFICIAL_RELEASE_BASE=json.dumps(pins)).preview(compact)[2], installed)
+        compact_pins = dict(pins, compact_resources=True)
+        future = self.official_update("skill-sharing", OFFICIAL_RELEASE_BASE=json.dumps(compact_pins))
+        updated = future.preview(compact)[2]
+        for name in ("account", "chat"):
+            self.assertEqual(container(updated, "webui", name)["resources"], n.ACCOUNT_RESOURCES)
+        with patch.dict(container(compact, "webui", "chat"), resources=n.CHAT_RESOURCES), self.assertRaises(ValueError):
+            future.preview(compact)
 
     def test_print_worker_staged(self):
         self.advance("inference")

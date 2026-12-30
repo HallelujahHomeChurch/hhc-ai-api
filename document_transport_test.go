@@ -1,12 +1,15 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDocumentTransportRoutesAndCancellation(t *testing.T) {
@@ -39,7 +42,7 @@ func TestIntegratedDocumentRuntime(t *testing.T) {
 	if os.Getenv("HHC_DOCUMENT_INTEGRATION") != "1" {
 		t.Skip("requires production Linux image")
 	}
-	d := &desk{client: &http.Client{Transport: documentTransport{slot: make(chan struct{}, 1)}}}
+	d := &desk{client: &http.Client{Transport: documentTransport{slot: make(chan struct{}, 1)}, Timeout: 50 * time.Second}}
 	ctx := context.Background()
 	for _, kind := range []string{"docx", "pptx", "xlsx", "chart"} {
 		t.Run(kind, func(t *testing.T) {
@@ -56,6 +59,42 @@ func TestIntegratedDocumentRuntime(t *testing.T) {
 			}
 		})
 	}
+	file, err := d.convert(ctx, job{Kind: "docx", Text: "Large parallel fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := zip.NewReader(bytes.NewReader(file.Data), int64(len(file.Data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var padded bytes.Buffer
+	archive := zip.NewWriter(&padded)
+	for _, entry := range original.File {
+		if err := archive.Copy(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := archive.CreateHeader(&zip.FileHeader{Name: "word/media/fixture.jpeg", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(bytes.Repeat([]byte{0}, maxFile-len(file.Data)-1024)); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil || padded.Len() > maxFile || padded.Len() < maxFile-2048 {
+		t.Fatal("invalid near-limit DOCX fixture", padded.Len(), err)
+	}
+	t.Run("parallel-near-limit", func(t *testing.T) {
+		for i := 0; i < 2; i++ {
+			t.Run(string(rune('A'+i)), func(t *testing.T) {
+				t.Parallel()
+				out, err := d.convert(ctx, job{Kind: "docx", Data: padded.Bytes()})
+				if err != nil || !strings.Contains(out.Text, "Large parallel fixture") {
+					t.Fatal("large document extraction failed", err)
+				}
+			})
+		}
+	})
 	if _, err := d.convert(ctx, job{Kind: "pdf", Data: []byte("invalid")}); err == nil {
 		t.Fatal("invalid document accepted")
 	}

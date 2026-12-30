@@ -49,6 +49,8 @@ PRINT_UPDATES = ("native-official-print-preview", "native-official-print-preview
 PRINT_ENV = dict(name="WEBUI_MCP_PRINT_PREVIEW", value="true")
 ACCOUNT_UPDATES = ("native-official-account", "native-official-account-rollback")
 DOCUMENT_UPDATES = ("native-official-documents", "native-official-documents-rollback")
+RESOURCE_UPDATES = ("native-official-resources", "native-official-resources-rollback")
+CHAT_RESOURCES = {"cpu": 1.5, "memory": "3Gi", "ephemeralStorage": "8Gi"}
 ACCOUNT_RESOURCES = {"cpu": 0.25, "memory": "0.5Gi", "ephemeralStorage": "1Gi"}
 DOCUMENT_RESOURCES = {"cpu": 0.5, "memory": "1Gi", "ephemeralStorage": "2Gi"}
 INFERENCE_REFRESH = ("native-official-inference-refresh", "native-official-inference-refresh-rollback")
@@ -93,7 +95,7 @@ PERSONAL_PRODUCTIVITY_TOOLS = ("notes", "canvas", "calendar", "artifacts", "todo
 PERSONAL_PRODUCTIVITY_ENV = dict(name="ENABLE_TASKS", value="true")
 WEEKLY_UPDATES = ("native-official-weekly", "native-official-weekly-rollback")
 WEEKLY_ENV_NAMES = ("HHC_WEEKLY_READ_ENABLED", "HHC_WEEKLY_NAS_PATH")
-OFFICIAL_UPDATES = (PRINT_MIGRATE, PRINT_INFERENCE, *PRINT_IMAGES, *PRINT_ENABLE, *ACCOUNT_UPDATES, *DOCUMENT_UPDATES, *INFERENCE_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
+OFFICIAL_UPDATES = (PRINT_MIGRATE, PRINT_INFERENCE, *PRINT_IMAGES, *PRINT_ENABLE, *ACCOUNT_UPDATES, *DOCUMENT_UPDATES, *RESOURCE_UPDATES, *INFERENCE_REFRESH, *PRINT_UPDATES, *printing.STATES, *MCP_UPDATES, *SKILL_SHARING_UPDATES,
                     *BACKGROUND_TASK_UPDATES, *ATTACHMENT_CAPACITY_UPDATES,
                     *IMAGE_INFERENCE_UPDATES, *IMAGE_WEBUI_UPDATES, *PERSONAL_PRODUCTIVITY_UPDATES, *WEEKLY_UPDATES, *nas_rw.STAGES)
 ROLES = {"inference": "runtime", "webui": "caller-webui"}
@@ -218,10 +220,14 @@ def legacy_document(digest):
             "resources": deepcopy(DOCUMENT_RESOURCES)}
 
 
-def baseline_document_image(template, digest, integrated=False):
+def baseline_document_image(template, digest, integrated=False, compact=False):
     containers = files.index(template["containers"])
     if integrated:
-        require(set(containers) == {"account", "chat"} and containers["account"]["resources"] == DOCUMENT_RESOURCES)
+        target = ACCOUNT_RESOURCES if compact else DOCUMENT_RESOURCES
+        require(set(containers) == {"account", "chat"} and containers["account"]["resources"] == target)
+        if compact:
+            require(containers["chat"]["resources"] == ACCOUNT_RESOURCES)
+            containers["chat"]["resources"] = deepcopy(CHAT_RESOURCES)
         containers["account"]["resources"] = deepcopy(ACCOUNT_RESOURCES)
         template["containers"].append(legacy_document(digest))
     document = files.index(template["containers"])["document-worker"]
@@ -434,11 +440,18 @@ class OfficialUpdate(Release):
         require(stage in OFFICIAL_UPDATES)
         self.base = mcp.pin_json(env["OFFICIAL_RELEASE_BASE"])
         core = {"inference", "account", "chat"}
-        require(self.base.keys() in (core, core | {"documents"}, core | {"documents", "documents_integrated"}) and all(
+        expanded = core | {"documents", "documents_integrated"}
+        require(self.base.keys() in (core, core | {"documents"}, expanded, expanded | {"compact_resources"}) and all(
             isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin)
-            for key, pin in self.base.items() if key != "documents_integrated"))
+            for key, pin in self.base.items() if key not in ("documents_integrated", "compact_resources")))
         self.integrated_before = self.integrated_after = self.base.get("documents_integrated", False)
-        require(type(self.integrated_before) is bool)
+        self.compact_before = self.compact_after = self.base.get("compact_resources", False)
+        require(type(self.integrated_before) is bool and type(self.compact_before) is bool
+                and (not self.compact_before or self.integrated_before))
+        self.resizing = stage in RESOURCE_UPDATES
+        if self.resizing:
+            require(self.integrated_before and not self.compact_before)
+            self.compact_before, self.compact_after = (True, False) if stage.endswith("-rollback") else (False, True)
         self.consolidating = stage in DOCUMENT_UPDATES
         if self.consolidating:
             require("documents" in self.base and not self.integrated_before)
@@ -539,7 +552,10 @@ class OfficialUpdate(Release):
         require(not any(v["name"] == nas_rw.VOLUME["name"] or any(ref["secretRef"] in nas_rw.NAMES for ref in v.get("secrets", [])) for v in inference["properties"]["template"].get("volumes", []) or []))
         template = baseline["webui"]["properties"]["template"]
         integrated = self.integrated_after if after else self.integrated_before
-        baseline_document_image(template, self.documents_after if after else self.documents_before, integrated)
+        compact = self.compact_after if after else self.compact_before
+        if self.resizing and not compact:
+            require(files.index(template["containers"])["chat"]["resources"] == CHAT_RESOURCES)
+        baseline_document_image(template, self.documents_after if after else self.documents_before, integrated, compact)
         containers = files.index(template["containers"])
         chat = containers["chat"]
         account_env = containers["account"]["env"]
@@ -709,6 +725,12 @@ class OfficialUpdate(Release):
             image_enabled = entries["ENABLE_IMAGE_GENERATION"]["value"] == "true"
             entries["DEFAULT_MODEL_METADATA"]["value"] = image_model_metadata(image_enabled, not self.rollback)
             body = {"properties": {"template": template}}
+        elif self.resizing:
+            template = projected["webui"]["properties"]["template"]
+            containers = files.index(template["containers"])
+            containers["account"]["resources"] = deepcopy(ACCOUNT_RESOURCES if self.compact_after else DOCUMENT_RESOURCES)
+            containers["chat"]["resources"] = deepcopy(ACCOUNT_RESOURCES if self.compact_after else CHAT_RESOURCES)
+            body = {"properties": {"template": template}}
         elif self.consolidating:
             template = projected["webui"]["properties"]["template"]
             containers = files.index(template["containers"])
@@ -865,6 +887,9 @@ def main():
     elif isinstance(release, OfficialUpdate) and release.image_webui:
         print("Native image generation chat settings only;", "removed" if release.rollback else "enabled")
         print("Preserve all images, settings outside this profile and native image inference pin.")
+    elif isinstance(release, OfficialUpdate) and release.resizing:
+        print("Resource allocation only:", "0.5 vCPU/1 GiB to 2 vCPU/4 GiB" if release.rollback else "2 vCPU/4 GiB to 0.5 vCPU/1 GiB")
+        print("Preserve both images, all environment settings, identities, mounts, database and inference.")
     elif isinstance(release, OfficialUpdate) and release.consolidating:
         print("Account image and bounded document execution; legacy container", "restored" if release.rollback else "removed")
         print("Application allocation decreases from 2.25 vCPU/4.5 GiB to 2 vCPU/4 GiB on consolidation; inference and chat pinned.")
