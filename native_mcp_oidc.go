@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/HallelujahHomeChurch/hhc-ai-api/internal/projector"
 )
 
 const nativeDelegateURL = "https://account-api.internal.gentleriver-81abd7bc.eastasia.azurecontainerapps.io/priv/account/v1/ai-webui/delegate"
@@ -21,6 +23,7 @@ type nativeMCPConfig struct {
 	weeklyRead   bool
 	weeklyPath   string
 	delivery     *printDelivery
+	projectors   *projector.Client
 	mu           sync.Mutex
 	workers      map[string]nativeMCPPrincipal
 	connections  map[string]nativeConnectionPending
@@ -33,6 +36,10 @@ type nativeOIDCBinding struct {
 }
 
 func (g *accessGate) initNativeMCP(env func(string) string) error {
+	projectors, err := loadProjector(env)
+	if err != nil {
+		return err
+	}
 	profile := env("HHC_WORKER_PRINT_PROFILE")
 	if profile != "" && (!ownerPrefix.MatchString(profile) || g.worker == nil || env("WEBUI_MCP_NATIVE_OIDC") != "true" ||
 		env("WEBUI_MCP_PRINT_PREVIEW") != "true" || g.nas == nil || g.nas.ro == nil || env("PRINT_RELAY_IP") != "" || env("PRINT_C_PROFILE") != "") {
@@ -73,7 +80,7 @@ func (g *accessGate) initNativeMCP(env func(string) string) error {
 	if profile != "" {
 		g.worker.print = &workerPrinter{profile: profile}
 	}
-	g.nativeOIDC = &nativeMCPConfig{weeklyPath: weeklyPath, weeklyRead: weekly == "true", delivery: delivery, printPreview: env("WEBUI_MCP_PRINT_PREVIEW") == "true", auth: &nativeInference{userJWTSecret: jwtSecret, admissionToken: admission, client: g.client}, workers: map[string]nativeMCPPrincipal{}, connections: map[string]nativeConnectionPending{}, credentials: map[string]nativeCredentialPending{}}
+	g.nativeOIDC = &nativeMCPConfig{projectors: projectors, weeklyPath: weeklyPath, weeklyRead: weekly == "true", delivery: delivery, printPreview: env("WEBUI_MCP_PRINT_PREVIEW") == "true", auth: &nativeInference{userJWTSecret: jwtSecret, admissionToken: admission, client: g.client}, workers: map[string]nativeMCPPrincipal{}, connections: map[string]nativeConnectionPending{}, credentials: map[string]nativeCredentialPending{}}
 	return nil
 }
 

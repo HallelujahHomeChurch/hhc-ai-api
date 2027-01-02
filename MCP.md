@@ -103,6 +103,16 @@ python -B weekly_snapshot.py --database <existing-original-db> --output <approve
 - 查狀態、領件、取消及讀結果時重驗現行授權與同一所有者。取消待領件即作廢，已執行須由工作機證實，不能用前端關閉推論取消。結果未知禁止補送。工作機只接受固定查詢與別名，無任意 shell。
 - 測試同一請求重播、兩人互查、撤權、逾時、取消與斷線補報。未驗收前不登錄。未來控制另審，須全域管理員本人預覽及短效二次確認、現場在線立即執行與回讀，不允許離線補送。
 
+### HHC-Drive 投影機 MCP（預設停用）
+
+首批只支援經實機驗收的兩台 Epson，公開工具入參限 `left`／`center`。提供 `projector_get_status`、`projector_power_on`、`projector_power_off`、`projector_set_input` 與 `projector_set_mute`。兩台僅支援影音同時遮蔽與恢復，單獨畫面或聲音 mute 不開放。訊源須由設備當次回報清單取得。開關機、訊源、mute 均向硬體讀回狀態；逾時或不符回報 unknown，不能自動重送。
+
+`cmd/projector-mcp` 為 HHC-Drive 的原生 Linux 程式，需在 NAS 驗證後由受控流程安裝；僅監聽配置中的 Tailscale 位址及高位連接埠，TLS 1.3，固定 `/mcp`。兩組呼叫服務各使用獨立 read/control bearer 憑證。read 不得探索或呼叫控制工具。私有設備清冊含核准 IP、硬體位址、型號，禁止提交真值。控制前重新確認硬體身分、型號與可用狀態，單一目標不並行，控制請求使用唯一 UUID，十分鐘內重播拒絕。呼叫者不可提供任意位址或 PJLink 指令。Bastion 只做私網傳輸，不需要 Windows Worker。
+
+Open WebUI 的 native HHC MCP 沿用既有受保護 catalog 掛載及 config-only 發布。舊陣列格式仍可用；新版物件 `Tools` 保留原工具陣列，`Projectors` 選填 `Endpoint`、`ReadToken`、`ControlToken`、`CA`，缺少 Projectors 時停用。這些欄位不對模型、瀏覽器或共用 Skill 開放。用戶端驗證指定私有 CA，不跟隨轉址。原生使用者可查詢，僅全域 admin 主工作階段可控制；原生表單本人確認、相同參數與目前設備狀態重新核對後才調用。LINE 授權與既有 Harness 管理界線另行接入。
+
+合成驗證 `go test -race ./internal/projector`。上版必須先核對 NAS 的原生程式、既有 Bastion 至 HHC-Drive 專用 TLS 路徑、兩個服務憑證、獨立讀寫授權、操作收據以及實際設備狀態。不得啟用公開路由或以管理 SSH 憑證作執行端。
+
 ## 離線驗收
 
 以 AI_TEST_DATABASE_URL 指向可拋棄的 PostgreSQL，執行 `go test -race -run TestMCP .`。測試以本機 TLS 和官方 Go SDK 伺服器驗證不同端點、角色、版本、重送和無效選項。設定 MCP_TEST_PLAYWRIGHT 為本機 Playwright 套件絕對路徑後執行 `node mcp.browser.test.js`，只用瀏覽器合成回應。

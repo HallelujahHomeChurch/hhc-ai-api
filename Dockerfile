@@ -3,6 +3,7 @@ WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY *.go chat-policy.md SOUL.md schema.sql session.js workspace.js agent.js nas.html nas.js brand-icon.ico brand-icon*.png ./
+COPY internal/projector ./internal/projector
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /hhc-ai-api .
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
