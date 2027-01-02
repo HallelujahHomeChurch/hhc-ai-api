@@ -66,12 +66,12 @@ func (reg *mcpRegistry) catalog() []mcpBinding {
 	if err != nil || len(raw) > 65536 || !utf8.Valid(raw) || !json.Valid(raw) || !unique(json.NewDecoder(bytes.NewReader(raw)), 0) {
 		return nil
 	}
-	var entries []mcpBinding
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&entries) != nil || len(entries) > 32 {
+	catalog, ok := decodeNativeCatalog(raw)
+	if !ok || len(catalog.Tools) > 32 || catalog.Projectors != nil && !reg.nativeMode {
 		return nil
 	}
+	entries := catalog.Tools
+
 	seen := map[string]bool{}
 	for _, b := range entries {
 		if b.Revision != "" || seen[b.ID] || !skillSlug.MatchString(b.ID) || !mcpAlias.MatchString(b.Label) || !(reg.nativeMode && b.Skill == "" || sharedID.MatchString(b.Skill)) ||

@@ -2,7 +2,7 @@
 FROM ghcr.io/open-webui/open-webui@sha256:ae2ef439620b3f3b1feeddcbf2ef153710788b7a0092b97095358518bff0851f
 USER 0:0
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --only-upgrade -y \
-        libc6 libc-bin libmariadb-dev libmariadb3 libssl3t64 login.defs mariadb-common openssl openssl-provider-legacy passwd \
+        libc6 libc-bin libmariadb-dev libmariadb3 libssl3t64 linux-libc-dev login.defs mariadb-common openssl openssl-provider-legacy passwd \
     && rm -rf /var/lib/apt/lists/* \
     && echo 'cryptography==50.0.0 --hash=sha256:82148ec5bddac30b51a5b3c1945075f896fa022cb93f8e4a01e9f6ee95292c5f' | \
        python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /dev/stdin \

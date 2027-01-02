@@ -1,5 +1,9 @@
 *
 !*.go
+!internal/
+!internal/projector/
+!internal/projector/*.go
+internal/projector/*_test.go
 !*mod
 !go.sum
 !schema.sql

@@ -62,6 +62,20 @@ jobs:
       - run: node --test session.test.js skill_templates.test.js && node --check workspace.js && node --check agent.js && node --check nas.js
       - run: go mod verify && go vet ./... && test -z "$(gofmt -l *.go)"
       - run: go test -race -count=1 ./...
+      - name: Build HHC-Drive native projector MCP
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$RUNNER_TEMP/projector-mcp" ./cmd/projector-mcp
+      - name: Attest HHC-Drive native projector MCP
+        if: github.repository_id == '1500814871' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/projector-mcp
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: github.repository_id == '1500814871' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        with:
+          name: projector-mcp-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/projector-mcp
+          if-no-files-found: error
+          retention-days: 7
       - name: Check document conversion in a read-only, offline container
         run: |
           docker build -t hhc-ai-documents:check documents
