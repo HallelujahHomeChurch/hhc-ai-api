@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -104,7 +105,15 @@ func TestDeviceControl(t *testing.T) {
 		{PowerOff, Args{Target: "left"}, "standby", "", ""},
 		{PowerOn, Args{Target: "left"}, "on", "", ""},
 	} {
-		r, e := c.Run(t.Context(), tc.tool, tc.args)
+		expected := ""
+		if tc.tool != Status {
+			before, err := c.Run(t.Context(), Status, Args{Target: tc.args.Target}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected = StateKey(before)
+		}
+		r, e := c.Run(t.Context(), tc.tool, tc.args, expected)
 		if e != nil || r.Power != tc.wantPower || r.Input != tc.wantInput || r.Mute != tc.wantMute {
 			t.Fatalf("%s: %#v %v", tc.tool, r, e)
 		}
@@ -112,14 +121,20 @@ func TestDeviceControl(t *testing.T) {
 	if f.writes != 5 {
 		t.Fatalf("writes %d", f.writes)
 	}
-	if _, err := c.Run(t.Context(), Input, Args{Target: "left", Input: "99"}); err == nil {
+	if _, err := c.Run(t.Context(), PowerOff, Args{Target: "left"}, "standby\n\n\n32,33"); err == nil {
+		t.Fatal("stale confirmation accepted")
+	}
+	if f.writes != 5 {
+		t.Fatal("stale confirmation sent write")
+	}
+	if _, err := c.Run(t.Context(), Input, Args{Target: "left", Input: "99"}, ""); err == nil {
 		t.Fatal("invalid input accepted")
 	}
-	if _, err := c.Run(t.Context(), Input, Args{Target: "left", Input: "11"}); err == nil {
+	if _, err := c.Run(t.Context(), Input, Args{Target: "left", Input: "11"}, ""); err == nil {
 		t.Fatal("unlisted input accepted")
 	}
 	c.neighbor = func(context.Context, string, string) bool { return false }
-	if _, err := c.Run(t.Context(), PowerOff, Args{Target: "left"}); err == nil {
+	if _, err := c.Run(t.Context(), PowerOff, Args{Target: "left"}, ""); err == nil {
 		t.Fatal("wrong hardware accepted")
 	}
 	if f.writes != 5 {
@@ -149,7 +164,7 @@ func TestMCPReadScopeAndReplay(t *testing.T) {
 	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != Status {
 		t.Fatalf("read scope: %v %v", tools, err)
 	}
-	req := Request{Args: Args{Target: "left"}, RequestID: uuid.NewString()}
+	req := Request{Args: Args{Target: "left"}, RequestID: uuid.NewString(), Expected: "on\n32\n30\n32,33", Expires: time.Now().Add(20 * time.Second).Format(time.RFC3339Nano)}
 	if result, err := r.CallTool(t.Context(), &mcp.CallToolParams{Name: PowerOff, Arguments: req}); err == nil && (result == nil || !result.IsError) {
 		t.Fatal("read scope wrote")
 	}

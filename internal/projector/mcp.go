@@ -33,6 +33,8 @@ func (c Credentials) Valid() bool {
 type Request struct {
 	Args
 	RequestID string `json:"request_id,omitempty"`
+	Expected  string `json:"expected_state,omitempty"`
+	Expires   string `json:"expires_at,omitempty"`
 }
 
 func Schema(tool string, remote bool) map[string]any {
@@ -48,7 +50,9 @@ func Schema(tool string, remote bool) map[string]any {
 	}
 	if remote && tool != Status {
 		properties["request_id"] = map[string]any{"type": "string", "description": "由已授權的呼叫服務產生的唯一操作識別碼"}
-		required = append(required, "request_id")
+		properties["expected_state"] = map[string]any{"type": "string", "maxLength": 256}
+		properties["expires_at"] = map[string]any{"type": "string", "format": "date-time"}
+		required = append(required, "request_id", "expected_state", "expires_at")
 	}
 	return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 }
@@ -104,19 +108,27 @@ func ParseArgs(tool string, raw json.RawMessage, remote bool) (Request, bool) {
 	r.Input = fields["input"]
 	r.Mute = fields["mute"]
 	r.RequestID = fields["request_id"]
+	r.Expected = fields["expected_state"]
+	r.Expires = fields["expires_at"]
 	expected := 1
 	if tool == Input || tool == Mute {
 		expected++
 	}
 	if remote && tool != Status {
-		expected++
-		if !ValidRequestID(r.RequestID) {
+		expected += 3
+		if !ValidRequestID(r.RequestID) || r.Expected == "" || len(r.Expected) > 256 || !validExpiration(r.Expires) {
 			return r, false
 		}
-	} else if r.RequestID != "" {
+	} else if r.RequestID != "" || r.Expected != "" || r.Expires != "" {
 		return r, false
 	}
 	return r, len(fields) == expected && ValidArgs(tool, r.Args)
+}
+
+func validExpiration(raw string) bool {
+	expiry, err := time.Parse(time.RFC3339Nano, raw)
+	now := time.Now()
+	return err == nil && expiry.After(now) && expiry.Before(now.Add(30*time.Second))
 }
 
 type replayGuard struct {
@@ -187,7 +199,13 @@ func Handler(c *Controller, callers []Credentials) (http.Handler, error) {
 				}
 				ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 				defer cancel()
-				result, err := c.Run(ctx, tool, args.Args)
+				if write {
+					expiry, _ := time.Parse(time.RFC3339Nano, args.Expires)
+					bounded, stop := context.WithDeadline(ctx, expiry)
+					defer stop()
+					ctx = bounded
+				}
+				result, err := c.Run(ctx, tool, args.Args, args.Expected)
 				raw, _ := json.Marshal(result)
 				return &mcp.CallToolResult{IsError: err != nil, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
 			})
@@ -233,7 +251,7 @@ func (t clientTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return response, err
 }
 
-func (c *Client) Call(ctx context.Context, tool string, args Args, active func() bool) (*mcp.CallToolResult, error) {
+func (c *Client) Call(ctx context.Context, tool string, args Args, expected string, expiry time.Time, active func() bool) (*mcp.CallToolResult, error) {
 	if !ValidArgs(tool, args) || !active() {
 		return nil, ErrArgs
 	}
@@ -243,6 +261,14 @@ func (c *Client) Call(ctx context.Context, tool string, args Args, active func()
 	if write {
 		token = c.credentials.Control
 		request.RequestID = uuid.NewString()
+		request.Expected = expected
+		if expiry.After(time.Now().Add(20 * time.Second)) {
+			expiry = time.Now().Add(20 * time.Second)
+		}
+		request.Expires = expiry.UTC().Format(time.RFC3339Nano)
+		if !validExpiration(request.Expires) || expected == "" {
+			return nil, ErrArgs
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -252,7 +278,7 @@ func (c *Client) Call(ctx context.Context, tool string, args Args, active func()
 		return nil, ErrDevice
 	}
 	defer session.Close()
-	if !active() {
+	if !active() || write && !time.Now().Before(expiry) {
 		return nil, ErrArgs
 	}
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: request})

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"time"
 
 	"github.com/HallelujahHomeChurch/hhc-ai-api/internal/projector"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -98,7 +99,7 @@ func (g *accessGate) nativeProjectorTools(server *mcp.Server, p nativeMCPPrincip
 			}
 			defer slot()
 			if !write {
-				result, err := client.Call(ctx, name, args.Args, active)
+				result, err := client.Call(ctx, name, args.Args, "", time.Time{}, active)
 				if err != nil {
 					return nativeMCPUnavailable()
 				}
@@ -110,7 +111,7 @@ func (g *accessGate) nativeProjectorTools(server *mcp.Server, p nativeMCPPrincip
 				if !valid || !approved || !active() {
 					return nativeMCPUnavailable()
 				}
-				result, err := client.Call(ctx, projector.Status, projector.Args{Target: args.Target}, active)
+				result, err := client.Call(ctx, projector.Status, projector.Args{Target: args.Target}, "", time.Time{}, active)
 				if err != nil {
 					return nativeMCPUnavailable()
 				}
@@ -118,13 +119,13 @@ func (g *accessGate) nativeProjectorTools(server *mcp.Server, p nativeMCPPrincip
 				if !ok || snapshot.Target != args.Target || prior.digest != agentHash(name, args.Args, snapshot.Power, snapshot.Input, snapshot.Mute, snapshot.Inputs) || !active() {
 					return nativeMCPUnavailable()
 				}
-				result, err = client.Call(ctx, name, args.Args, active)
+				result, err = client.Call(ctx, name, args.Args, projector.StateKey(snapshot), prior.expires, func() bool { return active() && time.Now().Before(prior.expires) })
 				if err != nil {
 					return nativeOutcomeUnknown()
 				}
 				return result, nil
 			}
-			result, err := client.Call(ctx, projector.Status, projector.Args{Target: args.Target}, active)
+			result, err := client.Call(ctx, projector.Status, projector.Args{Target: args.Target}, "", time.Time{}, active)
 			if err != nil {
 				return nativeMCPUnavailable()
 			}

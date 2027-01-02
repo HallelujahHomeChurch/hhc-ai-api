@@ -107,7 +107,7 @@ python -B weekly_snapshot.py --database <existing-original-db> --output <approve
 
 首批只支援經實機驗收的兩台 Epson，公開工具入參限 `left`／`center`。提供 `projector_get_status`、`projector_power_on`、`projector_power_off`、`projector_set_input` 與 `projector_set_mute`。兩台僅支援影音同時遮蔽與恢復，單獨畫面或聲音 mute 不開放。訊源須由設備當次回報清單取得。開關機、訊源、mute 均向硬體讀回狀態；逾時或不符回報 unknown，不能自動重送。
 
-`cmd/projector-mcp` 為 HHC-Drive 的原生 Linux 程式，需在 NAS 驗證後由受控流程安裝；僅監聽配置中的 Tailscale 位址及高位連接埠，TLS 1.3，固定 `/mcp`。兩組呼叫服務各使用獨立 read/control bearer 憑證。read 不得探索或呼叫控制工具。私有設備清冊含核准 IP、硬體位址、型號，禁止提交真值。控制前重新確認硬體身分、型號與可用狀態，單一目標不並行，控制請求使用唯一 UUID，十分鐘內重播拒絕。呼叫者不可提供任意位址或 PJLink 指令。Bastion 只做私網傳輸，不需要 Windows Worker。
+`cmd/projector-mcp` 為 HHC-Drive 的原生 Linux 程式，需在 NAS 驗證後由受控流程安裝；僅監聽配置中的 Tailscale 位址及高位連接埠，TLS 1.3，固定 `/mcp`。兩組呼叫服務各使用獨立 read/control bearer 憑證。read 不得探索或呼叫控制工具。私有設備清冊含核准 IP、硬體位址、型號，禁止提交真值。控制前重新確認硬體身分、型號與可用狀態，單一目標不並行，控制請求使用唯一 UUID、短效絕對期限與已確認狀態；設備鎖內重新查詢與比對，十分鐘內重播拒絕。呼叫者不可提供任意位址或 PJLink 指令。Bastion 只做私網傳輸，不需要 Windows Worker。
 
 Open WebUI 的 native HHC MCP 沿用既有受保護 catalog 掛載及 config-only 發布。舊陣列格式仍可用；新版物件 `Tools` 保留原工具陣列，`Projectors` 選填 `Endpoint`、`ReadToken`、`ControlToken`、`CA`，缺少 Projectors 時停用。這些欄位不對模型、瀏覽器或共用 Skill 開放。用戶端驗證指定私有 CA，不跟隨轉址。原生使用者可查詢，僅全域 admin 主工作階段可控制；原生表單本人確認、相同參數與目前設備狀態重新核對後才調用。LINE 授權與既有 Harness 管理界線另行接入。
 

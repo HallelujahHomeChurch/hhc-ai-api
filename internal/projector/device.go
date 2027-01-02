@@ -217,7 +217,11 @@ func (p connection) status(target string) (Result, error) {
 	return r, nil
 }
 
-func (c *Controller) Run(ctx context.Context, tool string, a Args) (Result, error) {
+func StateKey(r Result) string {
+	return strings.Join([]string{r.Power, r.Input, r.Mute, strings.Join(r.Inputs, ",")}, "\n")
+}
+
+func (c *Controller) Run(ctx context.Context, tool string, a Args, expected string) (Result, error) {
 	r := Result{Target: a.Target, Power: "unknown", Outcome: "unknown", ObservedAt: time.Now().UTC()}
 	if !ValidArgs(tool, a) {
 		return r, ErrArgs
@@ -235,6 +239,9 @@ func (c *Controller) Run(ctx context.Context, tool string, a Args) (Result, erro
 	r, err = p.status(a.Target)
 	if err != nil || tool == Status {
 		return r, err
+	}
+	if expected == "" || StateKey(r) != expected || ctx.Err() != nil {
+		return r, ErrDevice
 	}
 	command, value := "", ""
 	switch tool {
@@ -275,6 +282,9 @@ func (c *Controller) Run(ctx context.Context, tool string, a Args) (Result, erro
 		}
 	}
 	r.Outcome = "unknown"
+	if ctx.Err() != nil {
+		return r, ErrDevice
+	}
 	if reply, err := p.query(command, value); err != nil || reply != "OK" {
 		return r, ErrDevice
 	}
